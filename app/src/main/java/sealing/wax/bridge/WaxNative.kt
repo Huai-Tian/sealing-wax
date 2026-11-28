@@ -137,4 +137,22 @@ object WaxNative {
 
     /** 配对码族接收端: 伪装文本 → 定长载荷(expectLen = 32 / 64)。 */
     external fun disguiseOpenPair(p: Long, text: String, expectLen: Int): ByteArray
+
+    /** 批次 C 出站: 明文 → 逐片伪装文本(顺序即分片序)。
+     *  targetChars = 线上片字符长 T(padding 开启时传阈值,充盈 T~T+一个词长;
+     *  0 = 自然长度); ptCap = 显式分片明文目标 T×H/8−66(0 = 默认分片)。 */
+    external fun sealTextDisguised(h: Long, pt: ByteArray, p: Long,
+                                   targetChars: Int, ptCap: Int): Array<String>
+
+    /** 伪装文本片 → 帧字节(首字选路归调用方,本函数纯解码)。 */
+    external fun disguiseFrame(p: Long, text: String): ByteArray
+
+    /** 帧字节 → 明文(null = 片已收、逻辑消息未完;伪装路径收片用)。 */
+    external fun openFrame(h: Long, wire: ByteArray): ByteArray?
+
+    /** manifest 包名(如 "zh-v1";多语种设置屏与路由用)。 */
+    external fun packName(p: Long): String
+
+    /** 首字认领判定: 码点 cp 是否落在包的认领区段(§16.3 首字选路)。 */
+    external fun packClaimsCodepoint(p: Long, cp: Int): Boolean
 }

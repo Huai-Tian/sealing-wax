@@ -886,3 +886,175 @@ Java_sealing_wax_bridge_WaxNative_disguiseOpenPair(JNIEnv *env, jclass,
     env->ReleaseStringUTFChars(text, t);
     return out;
 }
+
+/* ---- disguise 批次 C: 出站数据片渲染 + 入站路由原语 ---- */
+
+/* 伪装出站(§16.8): seal_text_capped 产 base64 片 → b64 还原帧字节 →
+ * disguiseSeal 渲染成伪装文本片。targetChars: T=线上密文片字符长
+ * (padding 开启时传阈值,充盈 T~T+一个词长;0=自然长度); ptCap: 显式
+ * 分片明文目标 T×H/8−66(0=默认分片)。返回逐片伪装文本(顺序即分片序)。 */
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_sealing_wax_bridge_WaxNative_sealTextDisguised(JNIEnv *env, jclass,
+                                                     jlong h, jbyteArray pt,
+                                                     jlong p, jint targetChars,
+                                                     jint ptCap)
+{
+    const size_t stride = SWX_MAX_PIECE_B64 + 1;
+    jsize pt_len = env->GetArrayLength(pt);
+    jbyte *pt_buf = env->GetByteArrayElements(pt, NULL);
+    char *pieces = NULL;
+    char *text = NULL;
+    uint8_t *wire = NULL;
+    jobjectArray out = NULL;
+    uint32_t np = 0;
+    int ret = SWX_E_ARG;
+
+    if (pt_buf != NULL) {
+        pieces = (char *) malloc(SWX_TEXT_MAX_PIECES * stride);
+        text = (char *) malloc(32 * 1024);
+        wire = (uint8_t *) malloc(SWX_MAX_FRAME_BIN);
+        if (pieces == NULL || text == NULL || wire == NULL) {
+            ret = SWX_E_LEN;
+        } else {
+            ret = swx_session_seal_text_capped(
+                (swx_session *) (intptr_t) h,
+                (const uint8_t *) pt_buf, (size_t) pt_len, NULL,
+                pieces, stride, SWX_TEXT_MAX_PIECES, &np,
+                (size_t) (ptCap > 0 ? ptCap : 0));
+        }
+        env->ReleaseByteArrayElements(pt, pt_buf, JNI_ABORT);
+    }
+    if (ret != SWX_OK) {
+        goto fail;
+    }
+
+    {
+        jclass str_cls = env->FindClass("java/lang/String");
+        if (str_cls == NULL) {
+            goto fail;
+        }
+        out = env->NewObjectArray((jsize) np, str_cls, NULL);
+        if (out == NULL) {
+            goto fail;
+        }
+        for (uint32_t i = 0; i < np; i++) {
+            const char *b64p = pieces + (size_t) i * stride;
+            size_t wire_len = 0, tlen = 0;
+            jstring s;
+            if (swx_b64_decode(wire, SWX_MAX_FRAME_BIN, &wire_len,
+                                b64p, strlen(b64p)) != SWX_OK) {
+                ret = SWX_E_FORMAT;
+                goto fail;
+            }
+            ret = swx_disguise_seal((const swx_pack *) (intptr_t) p,
+                                    wire, wire_len, (uint32_t) targetChars,
+                                    NULL, text, 32 * 1024, &tlen);
+            if (ret != SWX_OK) {
+                goto fail;
+            }
+            s = env->NewStringUTF(text);
+            if (s == NULL) {
+                ret = SWX_E_LEN;
+                goto fail;
+            }
+            env->SetObjectArrayElement(out, (jsize) i, s);
+            env->DeleteLocalRef(s);
+        }
+    }
+    free(pieces);
+    free(text);
+    free(wire);
+    return out;
+
+fail:
+    free(pieces);
+    free(text);
+    free(wire);
+    throw_swx(env, ret);
+    return NULL;
+}
+
+/* 入站伪装片解包(§16.3 逆过程后半): 伪装文本 → 帧字节。路由(首字选包)
+ * 归 Kotlin 层;本函数只做纯解码。 */
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_sealing_wax_bridge_WaxNative_disguiseFrame(JNIEnv *env, jclass, jlong p,
+                                                jstring text)
+{
+    const char *t = env->GetStringUTFChars(text, NULL);
+    uint8_t *frame = NULL;
+    jbyteArray out = NULL;
+    size_t flen = 0;
+    int ret;
+
+    if (t == NULL) {
+        return NULL;
+    }
+    frame = (uint8_t *) malloc(65536);
+    if (frame == NULL) {
+        env->ReleaseStringUTFChars(text, t);
+        throw_swx(env, SWX_E_LEN);
+        return NULL;
+    }
+    ret = swx_disguise_open((const swx_pack *) (intptr_t) p, t, strlen(t),
+                            frame, 65536, &flen);
+    if (ret == SWX_OK) {
+        out = to_bytes(env, frame, flen);
+    } else {
+        throw_swx(env, ret);
+    }
+    free(frame);
+    env->ReleaseStringUTFChars(text, t);
+    return out;
+}
+
+/* 帧字节直通解密(伪装路径收片: disguiseFrame 产物 → open_text)。
+ * SWX_E_PARTIAL = 片已收、逻辑消息未完(返回 null,不抛)。 */
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_sealing_wax_bridge_WaxNative_openFrame(JNIEnv *env, jclass, jlong h,
+                                            jbyteArray wire_arr)
+{
+    jsize wire_len = env->GetArrayLength(wire_arr);
+    jbyte *wire = env->GetByteArrayElements(wire_arr, NULL);
+    uint8_t *pt = NULL;
+    jbyteArray out = NULL;
+    size_t pt_len = 0;
+    int ret;
+
+    if (wire == NULL) {
+        return NULL;
+    }
+    pt = (uint8_t *) malloc(SWX_TEXT_MAX_PT);
+    if (pt == NULL) {
+        env->ReleaseByteArrayElements(wire_arr, wire, JNI_ABORT);
+        throw_swx(env, SWX_E_LEN);
+        return NULL;
+    }
+    ret = swx_session_open_text((swx_session *) (intptr_t) h,
+                                (const uint8_t *) wire, (size_t) wire_len,
+                                NULL, pt, SWX_TEXT_MAX_PT, &pt_len);
+    env->ReleaseByteArrayElements(wire_arr, wire, JNI_ABORT);
+    if (ret == SWX_OK) {
+        out = to_bytes(env, pt, pt_len);
+    } else if (ret == SWX_E_PARTIAL) {
+        out = NULL;    /* accepted piece, message incomplete */
+    } else {
+        throw_swx(env, ret);
+    }
+    free(pt);
+    return out;
+}
+
+/* 多语种路由原语(§16.3): manifest 包名 + 首字认领判定 */
+extern "C" JNIEXPORT jstring JNICALL
+Java_sealing_wax_bridge_WaxNative_packName(JNIEnv *env, jclass, jlong p)
+{
+    return env->NewStringUTF(swx_pack_name((const swx_pack *) (intptr_t) p));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_sealing_wax_bridge_WaxNative_packClaimsCodepoint(JNIEnv *, jclass,
+                                                       jlong p, jint cp)
+{
+    return swx_pack_claims_cp((const swx_pack *) (intptr_t) p,
+                             (uint32_t) cp) ? JNI_TRUE : JNI_FALSE;
+}

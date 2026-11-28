@@ -60,6 +60,21 @@ object SessionManager {
     private const val PREPAY = 128L
     private const val PREPAY_MARGIN = 16L
 
+    /* 配对码族载荷长度(§4: 无头 SPAKE2 份额;邀请 32B / 回复 64B) */
+    private const val PAIR_MSG_LEN = 32
+    private const val PAIR_REPLY_LEN = 64
+
+    /* 伪装出站(§16.8)的分片明文目标: T×H/8−66(H = 构表实测 7.40 bit/字)。
+     *  T = 长度混淆阈值(线上密文片字符长);关闭混淆时 0 = 默认分片。 */
+    private fun disguisePtCap(paddingOn: Boolean, threshold: Int): Int =
+        if (paddingOn) (threshold * 740 / 800 - 66).coerceAtLeast(1) else 0
+
+    private fun b64e(b: ByteArray): String =
+        android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP)
+
+    private fun b64d(s: String): ByteArray =
+        android.util.Base64.decode(s, android.util.Base64.NO_WRAP)
+
     /** Set once from MainActivity; application context (outlives rotation). */
     var appContext: Context? = null
 
@@ -107,27 +122,36 @@ object SessionManager {
     var sas: String? = null
         private set
 
-    /* ---- pairing (§5; PAKE 暗号认证) ---- */
+    /* ---- pairing (§5; PAKE 暗号认证; 语种外衣 §16.5/16.6) ---- */
 
+    /* 出站配对码族:选中语种时载荷穿伪装外衣,否则 base64 现状。同一
+     * 份额在任何外衣下都是有效邀请码,义不变则外衣任意(§16.5)。 */
     fun startInvite(secret: ByteArray): String {
         freeConversation()
         handle = WaxNative.createSession(true)
         pairing = true
         sas = null
-        return WaxNative.invite(handle, secret)
+        val wire = b64d(WaxNative.invite(handle, secret))
+        return LangPacks.dressPair(ctx(), wire)
     }
 
-    fun startJoin(inviteB64: String, secret: ByteArray): String {
+    fun startJoin(inviteText: String, secret: ByteArray): String {
         freeConversation()
         handle = WaxNative.createSession(false)
         pairing = true
         sas = null
-        return WaxNative.reply(handle, inviteB64.trim(), secret)
+        /* 入站:base64 严格形态先行,不过则首字选路(§16.3) */
+        val invWire = LangPacks.undressPair(ctx(), inviteText.trim(), PAIR_MSG_LEN)
+            ?: throw IllegalStateException("SWX_E_FORMAT")
+        val repWire = b64d(WaxNative.reply(handle, b64e(invWire), secret))
+        return LangPacks.dressPair(ctx(), repWire)
     }
 
-    fun completeInvite(replyB64: String) {
+    fun completeInvite(replyText: String) {
         check(pairing && handle != 0L) { "配对流程状态错误" }
-        WaxNative.finish(handle, replyB64.trim())
+        val repWire = LangPacks.undressPair(ctx(), replyText.trim(), PAIR_REPLY_LEN)
+            ?: throw IllegalStateException("SWX_E_FORMAT")
+        WaxNative.finish(handle, b64e(repWire))
         sas = WaxNative.sas(handle)
     }
 
@@ -185,7 +209,8 @@ object SessionManager {
         val code = WaxNative.inviteSeeded(handle, p.gateSecret, b64(p.gateSeed))
         p.lastUsedMs = System.currentTimeMillis()
         Persistence.savePublicSession(context, p)
-        return code
+        /* 静态门码渲染(§16.5):同扇门任意外衣皆有效 */
+        return LangPacks.dressPair(ctx(), b64d(code))
     }
 
     /* ---- conversation entry / exit ---- */
@@ -324,10 +349,21 @@ object SessionManager {
 
     /* ---- text channel ---- */
 
-    /** KPI path: one button, all pieces copied at once (newline-joined). */
+    /** KPI path: one button, all pieces copied at once (newline-joined).
+     *  伪装出站(§16.6):选中语种时数据片经 sealTextDisguised 渲染成
+     *  伪装文本(片形态 = 线上密文片,持久化与多片徽标照旧)。 */
     fun sealText(text: String): List<String> {
         require(handle != 0L) { "没有活跃会话" }
-        val pieces = WaxNative.sealText(handle, text.toByteArray(Charsets.UTF_8)).toList()
+        val pack = LangPacks.current(ctx())
+        val pieces: List<String> = if (pack != null) {
+            WaxNative.sealTextDisguised(
+                handle, text.toByteArray(Charsets.UTF_8), pack.handle,
+                if (paddingEnabled) paddingThreshold else 0,
+                disguisePtCap(paddingEnabled, paddingThreshold),
+            ).toList()
+        } else {
+            WaxNative.sealText(handle, text.toByteArray(Charsets.UTF_8)).toList()
+        }
         val fp = WaxNative.lastFp(handle)
         val ts = System.currentTimeMillis()
         messages.add(UiMessage(DIR_SENT, text, ts, pieces))
@@ -340,14 +376,33 @@ object SessionManager {
         return pieces
     }
 
-    /** Paste path: whitespace-split pieces fed in order (base64 never wraps). */
+    /** 单 token 入站路由开片(§16.3):base64 严格形态先行,不过则首字
+     *  选路逐包试解(全串校验即硬判据)。返回明文(逻辑消息完整)或
+     *  null(片已收、消息未完 = SWX_E_PARTIAL);无法解出任何形式抛
+     *  IllegalStateException("SWX_E_FORMAT")。真实错误(REPLAY/CRYPTO
+     *  等)照常抛出,由调用方如实上屏。 */
+    private fun openToken(target: Long, token: String): ByteArray? {
+        if (LangPacks.isBase64(token)) {
+            return WaxNative.openText(target, token)    /* null = PARTIAL */
+        }
+        for (p in LangPacks.route(ctx(), token)) {
+            val wire = runCatching {
+                WaxNative.disguiseFrame(p.handle, token)
+            }.getOrNull() ?: continue    /* E_FORMAT: 试下一候选包 */
+            return WaxNative.openFrame(target, wire)    /* null = PARTIAL */
+        }
+        throw IllegalStateException("SWX_E_FORMAT")    /* 普通输入,静默 */
+    }
+
+    /** Paste path: whitespace-split pieces fed in order (base64 never wraps;
+     *  伪装片同为无空白形态,路由开片)。 */
     fun openPasted(text: String): OpenResult {
         require(handle != 0L) { "没有活跃会话" }
         val tokens = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return OpenResult.Failure(str(R.string.clipboard_empty))
         for (t in tokens) {
             val pt = try {
-                WaxNative.openText(handle, t)
+                openToken(handle, t)
             } catch (e: IllegalStateException) {
                 return OpenResult.Failure(friendlyError(e.message, saved != null), e.message)
             }
@@ -403,7 +458,7 @@ object SessionManager {
         val target = if (e.dir == DIR_SENT) scratch.own else scratch.peer
         for (p in e.pieces) {
             val pt = try {
-                WaxNative.openText(target, p)
+                openToken(target, p)    /* 历史片自动识别(§16.7): base64 或伪装 */
             } catch (err: IllegalStateException) {
                 return UiMessage(
                     e.dir,

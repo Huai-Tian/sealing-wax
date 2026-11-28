@@ -45,6 +45,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import sealing.wax.R
+import sealing.wax.LangPacks
 import sealing.wax.SessionManager
 
 /** 运营屏 = 打开即武装(§5,所有者定稿 v2):静态邀请码卡 + 客户回复码
@@ -81,12 +82,13 @@ fun PublicSessionScreen(
             }
     }
 
-    /* 粘贴即配对:与对话屏同一防抖节奏;长度即格式,裁决在 finish */
+    /* 粘贴即配对:与对话屏同一防抖节奏;形态感知(批次 C)——长度即格式
+     * 只对 base64 形态成立,伪装回复码放行,裁决在 finish */
     LaunchedEffect(reply, code) {
         val t = reply.trim()
         if (code == null || t.isEmpty()) return@LaunchedEffect
         kotlinx.coroutines.delay(150)
-        if (t.length != 88) {
+        if (LangPacks.isBase64(t) && t.length != 88) {
             error = context.getString(R.string.pair_reply_bad_format)
             return@LaunchedEffect
         }

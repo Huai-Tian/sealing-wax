@@ -507,6 +507,52 @@ public class JniSmoke {
                 check("SWX_E_FORMAT".equals(e.getMessage()),
                       "disguise: code " + e.getMessage());
             }
+            /* ---- disguise 批次 C: 出站数据片渲染 + 入站路由原语 ----
+             * 独立配对会话全链路:sealTextDisguised 产伪装片(T=4000 的
+             * 分片目标与充盈),首字选路 + disguiseFrame 还原帧字节,
+             * openFrame 走接收会话解密,多片拼装逐字节回原文;base64 片
+             * 在同一接收会话上照走旧路径(语种切换/混收无损,§16.7) */
+            check("zh-v1".equals(WaxNative.packName(pk)), "disguise: pack name " + WaxNative.packName(pk));
+            check(WaxNative.packClaimsCodepoint(pk, 0x4E2D), "disguise: claims zh char");
+            check(!WaxNative.packClaimsCodepoint(pk, 'A'), "disguise: not claims 'A'");
+            {
+                long sa2 = WaxNative.createSession(true);
+                long sb2 = WaxNative.createSession(false);
+                String inv2 = WaxNative.invite(sa2, secret);
+                WaxNative.finish(sa2, WaxNative.reply(sb2, inv2, secret));
+
+                byte[] msg2 = new byte[6000];
+                for (int i = 0; i < msg2.length; i++) msg2[i] = (byte) (i * 11 + 9);
+                String[] dp = WaxNative.sealTextDisguised(sa2, msg2, pk, 4000, 4000 * 740 / 800 - 66);
+                check(dp != null && dp.length >= 2, "disguise: multi pieces " + (dp == null ? -1 : dp.length));
+                byte[] acc = new byte[msg2.length];
+                int got = 0;
+                for (String piece : dp) {
+                    check(codepoints(piece) <= 4008, "disguise: piece fill " + codepoints(piece));
+                    byte[] wire2 = WaxNative.disguiseFrame(pk, piece);
+                    check(wire2 != null && wire2.length > 50, "disguise: frame bytes");
+                    byte[] chunk = WaxNative.openFrame(sb2, wire2);
+                    if (chunk != null) {
+                        System.arraycopy(chunk, 0, acc, got, chunk.length);
+                        got += chunk.length;
+                    }
+                }
+                check(got == msg2.length && java.util.Arrays.equals(acc, msg2),
+                      "disguise: full-message roundtrip " + got + "/" + msg2.length);
+
+                String[] one = WaxNative.sealTextDisguised(sa2, "hello".getBytes("UTF-8"), pk, 0, 0);
+                check(one != null && one.length == 1, "disguise: single piece");
+                byte[] wone = WaxNative.disguiseFrame(pk, one[0]);
+                check(java.util.Arrays.equals(WaxNative.openFrame(sb2, wone), "hello".getBytes("UTF-8")),
+                      "disguise: single roundtrip");
+
+                String b64s = WaxNative.sealText(sa2, "b64 side".getBytes("UTF-8"))[0];
+                check(java.util.Arrays.equals(WaxNative.openText(sb2, b64s), "b64 side".getBytes("UTF-8")),
+                      "disguise: base64 path intact");
+
+                WaxNative.freeSession(sa2);
+                WaxNative.freeSession(sb2);
+            }
             WaxNative.packFree(pk);
         }
 

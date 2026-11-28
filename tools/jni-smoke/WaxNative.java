@@ -41,4 +41,11 @@ public class WaxNative {
     public static native byte[] disguiseOpen(long p, String text);
     public static native String disguiseSealPair(long p, byte[] payload, int extraChars, byte[] seed);
     public static native byte[] disguiseOpenPair(long p, String text, int expectLen);
+
+    /* 密文伪装 (§16,批次 C: 出站数据片渲染 + 入站路由原语) */
+    public static native String[] sealTextDisguised(long h, byte[] pt, long p, int targetChars, int ptCap);
+    public static native byte[] disguiseFrame(long p, String text);
+    public static native byte[] openFrame(long h, byte[] wire);
+    public static native String packName(long p);
+    public static native boolean packClaimsCodepoint(long p, int cp);
 }

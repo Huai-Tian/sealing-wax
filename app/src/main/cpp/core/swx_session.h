@@ -120,6 +120,17 @@ int swx_session_seal_text(swx_session *s,
                           char *pieces, size_t piece_stride,
                           uint32_t pieces_cap, uint32_t *n_pieces);
 
+/* 伪装出站变体(§16.8,批次 C): pt_piece_target > 0 时按显式分片明文目标
+ * T×H/8−66(钳制 [1, SWX_MAX_PT_PIECE])分片,且不打 base64 0x80 明文标记
+ * (伪装充盈在编码输出层)。base64 片照常产出(外衣渲染归调用方)。
+ * pt_piece_target = 0 = 与 swx_session_seal_text 逐字节同行为。 */
+int swx_session_seal_text_capped(swx_session *s,
+                                 const uint8_t *pt, size_t pt_len,
+                                 uint8_t fp_out[SWX_FINGERPRINT_LEN],
+                                 char *pieces, size_t piece_stride,
+                                 uint32_t pieces_cap, uint32_t *n_pieces,
+                                 size_t pt_piece_target);
+
 /* Decrypts one wire frame. Single-piece messages return SWX_OK with the
  * full plaintext; accepted pieces of an incomplete message return
  * SWX_E_PARTIAL (pt untouched). fp_out (nullable) receives the piece's

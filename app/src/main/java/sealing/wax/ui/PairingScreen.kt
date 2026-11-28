@@ -52,6 +52,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import sealing.wax.R
+import sealing.wax.LangPacks
 import sealing.wax.SessionManager
 
 /** 配对两屏(§5,PAKE 化):发起方(暗号→邀请码→粘回复→直接进对话)、
@@ -78,13 +79,14 @@ fun NewSessionScreen(
     var name by remember { mutableStateOf("") }
 
     /* 粘贴即配对(运营打磨批2,参考运营屏):[完成配对]按钮移除,第三步
-     * 与公共会话同款——150ms 防抖,长度即格式,裁决在 finish;错误文案
-     * 与运营屏同串(长度不符/暗号不一致) */
+     * 与公共会话同款——150ms 防抖,裁决在 finish;错误文案与运营屏同串
+     * (长度不符/暗号不一致)。形态感知(批次 C):长度即格式只对 base64
+     * 形态成立;伪装回复码是自然中文文本,放行走 undressPair 路径 */
     LaunchedEffect(reply, invite) {
         val t = reply.trim()
         if (invite == null || t.isEmpty()) return@LaunchedEffect
         kotlinx.coroutines.delay(150)
-        if (t.length != 88) {
+        if (LangPacks.isBase64(t) && t.length != 88) {
             error = context.getString(R.string.pair_reply_bad_format)
             return@LaunchedEffect
         }

@@ -137,6 +137,12 @@
     <string name="menu_open_source">Open source code</string>
     <string name="menu_about">About</string>
 
+    <!-- disguise settings (§16.6, batch C): gear next to the three-dot menu -->
+    <string name="settings_cd">Settings</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_disguise_row">Cipher language</string>
+    <string name="lang_zh_v1">Chinese</string>
+
     <!-- about dialog (Shizuku-style minimal) -->
     <string name="about_source_code">View source code at GitHub</string>
 

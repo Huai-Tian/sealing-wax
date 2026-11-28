@@ -603,16 +603,18 @@ out:
 
 /* ---- text channel ---- */
 
-int swx_session_seal_text(swx_session *s,
-                          const uint8_t *pt, size_t pt_len,
-                          uint8_t fp_out[SWX_FINGERPRINT_LEN],
-                          char *pieces, size_t piece_stride,
-                          uint32_t pieces_cap, uint32_t *n_pieces)
+static int seal_text_int(swx_session *s,
+                         const uint8_t *pt, size_t pt_len,
+                         uint8_t fp_out[SWX_FINGERPRINT_LEN],
+                         char *pieces, size_t piece_stride,
+                         uint32_t pieces_cap, uint32_t *n_pieces,
+                         size_t pt_piece_target)
 {
     uint8_t fp[SWX_FINGERPRINT_LEN];
     uint8_t *piece;
     size_t target;           /* plaintext size of a full piece */
     uint32_t total;
+    int pad_base64;          /* 0x80 标记明文充盈(base64 出站路径) */
     int ret;
 
     if (s == NULL || pt == NULL || pieces == NULL || n_pieces == NULL) {
@@ -628,7 +630,19 @@ int swx_session_seal_text(swx_session *s,
         return SWX_E_LEN;
     }
 
-    target = s->pad_on ? pad_target(s->pad_threshold) : SWX_MAX_PT_PIECE;
+    if (pt_piece_target > 0) {
+        /* 伪装出站(§16.8): 显式分片明文目标 = T×H/8−66,钳制物理上限;
+         * 充盈在编码输出层(disguise 的 T~T+一个词长),base64 明文标记不打 */
+        target = pt_piece_target > SWX_MAX_PT_PIECE ? SWX_MAX_PT_PIECE
+                                                    : pt_piece_target;
+        if (target < 1) {
+            target = 1;
+        }
+        pad_base64 = 0;
+    } else {
+        target = s->pad_on ? pad_target(s->pad_threshold) : SWX_MAX_PT_PIECE;
+        pad_base64 = s->pad_on;
+    }
     total = (uint32_t) ((pt_len + target - 1) / target);
     if (total == 0) {
         total = 1;    /* empty message occupies one piece */
@@ -654,7 +668,7 @@ int swx_session_seal_text(swx_session *s,
         uint8_t wire[SWX_MAX_FRAME_BIN];
         size_t wire_len = 0;
 
-        if (s->pad_on && seg + 2 <= target) {
+        if (pad_base64 && seg + 2 <= target) {
             /* [pt][0x80][0x00+]: the marker always carries at least one
              * 0x00, so plaintext legitimately ending in 0x80 (UTF-8
              * "呀" = E5 91 80) survives the receiver's strip. A piece
@@ -692,6 +706,29 @@ int swx_session_seal_text(swx_session *s,
 out:
     sodium_free(piece);
     return ret;
+}
+
+int swx_session_seal_text(swx_session *s,
+                          const uint8_t *pt, size_t pt_len,
+                          uint8_t fp_out[SWX_FINGERPRINT_LEN],
+                          char *pieces, size_t piece_stride,
+                          uint32_t pieces_cap, uint32_t *n_pieces)
+{
+    return seal_text_int(s, pt, pt_len, fp_out, pieces, piece_stride,
+                         pieces_cap, n_pieces, 0);
+}
+
+/* 伪装出站(§16.8): 显式分片明文目标 pt_piece_target(0 = 旧行为)。
+ * base64 片不产出(明文标记充盈关闭),调用方自行按片字节渲染外衣。 */
+int swx_session_seal_text_capped(swx_session *s,
+                                 const uint8_t *pt, size_t pt_len,
+                                 uint8_t fp_out[SWX_FINGERPRINT_LEN],
+                                 char *pieces, size_t piece_stride,
+                                 uint32_t pieces_cap, uint32_t *n_pieces,
+                                 size_t pt_piece_target)
+{
+    return seal_text_int(s, pt, pt_len, fp_out, pieces, piece_stride,
+                         pieces_cap, n_pieces, pt_piece_target);
 }
 
 static int reasm_stash(swx_session *s, const swx_frame *v,

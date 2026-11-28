@@ -34,6 +34,23 @@ void swx_pack_free(swx_pack *p);
 /* 流头里的包标识(u8) */
 uint8_t swx_pack_id(const swx_pack *p);
 
+/* ---- 多语种路由(§16.3/16.4,2026-11 语种扩展路线) ----
+ * 包名取自 manifest 的 pack= 字段(如 "zh-v1");认领区段表 = 词表全部
+ * 码点排序去重后的连续段合并(接收端首字选路判据,收录互斥由构表保证,
+ * 运行时重叠时逐包试解如实失败)。 */
+
+/* manifest 里的包名(静态缓冲,短名安全截断;无 manifest 项时为 "") */
+const char *swx_pack_name(const swx_pack *p);
+
+/* 认领区段数([lo,hi) 对,码点升序) */
+size_t swx_pack_block_count(const swx_pack *p);
+
+/* 第 i 个区段边界 */
+int swx_pack_block_at(const swx_pack *p, size_t i, uint32_t *lo, uint32_t *hi);
+
+/* 首字路由:码点 cp 是否落在本包认领区段内(0/1) */
+int swx_pack_claims_cp(const swx_pack *p, uint32_t cp);
+
 /* 发送端:数据帧字节 → 伪装文本(UTF-8 汉字流)。
  * target_chars: 0 = 自然长度;> 0 = 充盈到目标字数(上浮不超过一个词长)。
  * seed: NULL = CSPRNG 填充;非 NULL = 确定性填充(测试与向量用)。 */

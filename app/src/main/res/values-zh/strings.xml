@@ -133,6 +133,12 @@
     <string name="menu_open_source">开放源代码</string>
     <string name="menu_about">关于</string>
 
+    <!-- disguise settings (§16.6, batch C): gear next to the three-dot menu -->
+    <string name="settings_cd">设置</string>
+    <string name="settings_title">设置</string>
+    <string name="settings_disguise_row">密文语种</string>
+    <string name="lang_zh_v1">中文</string>
+
     <!-- about dialog (Shizuku-style minimal) -->
     <string name="about_source_code">在 GitHub 查看源代码</string>
 

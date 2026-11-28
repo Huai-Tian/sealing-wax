@@ -110,6 +110,29 @@ int main(void)
     CHECK(swx_pack_load(pack, pack_len, &p) == SWX_OK);
     CHECK(swx_pack_id(p) == 0xA1);
 
+    /* ---- 多语种路由 API(§16.3): 包名 + 认领区段表 + 首字选路 ---- */
+    {
+        CHECK(strcmp(swx_pack_name(p), "zh-v1") == 0);
+        size_t nb = swx_pack_block_count(p);
+        CHECK(nb > 0);
+        /* 区段升序不重叠;每段至少一个码点 */
+        uint32_t prev_hi = 0;
+        for (size_t b = 0; b < nb; b++) {
+            uint32_t lo, hi;
+            CHECK(swx_pack_block_at(p, b, &lo, &hi) == SWX_OK);
+            CHECK(lo < hi);
+            CHECK(b == 0 || lo >= prev_hi);
+            prev_hi = hi;
+        }
+        /* 首字选路: CJK 汉字与全角标点在包内,base64 字符与拉丁字母不在 */
+        CHECK(swx_pack_claims_cp(p, 0x4E2D) == 1);   /* 中 */
+        CHECK(swx_pack_claims_cp(p, 0xFF0C) == 1);   /* ， */
+        CHECK(swx_pack_claims_cp(p, 'A') == 0);
+        CHECK(swx_pack_claims_cp(p, '/') == 0);
+        CHECK(swx_pack_claims_cp(p, 0x0400) == 0);   /* 西里尔区(未收录) */
+        CHECK(swx_pack_claims_cp(NULL, 'A') == 0);
+    }
+
     /* 损坏校验: 截断 / 魔数 / 摘要翻转 */
     {
         swx_pack *bad = NULL;

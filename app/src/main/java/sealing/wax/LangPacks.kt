@@ -1,0 +1,153 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * 火漆 · Sealing Wax — https://github.com/Huai-Tian/sealing-wax
+ * Copyright (C) 2026 Huai-Tian and contributors
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, version 3 of the License only. See the GNU
+ * Affero General Public License for more details. You should have received
+ * a copy of the license along with this program; if not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+package sealing.wax
+
+import android.content.Context
+import android.util.Base64
+import sealing.wax.bridge.WaxNative
+import sealing.wax.store.AppPrefs
+
+/**
+ * 语言包注册表与语种路由(§16.3/16.4,批次 C;2026-11 语种扩展定稿:
+ * 中文只是第一个语种,后续逐步收录俄文等,并支持导入自定义语言包)。
+ *
+ * 架构按"包集合"设计,零硬编码单语种假设:
+ *  - 内置包 = assets 的 packs 目录;导入包 = filesDir 的 packs 目录(导入
+ *    通道本期未开,枚举位已就绪)
+ *  - 出站:选中的包管辖一切出站渲染(数据片/配对码族);off = base64 现状
+ *  - 入站:零配置全自动——base64 严格检查先行,不过则首字选路(认领区段),
+ *    选包后全串校验如实 E_FORMAT(§16.3)
+ *
+ * 包是纯公开数据(零密钥);句柄生命周期 = 进程内常驻,free 不做(语言包
+ * 不是密码学对象,§16.0 义与语分工)。
+ */
+object LangPacks {
+
+    /** 一个已加载的语言包。id = manifest 的 pack= 值(如 "zh-v1"),是
+     *  偏好文件与流头包标识引用的名字。 */
+    class Pack internal constructor(val id: String, val handle: Long)
+
+    @Volatile
+    private var packs: List<Pack>? = null
+
+    @Volatile
+    var selectedId: String = AppPrefs.DISGUISE_OFF
+        private set
+
+    /** 进程内首次需要时加载(assets + 导入目录);失败包静默跳过,注册表
+     *  永远只含可用包。 */
+    fun ensure(context: Context): List<Pack> =
+        packs ?: synchronized(this) {
+            packs ?: load(context).also { packs = it }
+        }
+
+    private fun load(context: Context): List<Pack> {
+        val out = mutableListOf<Pack>()
+        val sources = mutableListOf<String>()
+        runCatching {
+            context.assets.list("packs")?.forEach { sources.add("assets:packs/$it") }
+        }
+        runCatching {
+            FileDirPacks(context).forEach { sources.add("files:$it") }
+        }
+        for (src in sources) {
+            val bytes = runCatching {
+                if (src.startsWith("assets:")) {
+                    context.assets.open(src.removePrefix("assets:")).use { it.readBytes() }
+                } else {
+                    java.io.File(context.filesDir, "packs/${src.removePrefix("files:")}")
+                        .readBytes()
+                }
+            }.getOrNull() ?: continue
+            val handle = runCatching { WaxNative.packLoad(bytes) }.getOrDefault(0)
+            if (handle == 0L) continue
+            val id = runCatching { WaxNative.packName(handle) }.getOrNull() ?: continue
+            if (id.isBlank() || out.any { it.id == id }) continue   /* 同名包:内置优先 */
+            out.add(Pack(id, handle))
+        }
+        selectedId = AppPrefs.readDisguise(context) ?: AppPrefs.DISGUISE_OFF
+        return out
+    }
+
+    /* filesDir/packs 枚举(导入通道预留)。 */
+    private fun FileDirPacks(context: Context): List<String> =
+        java.io.File(context.filesDir, "packs").listFiles { f -> f.isFile }
+            ?.map { it.name } ?: emptyList()
+
+    /** 当前选中包;off 或选中包缺失(被删)时为 null = base64 出站。 */
+    fun current(context: Context): Pack? {
+        val list = ensure(context)
+        if (selectedId == AppPrefs.DISGUISE_OFF) return null
+        return list.firstOrNull { it.id == selectedId }
+    }
+
+    /** 设置屏选择:即时生效(内存 + 偏好文件原子落盘)。 */
+    fun select(context: Context, id: String) {
+        selectedId = id
+        AppPrefs.writeDisguise(context, id)
+    }
+
+    /* ---- 入站路由原语(§16.3) ---- */
+
+    /** base64 严格形态检查:字符集 + 4 倍长 + 尾部 = 规则(≤2 个且居尾)。
+     *  先行判定:是 = 走既有 base64 路径,否 = 首字选路。 */
+    fun isBase64(s: String): Boolean {
+        if (s.isEmpty() || s.length % 4 != 0) return false
+        var pad = 0
+        for (i in s.indices) {
+            val c = s[i]
+            val ok = c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' ||
+                c == '+' || c == '/'
+            when {
+                ok && pad == 0 -> Unit
+                c == '=' && i >= s.length - 2 -> pad++
+                else -> return false
+            }
+        }
+        return true
+    }
+
+    /** 首字选路:token 首码点落在哪个包的认领区段。互斥由收录断言
+     *  (§16.4);运行时重叠 = 逐包试解兜底,这里返回全部命中包。 */
+    fun route(context: Context, token: String): List<Pack> {
+        if (token.isEmpty()) return emptyList()
+        val cp = token.codePointAt(0)
+        return ensure(context).filter {
+            WaxNative.packClaimsCodepoint(it.handle, cp)
+        }
+    }
+
+    /* ---- 出站配对码族渲染(§16.5) ---- */
+
+    /** wire bytes → 伪装码文本;选中包为 null 时原样返回(base64)。 */
+    fun dressPair(context: Context, wire: ByteArray): String {
+        val p = current(context) ?: return Base64.encodeToString(wire, Base64.NO_WRAP)
+        return WaxNative.disguiseSealPair(p.handle, wire, 40, null)
+    }
+
+    /** 伪装码文本 → wire bytes;非伪装形态(base64)原样解出。
+     *  候选包逐个试(全串校验即硬判据),全部失败返回 null = E_FORMAT。 */
+    fun undressPair(context: Context, text: String, expectLen: Int): ByteArray? {
+        if (isBase64(text)) {
+            return runCatching {
+                Base64.decode(text, Base64.NO_WRAP)
+            }.getOrNull()?.takeIf { it.size == expectLen }
+        }
+        for (p in route(context, text)) {
+            val r = runCatching {
+                WaxNative.disguiseOpenPair(p.handle, text, expectLen)
+            }.getOrNull()
+            if (r != null) return r
+        }
+        return null
+    }
+}

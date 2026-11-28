@@ -46,10 +46,19 @@ struct swx_pack {
     uint32_t *coff;          /* n_ctx+1 组偏移(派生, 自有) */
     uint64_t *ucum;          /* V+1 unigram 排他前缀和(派生, 自有) */
     uint32_t *ctx_of;        /* V → 组槽号, 无 = n_ctx(派生, 自有) */
+    uint32_t *blk;           /* 认领区段表 [lo0,hi0,lo1,hi1...](派生,自有) */
+    uint32_t n_blk;          /* 区段数 */
+    char name[32];           /* manifest pack= 值(安全截断) */
 };
 
 /* ---- 小端读取 ---- */
 static uint8_t rd8(const uint8_t *p) { return p[0]; }
+
+static int cmp_u32(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *) a, y = *(const uint32_t *) b;
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
 
 static uint16_t rd16(const uint8_t *p)
 {
@@ -197,6 +206,102 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
         goto bad;   /* manifest 与尾部必须精确落满 */
     }
 
+    /* 派生: 包名 = manifest 里 "pack=" 后到首个空格的段(§16.4 包标识) */
+    {
+        const uint8_t *mf = q + 4;
+        size_t mf_len = rd32(q);
+        for (size_t b = 0; b + 5 <= mf_len; b++) {
+            if (memcmp(mf + b, "pack=", 5) == 0) {
+                size_t j = b + 5, k = 0;
+                while (j < mf_len && mf[j] != ' ' && k < sizeof p->name - 1) {
+                    p->name[k++] = (char) mf[j++];
+                }
+                p->name[k] = '\0';
+                break;
+            }
+        }
+    }
+
+    /* 派生: 认领区段表(多语种首字选路,§16.3)。词表全部码点收集、排序
+     * 去重、连续段合并;区段半开 [lo,hi)。UTF-8 解码失败 = 损包拒绝。 */
+    {
+        size_t max_cp = rd32(p->woff + 4u * p->V);   /* 字节数 ≥ 码点数 */
+        uint32_t *cps = (uint32_t *) malloc((max_cp ? max_cp : 1) * sizeof *cps);
+        size_t n_cp = 0;
+        if (cps == NULL) {
+            ret = SWX_E_LEN;
+            goto bad;
+        }
+        for (i = 0; i < p->V; i++) {
+            const uint8_t *w = p->blob + rd32(p->woff + 4u * i);
+            size_t wb = rd8(p->wl + i), j = 0;
+            while (j < wb) {
+                uint32_t cp = w[j++];
+                size_t extra = 0;
+                if (cp < 0x80) {
+                    /* 1 字节码点 */
+                } else if ((cp & 0xE0) == 0xC0) {
+                    extra = 1;
+                    cp &= 0x1F;
+                } else if ((cp & 0xF0) == 0xE0) {
+                    extra = 2;
+                    cp &= 0x0F;
+                } else if ((cp & 0xF8) == 0xF0) {
+                    extra = 3;
+                    cp &= 0x07;
+                } else {
+                    free(cps);
+                    goto bad;
+                }
+                while (extra > 0) {
+                    if (j >= wb || (w[j] & 0xC0) != 0x80) {
+                        free(cps);
+                        goto bad;
+                    }
+                    cp = (cp << 6) | (uint32_t) (w[j++] & 0x3F);
+                    extra--;
+                }
+                cps[n_cp++] = cp;
+            }
+        }
+        qsort(cps, n_cp, sizeof *cps, cmp_u32);
+        {
+            /* 去重 */
+            size_t m = 0;
+            for (size_t u = 0; u < n_cp; u++) {
+                if (m == 0 || cps[u] != cps[m - 1]) {
+                    cps[m++] = cps[u];
+                }
+            }
+            /* 连续段合并 */
+            uint32_t *blk = (uint32_t *) malloc((m ? m : 1) * 2 * sizeof *blk);
+            if (blk == NULL) {
+                free(cps);
+                ret = SWX_E_LEN;
+                goto bad;
+            }
+            uint32_t nb = 0;
+            size_t u = 0;
+            while (u < m) {
+                uint32_t lo = cps[u], hi = cps[u];
+                while (u + 1 < m && cps[u + 1] == hi + 1) {
+                    u++;
+                    hi = cps[u];
+                }
+                u++;
+                blk[2 * nb] = lo;
+                blk[2 * nb + 1] = hi + 1;
+                nb++;
+            }
+            free(cps);
+            {
+                uint32_t *sh = (uint32_t *) realloc(blk, (nb ? nb : 1) * 2 * sizeof *blk);
+                p->blk = sh != NULL ? sh : blk;
+            }
+            p->n_blk = nb;
+        }
+    }
+
     /* 词 id → 上下文槽 */
     q = p->cgrp;
     for (s = 0; s < p->n_ctx; s++) {
@@ -224,6 +329,7 @@ void swx_pack_free(swx_pack *p)
     if (p == NULL) {
         return;
     }
+    free(p->blk);
     free(p->coff);
     free(p->ctx_of);
     free(p->ucum);
@@ -234,6 +340,47 @@ void swx_pack_free(swx_pack *p)
 uint8_t swx_pack_id(const swx_pack *p)
 {
     return p == NULL ? 0 : (uint8_t) (p->id & 0xFF);
+}
+
+/* ---- 多语种路由导出(§16.3) ---- */
+
+const char *swx_pack_name(const swx_pack *p)
+{
+    return p == NULL ? "" : p->name;
+}
+
+size_t swx_pack_block_count(const swx_pack *p)
+{
+    return p == NULL ? 0 : p->n_blk;
+}
+
+int swx_pack_block_at(const swx_pack *p, size_t i, uint32_t *lo, uint32_t *hi)
+{
+    if (p == NULL || i >= p->n_blk || lo == NULL || hi == NULL) {
+        return SWX_E_ARG;
+    }
+    *lo = p->blk[2 * i];
+    *hi = p->blk[2 * i + 1];
+    return SWX_OK;
+}
+
+int swx_pack_claims_cp(const swx_pack *p, uint32_t cp)
+{
+    uint32_t lo = 0, hi;
+
+    if (p == NULL || p->n_blk == 0) {
+        return 0;
+    }
+    hi = p->n_blk;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (p->blk[2 * mid + 1] <= cp) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo < p->n_blk && p->blk[2 * lo] <= cp;
 }
 
 /* ---- 词访问与字典序查找 ---- */

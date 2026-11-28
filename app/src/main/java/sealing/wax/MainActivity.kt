@@ -49,6 +49,7 @@ import sealing.wax.ui.NewSessionScreen
 import sealing.wax.ui.OpenSourceScreen
 import sealing.wax.ui.PublicSessionScreen
 import sealing.wax.ui.SessionListState
+import sealing.wax.ui.SettingsScreen
 import sealing.wax.ui.theme.SealingWaxTheme
 
 /** 导航:无导航库,一个密封类 + 返回处理足够。 */
@@ -58,6 +59,7 @@ private sealed interface Dest {
     data object JoinSession : Dest
     data object Chat : Dest
     data object OpenSource : Dest
+    data object Settings : Dest
     /* 公共会话运营屏(§5):打开即武装,返回即焚毁 */
     data class Public(val id: String, val name: String) : Dest
 }
@@ -241,7 +243,13 @@ private fun App() {
                     }
                 },
                 onOpenSource = { dest = Dest.OpenSource },
+                onSettings = { dest = Dest.Settings },
             )
+        }
+
+        Dest.Settings -> {
+            BackHandler { goHome() }
+            SettingsScreen(onBack = { goHome() })
         }
 
         Dest.OpenSource -> {

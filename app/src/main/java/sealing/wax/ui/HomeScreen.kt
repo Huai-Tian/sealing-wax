@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -91,6 +92,7 @@ fun HomeScreen(
     onRenamePublic: (PublicSession, String) -> Unit,
     onDeletePublic: (PublicSession) -> Unit,
     onOpenSource: () -> Unit,
+    onSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     var fabExpanded by remember { mutableStateOf(false) }
@@ -134,6 +136,17 @@ fun HomeScreen(
                             .weight(1f)
                             .padding(start = 16.dp, top = 24.dp, bottom = 12.dp),
                     )
+                    /* 设置齿轮(§16.6,批次 C):⋮ 左侧;密文语种入口,
+                     * 默认关闭 = base64 现状 */
+                    IconButton(
+                        onClick = onSettings,
+                        modifier = Modifier.padding(top = 12.dp, end = 4.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.Settings,
+                            contentDescription = stringResource(R.string.settings_cd),
+                        )
+                    }
                     /* Box 包住 IconButton + 溢出菜单:菜单锚定按钮本身;
                      * 曾直接放 Row 里锚到整行,真机上左展开(真机反馈 2026-11) */
                     Box {
