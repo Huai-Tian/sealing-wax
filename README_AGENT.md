@@ -36,8 +36,8 @@ planned_stack:
   randomness: "仅操作系统 CSPRNG"
   sas: "HKDF(pake_shared,'sas') 拒绝采样 → 均匀 9 位数字(3-3-3);常驻对话屏顶栏(仪表盘,非关卡)"
   transport_mask: "数据帧固定头 38B([0,14)∪[26,50)) XOR HKDF(session_key,'mask'‖nonce);配对帧=无头 SPAKE2 消息,天然不可识别"
-disguise:                                         # 密文语种伪装,§16(批次 B 核心 + 批次 C 平台层已入仓;文书待批次 D)
-  status: "core-and-platform-shipped / docs-pending"
+disguise:                                         # 密文语种伪装,§16(批次 B/C + 收录修订 + 文书已入仓;Release 待真机实测后)
+  status: "shipped-awaiting-device-validation"
   setting: "全局密文语种(关闭=base64,默认;中文);应用级偏好文件=§6 第三类修正案"
   codec: "词元 bigram 算术编码(整数区间,位精确);编码符号=词元,上下文=前一词,零密钥参与"
   pack: "纯公开数据随 APK;zh-simplified(原样收录,2026-11 收录不变量修订)=1.1.0 唯一中文包,LCCC top-30000 词+20 全角标点;K=32 后继+unigram backoff;用户屏蔽词=发送端重掷"
@@ -455,9 +455,11 @@ B 侧:      零改动——现有加入会话 + 简介码 + 暗号就是全部;�
 ## 12. 路线
 
 ```
-当前(v1):   Android App(Compose UI + 原生核心,核心 host 全量测试)
-下一焦点:   密文语种伪装批次 D(文书四件套,§16.11;批次 B/C 已入仓——
-            核心与平台层全绿:host CTest 5/5、JniSmoke 全绿、assembleDebug)。
+当前(v1):   Android App(Compose UI + 原生核心,核心 host 全量测试;CI 绿)
+下一焦点:   真机实测与优化(所有者执行,2026-11 指示)——伪装功能全链路上机:
+            IM 汉字/标点逐字符保真、两端伪装码配对、逐片粘贴与乱序重组、
+            市场场景;实测反馈驱动优化轮。Release notes 与 App 版本升
+            1.1.0(versionCode 2)推迟到实测优化完成后(所有者裁决)。
             红线不变:敲击数不增(§0 唯一 KPI),落盘字节仅限应用级偏好修正案(§6)
 其后:       UI 体验优化(2026-11-15 所有者指示,顺延;红线同上)
 平台承诺:   v1 之后无。任何新平台须双前提同时成立才评估:
@@ -1223,10 +1225,12 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   如实提示照发;接收端与模型零改动);配套核心接口 swx_pack_word_mass
   (出场率标尺)与偏好文件屏蔽词数组(§6 第三类对象内扩展);实测注记:
   44 个预过滤敏感词在 LCCC 频率低于 top-30000 门槛,两版词表成员差异 ≈ 0
-* 批次 D(文书):wire-spec 升 3(伪装编码节 + 包注册表 + 流格式)、双语 README、
-  开放源代码页署名(国务院《通用规范汉字表》/ CCL / LCCC / BCC)、Release notes
-  (四板块规矩);App 版本升至 **1.1.0**(所有者裁决:密码学核心与帧格式零改动,
-  算术编码器是传输层新增件,走次版本号;versionCode 顺延为 2)
+* 批次 D(文书同步部分已完成,2026-11;剩余部分推迟):wire-spec 升 3
+  (§13 伪装编码节:语言包二进制布局/流格式/算术编码/首字选路/充盈与屏蔽
+  词/包注册表;§2/§7/§9/§12 联动;vectors.json wire_spec=3 重钉)、双语
+  README(特性/使用/原理/边界四段)、开源页署名(zh-simplified 语言包 =
+  LCCC 派生统计,wang2020chinese 署名)。Release notes 与 App 版本升
+  1.1.0 推迟至真机实测与优化完成后(所有者 2026-11 指示)
 * 真机验收(所有者执行):IM 汉字与标点逐字符保真(发布门槛)、两端伪装码配对
   全流程、逐片粘贴多片与乱序重组、市场场景实测、新旧互通失败观感
 

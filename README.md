@@ -17,6 +17,8 @@ never sees a key, and never sees a plaintext byte.
   key belongs to exactly one conversation
 - **Unrecognizable traffic** — pairing frames and data frames are
   indistinguishable from random bytes on the wire
+- **Cipher language (optional)** — dress the ciphertext as ordinary Chinese
+  small talk instead of a base64 blob; see below
 
 ## How to use
 
@@ -59,6 +61,21 @@ your profile bio. Anyone who knows the passphrase can knock, and each of them
 gets a separate private conversation with you. Delete the public session, and
 the door is gone; established conversations are untouched.
 
+### Cipher language (optional)
+
+Ciphertext pasted into an IM looks like ciphertext — a wall of base64, which
+content filters can flag on sight. The gear in the home screen opens
+**Settings → Cipher language**: pick *Simplified Chinese*, and everything you
+send — message pieces, invite codes, reply codes, static gate codes — is
+dressed as ordinary Chinese text instead. Blocked words you never want to see
+in the output can be listed there too (the sender quietly re-rolls the message
+until it comes out clean; the other side never knows).
+
+Receiving needs no setting at all: paste anything, and the app recognizes
+whether it is base64 or a cipher language by shape alone. More languages will
+be added as packs, and the first public release carries the discipline that
+packs only ever accumulate — old ciphertext stays readable forever.
+
 ## How it works
 
 Short version: the two devices agree on a key the IM can never learn, then use
@@ -74,6 +91,14 @@ it to seal every message.
 - **Traffic shape** — every frame is masked, so what the IM carries is
   computationally indistinguishable from random bytes: it cannot tell Sealing
   Wax traffic from noise, let alone read it
+- **Cipher language** — arithmetic coding over a public language pack (word
+  bigram statistics derived from open corpora) turns the same sealed frames into
+  natural-looking text. The pack is public data, no key material involved:
+  anyone holding it can invert the dressing and recover... the masked
+  ciphertext bytes — exactly as with base64, nothing more. Its value is
+  economics: statistical fingerprints are flattened, and the only remaining
+  detector is per-message semantic analysis by a large model — expensive, and
+  prone to false positives on dialects, emoji, and jargon
 - **Storage** — plaintext exists only in memory and on screen. Saved sessions
   keep their keys in an Android Keystore-backed envelope; unsaved sessions keep
   nothing at all
@@ -97,6 +122,11 @@ dashboard.
   already collects that
 - A betraying counterpart — photos, screenshots, or a modified client keep the
   plaintext; no end-to-end tool can change this
+- Semantic analysis of the cipher-language dressing — the dressed text is
+  word soup: neural language models, a careful human reader, and anyone holding
+  the public pack can strip the costume (back to the same masked bytes as
+  base64). What the costume buys is cost: cheap statistical detectors no
+  longer work
 
 And the passphrase is the weakest link: a low-entropy one shrinks the
 online-guessing surface. PAKE forces every guess to happen online, one try at

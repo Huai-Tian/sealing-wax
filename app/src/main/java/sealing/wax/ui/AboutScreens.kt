@@ -194,6 +194,7 @@ fun OpenSourceScreen(onBack: () -> Unit) {
             Component(R.string.oss_c4, R.string.oss_lic_apache)
             Component(R.string.oss_c5, R.string.oss_lic_apache)
             Component(R.string.oss_c6, R.string.oss_lic_apache)
+            Component(R.string.oss_c7, R.string.oss_lic_lccc)
         }
     }
 }

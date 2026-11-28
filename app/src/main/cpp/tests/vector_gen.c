@@ -497,7 +497,7 @@ int main(int argc, char **argv)
 
     printf("{\n");
     printf("  \"spec\": \"SWX1\",\n");
-    printf("  \"wire_spec\": 2,\n");
+    printf("  \"wire_spec\": 3,\n");
     printf("  \"suite\": 1,\n");
     printf("  \"pairing\": \"spake2 (BoringSSL spake25519 port, vendored)\",\n");
     printf("  \"note\": \"pairing entropy pinned via the PRNG log; data frames cross-checked against the production core\",\n");

@@ -1,6 +1,6 @@
 {
   "spec": "SWX1",
-  "wire_spec": 2,
+  "wire_spec": 3,
   "suite": 1,
   "pairing": "spake2 (BoringSSL spake25519 port, vendored)",
   "note": "pairing entropy pinned via the PRNG log; data frames cross-checked against the production core",
