@@ -19,6 +19,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -63,6 +70,19 @@ private sealed interface Dest {
     /* 公共会话运营屏(§5):打开即武装,返回即焚毁 */
     data class Public(val id: String, val name: String) : Dest
 }
+
+/** 屏深(转场方向判定):首页 0 → 二级屏 1 → 对话屏 2。变深 = 前进
+ *  (新屏右入、旧屏左出);变浅 = 反向。导航是严格线性层级(无交叉跳转),
+ *  深度模型无歧义;同级切换(理论不可达)按返回处理。 */
+private fun navDepth(d: Dest): Int = when (d) {
+    Dest.Home -> 0
+    Dest.Chat -> 2
+    else -> 1
+}
+
+/** 全局转场(2026-11 所有者指示):进入任何界面 = 下一屏自右向左滑入,
+ *  退出相反;位移伴轻淡入淡出,300ms 常规节奏与主流 IM 一致。 */
+private const val NAV_TRANSITION_MS = 300
 
 class MainActivity : ComponentActivity() {
 
@@ -168,7 +188,25 @@ private fun App() {
         onDispose { owner?.lifecycle?.removeObserver(obs) }
     }
 
-    when (dest) {
+    /* 全局转场(2026-11):前进 = 新屏右入旧屏左出;返回反向。方向按屏深
+     * 判定(见 navDepth),导航严格线性层级,无歧义。 */
+    AnimatedContent(
+        targetState = dest,
+        transitionSpec = {
+            val forward = navDepth(targetState) >= navDepth(initialState)
+            val spec = tween<Float>(NAV_TRANSITION_MS)
+            val specOff = tween<androidx.compose.ui.unit.IntOffset>(NAV_TRANSITION_MS)
+            if (forward) {
+                (slideInHorizontally(specOff) { it } + fadeIn(spec)) togetherWith
+                    (slideOutHorizontally(specOff) { -it } + fadeOut(spec))
+            } else {
+                (slideInHorizontally(specOff) { -it } + fadeIn(spec)) togetherWith
+                    (slideOutHorizontally(specOff) { it } + fadeOut(spec))
+            }
+        },
+        label = "nav",
+    ) { d ->
+        when (d) {
         Dest.Home -> {
             /* 退出 App:直接清零,无弹窗 (§5) —— 未保存会话随进程消失。
              * 首页不拦截返回:系统返回直接回桌面,Android 14+ 播放预测性
@@ -350,6 +388,7 @@ private fun App() {
                 },
                 onExit = { goHome() },
             )
+        }
         }
     }
 }
