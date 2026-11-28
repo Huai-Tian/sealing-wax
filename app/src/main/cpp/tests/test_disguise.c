@@ -223,6 +223,31 @@ int main(void)
         CHECK(flen == 600 && memcmp(back, frame, 600) == 0);
     }
 
+    /* ---- 首词分布(盐效果;真机实测发现的回归钉) ----
+     * 同一帧多次 CSPRNG seal,首码点必须铺开(修复前:流头前置钉死码窗,
+     * 首词恒为 unigram CDF ~63% 处的同一个词,片片以"来"开头)。 */
+    {
+        uint32_t seen[12];
+        uint32_t distinct = 0;
+        for (int i = 0; i < 12; i++) {
+            CHECK(swx_disguise_seal(p, frame, 66, 0, NULL,
+                                    text, sizeof text, &tlen) == SWX_OK);
+            const uint8_t *t = (const uint8_t *) text;
+            uint32_t cp = t[0] < 0x80 ? t[0]
+                : ((uint32_t) (t[0] & 0x0F) << 12) |
+                  ((uint32_t) (t[1] & 0x3F) << 6) | (t[2] & 0x3F);
+            uint32_t j;
+            for (j = 0; j < distinct; j++) {
+                if (seen[j] == cp) break;
+            }
+            if (j == distinct && distinct < 12) {
+                seen[distinct++] = cp;
+            }
+        }
+        CHECK(distinct >= 4);    /* 12 次 unigram 抽样 ≥4 个不同首词
+                                    (点质量假象下 distinct ≈ 1~2,必红) */
+    }
+
     /* ---- 配对码族: 32B 邀请 / 64B 回复, 充盈 extra_chars ---- */
     {
         uint8_t inv[32], rep[64], got[64];

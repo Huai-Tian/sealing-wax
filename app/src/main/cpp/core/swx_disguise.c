@@ -26,8 +26,11 @@
  * 所有多字节字段经 rd16/rd32 字节序读取, 不做对齐假设(ARM 安全)。 */
 
 #define SWX_DSG_VER        1
-#define SWX_DSG_HDR_DATA   4      /* 数据片流头: 0x00 | id | len u16 LE, 帧在偏移 4 */
-#define SWX_DSG_HDR_PAIR   2      /* 配对码流头: 0x00 | id, 载荷在偏移 2 */
+#define SWX_DSG_SALT       8      /* 流前置盐: rc 码窗起点=流首 5 字节,头部前置会使
+                                    * 首词近点质量(真机实测发现:片片以同一词开头);
+                                    * 盐让首词回到 unigram 分布,收端解出后跳过 */
+#define SWX_DSG_HDR_DATA   4      /* 数据片流头: 0x00 | id | len u16 LE, 帧在偏移 SALT+4 */
+#define SWX_DSG_HDR_PAIR   2      /* 配对码流头: 0x00 | id, 载荷在偏移 SALT+2 */
 #define SWX_DSG_PIN_SLACK  8      /* 终止余量(字节), 严格大于重编码尾部 5 字节分歧区 */
 #define SWX_RC_TOP         (1u << 24)
 #define SWX_DSG_SU_MAX     ((1u << 24) - (1u << 16))  /* 保证 r = range/tot >= 1 */
@@ -491,6 +494,25 @@ static void xs_seed(uint64_t *s, const uint8_t seed[16])
     *s = a ^ b ^ 0x9E3779B97F4A7C15ULL;
     for (int i = 0; i < 8; i++) {
         xs_next(s);
+    }
+}
+
+/* 流前置盐(SWX_DSG_SALT 字节): CSPRNG, 或确定性 seed 模式(测试与向量)。
+ * 盐只服务于码窗起点的均匀性(首词分布),收端解出后跳过,不参与任何语义。 */
+static void fill_salt(uint8_t *salt, const uint8_t seed[16])
+{
+    uint64_t st, r;
+
+    if (seed == NULL) {
+        randombytes_buf(salt, SWX_DSG_SALT);
+        return;
+    }
+    xs_seed(&st, seed);
+    r = xs_next(&st);
+    memcpy(salt, &r, 8 <= SWX_DSG_SALT ? 8 : SWX_DSG_SALT);
+    for (int i = 8; i < SWX_DSG_SALT; i += 8) {
+        r = xs_next(&st);
+        memcpy(salt + i, &r, (size_t) (SWX_DSG_SALT - i < 8 ? SWX_DSG_SALT - i : 8));
     }
 }
 
@@ -1239,18 +1261,19 @@ int swx_disguise_seal(const swx_pack *p, const uint8_t *frame, size_t frame_len,
         frame_len > 0xFFFF) {
         return SWX_E_ARG;
     }
-    fixed = (uint8_t *) malloc(SWX_DSG_HDR_DATA + frame_len);
+    fixed = (uint8_t *) malloc(SWX_DSG_SALT + SWX_DSG_HDR_DATA + frame_len);
     if (fixed == NULL) {
         return SWX_E_LEN;
     }
-    fixed[0] = 0x00;                       /* rc 编码器前导零约定 */
-    fixed[1] = swx_pack_id(p);
-    fixed[2] = (uint8_t) (frame_len & 0xFF);
-    fixed[3] = (uint8_t) (frame_len >> 8);
+    fill_salt(fixed, seed);
+    fixed[SWX_DSG_SALT + 0] = 0x00;       /* rc 编码器前导零约定 */
+    fixed[SWX_DSG_SALT + 1] = swx_pack_id(p);
+    fixed[SWX_DSG_SALT + 2] = (uint8_t) (frame_len & 0xFF);
+    fixed[SWX_DSG_SALT + 3] = (uint8_t) (frame_len >> 8);
     if (frame_len > 0) {
-        memcpy(fixed + SWX_DSG_HDR_DATA, frame, frame_len);
+        memcpy(fixed + SWX_DSG_SALT + SWX_DSG_HDR_DATA, frame, frame_len);
     }
-    ret = dsg_seal_stream(p, fixed, SWX_DSG_HDR_DATA + frame_len,
+    ret = dsg_seal_stream(p, fixed, SWX_DSG_SALT + SWX_DSG_HDR_DATA + frame_len,
                            target_chars, seed, text_out, text_cap, text_len);
     free(fixed);
     return ret;
@@ -1271,18 +1294,19 @@ int swx_disguise_open(const swx_pack *p, const char *text, size_t text_len,
                                &stream, &stream_len)) != SWX_OK) {
         return ret;
     }
-    if (stream_len < SWX_DSG_HDR_DATA || stream[0] != 0x00 ||
-        stream[1] != swx_pack_id(p)) {
+    if (stream_len < SWX_DSG_SALT + SWX_DSG_HDR_DATA ||
+        stream[SWX_DSG_SALT + 0] != 0x00 ||
+        stream[SWX_DSG_SALT + 1] != swx_pack_id(p)) {
         free(stream);
         return SWX_E_FORMAT;   /* 前导零与包标识: 不同语言包的文本如实拒绝 */
     }
-    flen = rd16(stream + 2);
+    flen = rd16(stream + SWX_DSG_SALT + 2);
     if (frame_cap < flen) {
         free(stream);
         return SWX_E_LEN;
     }
     if (flen > 0) {
-        memcpy(frame_out, stream + SWX_DSG_HDR_DATA, flen);
+        memcpy(frame_out, stream + SWX_DSG_SALT + SWX_DSG_HDR_DATA, flen);
     }
     free(stream);
     *frame_len = flen;
@@ -1327,16 +1351,17 @@ int swx_disguise_seal_pair(const swx_pack *p, const uint8_t *payload,
         payload_len == 0 || payload_len > 0xFFFF) {
         return SWX_E_ARG;
     }
-    fixed = (uint8_t *) malloc(SWX_DSG_HDR_PAIR + payload_len);
+    fixed = (uint8_t *) malloc(SWX_DSG_SALT + SWX_DSG_HDR_PAIR + payload_len);
     if (fixed == NULL) {
         return SWX_E_LEN;
     }
-    fixed[0] = 0x00;
-    fixed[1] = swx_pack_id(p);
-    memcpy(fixed + SWX_DSG_HDR_PAIR, payload, payload_len);
+    fill_salt(fixed, seed);
+    fixed[SWX_DSG_SALT + 0] = 0x00;
+    fixed[SWX_DSG_SALT + 1] = swx_pack_id(p);
+    memcpy(fixed + SWX_DSG_SALT + SWX_DSG_HDR_PAIR, payload, payload_len);
     target = (uint32_t) (payload_len * 8 / 5) + 12 +
              pair_extra(extra_chars, seed);
-    ret = dsg_seal_stream(p, fixed, SWX_DSG_HDR_PAIR + payload_len,
+    ret = dsg_seal_stream(p, fixed, SWX_DSG_SALT + SWX_DSG_HDR_PAIR + payload_len,
                           target, seed, text_out, text_cap, text_len);
     free(fixed);
     return ret;
@@ -1357,12 +1382,13 @@ int swx_disguise_open_pair(const swx_pack *p, const char *text, size_t text_len,
                                &stream, &stream_len)) != SWX_OK) {
         return ret;
     }
-    if (stream_len < SWX_DSG_HDR_PAIR + expect_len || stream[0] != 0x00 ||
-        stream[1] != swx_pack_id(p)) {
+    if (stream_len < SWX_DSG_SALT + SWX_DSG_HDR_PAIR + expect_len ||
+        stream[SWX_DSG_SALT + 0] != 0x00 ||
+        stream[SWX_DSG_SALT + 1] != swx_pack_id(p)) {
         free(stream);
         return SWX_E_FORMAT;
     }
-    memcpy(payload_out, stream + SWX_DSG_HDR_PAIR, expect_len);
+    memcpy(payload_out, stream + SWX_DSG_SALT + SWX_DSG_HDR_PAIR, expect_len);
     free(stream);
     return SWX_OK;
 }
