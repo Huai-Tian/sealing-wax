@@ -187,10 +187,14 @@ object LangPacks {
 
     /* ---- 出站配对码族渲染(§16.5) ---- */
 
-    /** wire bytes → 伪装码文本;选中包为 null 时原样返回(base64)。 */
+    /** wire bytes → 伪装码文本;选中包为 null 时原样返回(base64)。
+     *  盐与充盈确定性派生自载荷字节(载荷=份额,本就公开,派生无泄密):
+     *  同一份额恒等渲染——静态门码"发布一次永不变形"与 base64 时代字节
+     *  恒等复现同一语义(2026-11 真机反馈修复:门码曾随每次武装刷新);
+     *  临时配对码份额每会话新鲜,外衣随之新鲜。 */
     fun dressPair(context: Context, wire: ByteArray): String {
         val p = current(context) ?: return Base64.encodeToString(wire, Base64.NO_WRAP)
-        return WaxNative.disguiseSealPair(p.handle, wire, 40, null)
+        return WaxNative.disguiseSealPair(p.handle, wire, 40, wire.copyOf(16))
     }
 
     /** 伪装码文本 → wire bytes;非伪装形态(base64)原样解出。
