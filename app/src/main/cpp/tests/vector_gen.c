@@ -459,15 +459,17 @@ int main(int argc, char **argv)
     /* ---- 密文伪装向量 (§16) ----
      * 固定 seed 纯确定性(seeded 充盈不触 CSPRNG, PRNG 日志零消耗);
      * a2b 数据帧与 32B 邀请份额各钉一段, 往返经产品核交叉验证。
-     * 包路径: argv[1] 显式传入, 或缺省取仓内内置包(相对 cwd 解析——
-     * CI 的 "Vectors unchanged" 步骤从 checkout 根无参调用, 输出必须
-     * 与 docs/vectors.json 的 disguise 段一致)。 */
+     * 包路径优先级: argv[1] 显式传参 > 编译期绝对路径(CMake 注入,
+     * ctest 从 build 目录调用, cwd 相对路径解析不到仓根——CI 教训)
+     * > cwd 相对手跑 fallback(仓库根执行时命中)。 */
+#ifndef SWX_TEST_PACK
+#define SWX_TEST_PACK "app/src/main/assets/packs/zh-simplified.bin"
+#endif
     {
         uint8_t back[512];
         size_t blen = 0;
         swx_pack *dp = NULL;
-        const char *pack_path = argc > 1 ? argv[1]
-            : "app/src/main/assets/packs/zh-simplified.bin";
+        const char *pack_path = argc > 1 ? argv[1] : SWX_TEST_PACK;
 
         packd = slurp_file(pack_path, &pack_len);
         CHECK(packd != NULL);

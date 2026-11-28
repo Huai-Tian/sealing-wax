@@ -36,6 +36,10 @@ swx_add_test(test_spake2)
 
 # Deterministic wire-spec vectors; self-verifies against the core and emits
 # JSON to stdout (docs/vectors.json is the committed output).
+# SWX_TEST_PACK 编译期注入绝对路径: ctest 从 build 目录调用本程序,
+# cwd 相对路径解析不到仓根(CI 教训, 见 vector_gen.c 的 SWX_TEST_PACK 注释)
 add_executable(vector_gen vector_gen.c)
 target_link_libraries(vector_gen PRIVATE swx_core spake2 sodium)
+target_compile_definitions(vector_gen PRIVATE
+    SWX_TEST_PACK="${CMAKE_CURRENT_SOURCE_DIR}/../../assets/packs/zh-simplified.bin")
 add_test(NAME vector_gen_selfcheck COMMAND vector_gen)
