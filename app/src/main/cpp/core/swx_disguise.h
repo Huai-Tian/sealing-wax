@@ -35,7 +35,7 @@ void swx_pack_free(swx_pack *p);
 uint8_t swx_pack_id(const swx_pack *p);
 
 /* ---- 多语种路由(§16.3/16.4,2026-11 语种扩展路线) ----
- * 包名取自 manifest 的 pack= 字段(如 "zh-v1");认领区段表 = 词表全部
+ * 包名取自 manifest 的 pack= 字段(如 "zh-simplified");认领区段表 = 词表全部
  * 码点排序去重后的连续段合并(接收端首字选路判据,收录互斥由构表保证,
  * 运行时重叠时逐包试解如实失败)。 */
 
@@ -50,6 +50,11 @@ int swx_pack_block_at(const swx_pack *p, size_t i, uint32_t *lo, uint32_t *hi);
 
 /* 首字路由:码点 cp 是否落在本包认领区段内(0/1) */
 int swx_pack_claims_cp(const swx_pack *p, uint32_t cp);
+
+/* 词的 unigram 出场率(0~1,SU 归一;屏蔽词分档预警的标尺,§16.6)。
+ * 词不在表内返回 -1.0。重掷失效性由屏蔽集合总出场率决定(工程口径
+ * 近似:unigram 侧,~(1-q)^N 条消息干净)。 */
+double swx_pack_word_mass(const swx_pack *p, const char *word);
 
 /* 发送端:数据帧字节 → 伪装文本(UTF-8 汉字流)。
  * target_chars: 0 = 自然长度;> 0 = 充盈到目标字数(上浮不超过一个词长)。

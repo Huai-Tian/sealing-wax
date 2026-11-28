@@ -26,7 +26,7 @@ swx_add_test(test_session)
 add_executable(test_disguise test_disguise.c)
 target_link_libraries(test_disguise PRIVATE swx_core spake2 sodium)
 target_compile_definitions(test_disguise PRIVATE
-    SWX_TEST_PACK="${CMAKE_CURRENT_SOURCE_DIR}/../../assets/packs/zh-v1.bin")
+    SWX_TEST_PACK="${CMAKE_CURRENT_SOURCE_DIR}/../../assets/packs/zh-simplified.bin")
 add_test(NAME test_disguise COMMAND test_disguise)
 
 # Vendored-library self-test: replicates the upstream BoringSSL test matrix

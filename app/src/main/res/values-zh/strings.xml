@@ -137,7 +137,17 @@
     <string name="settings_cd">设置</string>
     <string name="settings_title">设置</string>
     <string name="settings_disguise_row">密文语种</string>
-    <string name="lang_zh_v1">中文</string>
+    <string name="lang_zh_simplified">简体中文</string>
+
+    <!-- user blocked words (2026-11 curation revision: verbatim vocab + user blocking) -->
+    <string name="blocked_row">屏蔽词(%1$d)</string>
+    <string name="blocked_add_hint">添加屏蔽词</string>
+    <string name="blocked_add">添加</string>
+    <string name="blocked_word_missing">不在词表</string>
+    <string name="blocked_mass_label">合计出场率 %1$s%%</string>
+    <string name="blocked_warn_yellow">出场率偏高:加密可能偶尔变慢</string>
+    <string name="blocked_warn_red">出场率过高:重掷将失效,消息照发</string>
+    <string name="blocked_reroll_limited">屏蔽词较多:本条可能仍含屏蔽词</string>
 
     <!-- about dialog (Shizuku-style minimal) -->
     <string name="about_source_code">在 GitHub 查看源代码</string>

@@ -25,7 +25,7 @@
 #include <string.h>
 
 #ifndef SWX_TEST_PACK
-#define SWX_TEST_PACK "zh-v1.bin"
+#define SWX_TEST_PACK "zh-simplified.bin"
 #endif
 
 static int failures = 0;
@@ -112,7 +112,7 @@ int main(void)
 
     /* ---- 多语种路由 API(§16.3): 包名 + 认领区段表 + 首字选路 ---- */
     {
-        CHECK(strcmp(swx_pack_name(p), "zh-v1") == 0);
+        CHECK(strcmp(swx_pack_name(p), "zh-simplified") == 0);
         size_t nb = swx_pack_block_count(p);
         CHECK(nb > 0);
         /* 区段升序不重叠;每段至少一个码点 */
@@ -131,6 +131,15 @@ int main(void)
         CHECK(swx_pack_claims_cp(p, '/') == 0);
         CHECK(swx_pack_claims_cp(p, 0x0400) == 0);   /* 西里尔区(未收录) */
         CHECK(swx_pack_claims_cp(NULL, 'A') == 0);
+    }
+
+    /* ---- 词出场率 API(屏蔽词分档预警标尺,§16.6) ---- */
+    {
+        double m1 = swx_pack_word_mass(p, "的");
+        double m2 = swx_pack_word_mass(p, "不存在的词");
+        CHECK(m1 > 0.0 && m1 < 1.0);
+        CHECK(m2 < 0.0);                /* 不在表内:恒不出场 */
+        CHECK(swx_pack_word_mass(NULL, "的") < 0.0);
     }
 
     /* 损坏校验: 截断 / 魔数 / 摘要翻转 */

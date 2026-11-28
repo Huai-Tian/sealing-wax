@@ -32,8 +32,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,7 +54,7 @@ import sealing.wax.store.AppPrefs
  *  manifest 名(未来注册表扩本地化)。 */
 @Composable
 fun packDisplayName(id: String): String = when (id) {
-    "zh-v1" -> stringResource(R.string.lang_zh_v1)
+    "zh-simplified" -> stringResource(R.string.lang_zh_simplified)
     else -> id
 }
 
@@ -65,7 +67,7 @@ fun packDisplayName(id: String): String = when (id) {
 fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     LangPacks.ensure(context)    /* 注册表就绪(含导入目录枚举) */
-    val packs = LangPacks.ensure(context)
+    val packs = LangPacks.outbound(context)    /* 出站候选:同语种仅最新版 */
 
     BackHandler { onBack() }
     Scaffold(
@@ -135,6 +137,99 @@ fun SettingsScreen(onBack: () -> Unit) {
                             LangPacks.select(context, p.id)
                             menuOpen = false
                         }
+                    }
+                }
+            }
+
+            /* ---- 用户屏蔽词(2026-11 收录不变量修订:词表原样收录,
+             * 屏蔽权归用户;发送端重掷法,接收端零感知) ---- */
+            var blockedList by remember { mutableStateOf(LangPacks.blockedWords(context)) }
+            var blockOpen by remember { mutableStateOf(false) }
+            var newWord by remember { mutableStateOf("") }
+            /* 合计出场率 q = 分档预警标尺(消息干净概率随 (1-q)^词数 衰减) */
+            val q = remember(blockedList) { LangPacks.blockedMass(context) }
+            val qColor = when {
+                q >= 0.01 -> MaterialTheme.colorScheme.error
+                q >= 0.003 -> androidx.compose.ui.graphics.Color(0xFFF57F17)
+                else -> androidx.compose.ui.graphics.Color(0xFF2E7D32)
+            }
+
+            Box {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .widthIn(min = OverflowMenuRowMinWidth)
+                        .heightIn(min = 48.dp)
+                        .clickable { blockOpen = !blockOpen }
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(R.string.blocked_row, blockedList.size),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        stringResource(R.string.blocked_mass_label, "%.2f".format(q * 100)),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = qColor,
+                    )
+                    Icon(
+                        Icons.Default.ArrowDropDown,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (q >= 0.003 && blockedList.isNotEmpty()) {
+                Text(
+                    stringResource(if (q >= 0.01) R.string.blocked_warn_red else R.string.blocked_warn_yellow),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = qColor,
+                )
+            }
+            if (blockOpen) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = newWord,
+                        onValueChange = { newWord = it },
+                        modifier = Modifier.weight(1f),
+                        label = { Text(stringResource(R.string.blocked_add_hint)) },
+                        singleLine = true,
+                        trailingIcon = { ClearFieldIcon(newWord) { newWord = "" } },
+                    )
+                    TextButton(
+                        onClick = {
+                            if (newWord.isNotBlank()) {
+                                LangPacks.updateBlocked(context, blockedList + newWord)
+                                blockedList = LangPacks.blockedWords(context)
+                                newWord = ""
+                            }
+                        },
+                        enabled = newWord.isNotBlank(),
+                    ) { Text(stringResource(R.string.blocked_add)) }
+                }
+                blockedList.forEach { w ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(w, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        /* 单词出场率(不在词表 = 恒不出场,屏蔽无代价) */
+                        val m = remember(w) { LangPacks.wordMass(context, LangPacks.selectedId, w) }
+                        Text(
+                            if (m < 0) stringResource(R.string.blocked_word_missing)
+                            else "%.2f%%".format(m * 100),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = {
+                            LangPacks.updateBlocked(context, blockedList - w)
+                            blockedList = LangPacks.blockedWords(context)
+                        }) { Text(stringResource(R.string.common_delete)) }
                     }
                 }
             }

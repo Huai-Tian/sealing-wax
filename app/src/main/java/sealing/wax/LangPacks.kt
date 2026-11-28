@@ -32,8 +32,8 @@ import sealing.wax.store.AppPrefs
  */
 object LangPacks {
 
-    /** 一个已加载的语言包。id = manifest 的 pack= 值(如 "zh-v1"),是
-     *  偏好文件与流头包标识引用的名字。 */
+    /** 一个已加载的语言包。id = manifest 的 pack= 值(如 "zh-simplified"),
+     *  是偏好文件与流头包标识引用的名字。 */
     class Pack internal constructor(val id: String, val handle: Long)
 
     @Volatile
@@ -42,6 +42,11 @@ object LangPacks {
     @Volatile
     var selectedId: String = AppPrefs.DISGUISE_OFF
         private set
+
+    /** 用户屏蔽词表(收录不变量 2026-11 修订:词表原样,屏蔽权归用户)。
+     *  内存缓存;变更经 [updateBlocked] 写偏好。 */
+    @Volatile
+    private var blocked: List<String> = emptyList()
 
     /** 进程内首次需要时加载(assets + 导入目录);失败包静默跳过,注册表
      *  永远只含可用包。 */
@@ -75,6 +80,7 @@ object LangPacks {
             out.add(Pack(id, handle))
         }
         selectedId = AppPrefs.readDisguise(context) ?: AppPrefs.DISGUISE_OFF
+        blocked = AppPrefs.readBlocked(context)
         return out
     }
 
@@ -90,10 +96,63 @@ object LangPacks {
         return list.firstOrNull { it.id == selectedId }
     }
 
+    /** 语种键:id 按命名约定去掉版本尾("-v数字")——将来 "zh-v2" 与
+     *  "zh-simplified" 同键 "zh";无版本尾的包整名作键。 */
+    private fun langKey(id: String): String = id.replace(Regex("-v\\d+$"), "")
+
+    /** 出站候选(设置屏列表):同语种键只取 id 最大(最新)版;旧版仍全程
+     *  参与路由解码(§16.4 包 ID 纪律:历史密文永久可解),仅不进出站
+     *  选择,避免同语种多版本在设置屏重复出现。 */
+    fun outbound(context: Context): List<Pack> =
+        ensure(context).groupBy { langKey(it.id) }
+            .mapNotNull { (_, ps) -> ps.maxByOrNull { it.id } }
+
     /** 设置屏选择:即时生效(内存 + 偏好文件原子落盘)。 */
     fun select(context: Context, id: String) {
         selectedId = id
         AppPrefs.writeDisguise(context, id)
+    }
+
+    /* ---- 用户屏蔽词(2026-11 收录不变量修订;发送端重掷法) ---- */
+
+    /** 屏蔽词表快照(录入序)。 */
+    fun blockedWords(context: Context): List<String> {
+        ensure(context)
+        return blocked
+    }
+
+    /** 变更屏蔽词表(去重保持录入序),即时生效。 */
+    fun updateBlocked(context: Context, words: List<String>) {
+        val distinct = words.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        blocked = distinct
+        AppPrefs.writeBlocked(context, distinct)
+    }
+
+    /** 屏蔽词在某包中的出场率(0~1;-1 = 词不在表内,恒不出场)。 */
+    fun wordMass(context: Context, packId: String, word: String): Double {
+        val p = ensure(context).firstOrNull { it.id == packId } ?: return -1.0
+        return runCatching { WaxNative.packWordMass(p.handle, word) }.getOrDefault(-1.0)
+    }
+
+    /** 屏蔽集合在选中包中的总出场率(分档预警标尺:消息干净概率随
+     *  (1-q)^词数 衰减;q<0.003 正常 / <0.01 偶发超限 / >=0.01 重掷
+     *  大概率失效)。无选中包返回 0。 */
+    fun blockedMass(context: Context): Double {
+        val p = current(context) ?: return 0.0
+        var q = 0.0
+        for (w in blocked) {
+            val m = runCatching { WaxNative.packWordMass(p.handle, w) }.getOrDefault(-1.0)
+            if (m > 0) q += m
+        }
+        return q
+    }
+
+    /** 片文本是否含屏蔽词(子串匹配,宁重勿漏)。 */
+    fun hitsBlocked(piece: String): Boolean {
+        for (w in blocked) {
+            if (piece.contains(w)) return true
+        }
+        return false
     }
 
     /* ---- 入站路由原语(§16.3) ---- */

@@ -52,4 +52,4 @@ mkdir -p "$WORK/classes"
 javac -encoding UTF-8 -d "$WORK/classes" \
       "$ROOT/tools/jni-smoke/WaxNative.java" "$ROOT/tools/jni-smoke/JniSmoke.java"
 java -Djava.library.path="$WORK" --enable-native-access=ALL-UNNAMED \
-     -cp "$WORK/classes" JniSmoke "$ROOT/app/src/main/assets/packs/zh-v1.bin"
+     -cp "$WORK/classes" JniSmoke "$ROOT/app/src/main/assets/packs/zh-simplified.bin"

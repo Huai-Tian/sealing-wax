@@ -520,6 +520,14 @@ fun ChatScreen(
                             Button(
                                 onClick = {
                                     val pieces = SessionManager.sealText(input)
+                                    /* 屏蔽词重掷上限:如实提示(消息照发,伪装不中断) */
+                                    if (SessionManager.lastSealBlockedLimited) {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.blocked_reroll_limited),
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
                                     if (pieces.size == 1) {
                                         clipboard.setText(AnnotatedString(pieces[0]))
                                         Toast.makeText(

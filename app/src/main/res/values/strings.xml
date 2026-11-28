@@ -141,7 +141,17 @@
     <string name="settings_cd">Settings</string>
     <string name="settings_title">Settings</string>
     <string name="settings_disguise_row">Cipher language</string>
-    <string name="lang_zh_v1">Chinese</string>
+    <string name="lang_zh_simplified">Simplified Chinese</string>
+
+    <!-- user blocked words (2026-11 curation revision: verbatim vocab + user blocking) -->
+    <string name="blocked_row">Blocked words (%1$d)</string>
+    <string name="blocked_add_hint">Add a blocked word</string>
+    <string name="blocked_add">Add</string>
+    <string name="blocked_word_missing">not in vocab</string>
+    <string name="blocked_mass_label">Total rate %1$s%%</string>
+    <string name="blocked_warn_yellow">High total rate: encryption may slow occasionally</string>
+    <string name="blocked_warn_red">Total rate too high: re-rolling fails and pieces are sent as-is</string>
+    <string name="blocked_reroll_limited">Too many blocked words: this message may still contain one</string>
 
     <!-- about dialog (Shizuku-style minimal) -->
     <string name="about_source_code">View source code at GitHub</string>

@@ -112,7 +112,7 @@ object WaxNative {
 
     external fun hashFree(h: Long)
 
-    /** 密文伪装 (§16): 加载公开语言包(zh-v1.bin, APK assets 内置件,
+    /** 密文伪装 (§16): 加载公开语言包(zh-simplified.bin, APK assets 内置件,
      *  零密钥零安全语义)。句柄非密码学对象, 失败照常抛错误名。 */
     external fun packLoad(data: ByteArray): Long
 
@@ -150,9 +150,13 @@ object WaxNative {
     /** 帧字节 → 明文(null = 片已收、逻辑消息未完;伪装路径收片用)。 */
     external fun openFrame(h: Long, wire: ByteArray): ByteArray?
 
-    /** manifest 包名(如 "zh-v1";多语种设置屏与路由用)。 */
+    /** manifest 包名(如 "zh-simplified";多语种设置屏与路由用)。 */
     external fun packName(p: Long): String
 
     /** 首字认领判定: 码点 cp 是否落在包的认领区段(§16.3 首字选路)。 */
     external fun packClaimsCodepoint(p: Long, cp: Int): Boolean
+
+    /** 词的 unigram 出场率(0~1;-1 = 词不在表内)。屏蔽词分档预警标尺:
+     *  屏蔽集合总出场率 q 决定重掷失效性(消息干净概率随 ~(1-q)^词数 衰减)。 */
+    external fun packWordMass(p: Long, word: String): Double
 }

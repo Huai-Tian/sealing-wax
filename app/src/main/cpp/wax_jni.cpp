@@ -1058,3 +1058,18 @@ Java_sealing_wax_bridge_WaxNative_packClaimsCodepoint(JNIEnv *, jclass,
     return swx_pack_claims_cp((const swx_pack *) (intptr_t) p,
                              (uint32_t) cp) ? JNI_TRUE : JNI_FALSE;
 }
+
+/* 词的 unigram 出场率(0~1;-1 = 词不在表内)。屏蔽词分档预警标尺:
+ * 屏蔽集合总出场率 q 决定重掷失效性(一条 ~N 词的消息干净概率 ~(1-q)^N)。 */
+extern "C" JNIEXPORT jdouble JNICALL
+Java_sealing_wax_bridge_WaxNative_packWordMass(JNIEnv *env, jclass, jlong p,
+                                               jstring word)
+{
+    const char *w = env->GetStringUTFChars(word, NULL);
+    if (w == NULL) {
+        return -1.0;
+    }
+    double m = swx_pack_word_mass((const swx_pack *) (intptr_t) p, w);
+    env->ReleaseStringUTFChars(word, w);
+    return m;
+}

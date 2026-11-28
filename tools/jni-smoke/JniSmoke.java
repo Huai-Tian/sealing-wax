@@ -512,7 +512,7 @@ public class JniSmoke {
              * 分片目标与充盈),首字选路 + disguiseFrame 还原帧字节,
              * openFrame 走接收会话解密,多片拼装逐字节回原文;base64 片
              * 在同一接收会话上照走旧路径(语种切换/混收无损,§16.7) */
-            check("zh-v1".equals(WaxNative.packName(pk)), "disguise: pack name " + WaxNative.packName(pk));
+            check("zh-simplified".equals(WaxNative.packName(pk)), "disguise: pack name " + WaxNative.packName(pk));
             check(WaxNative.packClaimsCodepoint(pk, 0x4E2D), "disguise: claims zh char");
             check(!WaxNative.packClaimsCodepoint(pk, 'A'), "disguise: not claims 'A'");
             {
@@ -553,6 +553,13 @@ public class JniSmoke {
                 WaxNative.freeSession(sa2);
                 WaxNative.freeSession(sb2);
             }
+            /* ---- 出场率 API(屏蔽词分档预警标尺,2026-11 收录不变量修订) ----
+             * 实测注记:被预过滤的敏感词在 LCCC 语料中频率极低(低于
+             * top30000 门槛),原样收录的词表成员差异 ≈ 0——修订的意义在
+             * 构表工序不再预判,而非词表大变;分档预警用真实高频词做标尺。 */
+            check(WaxNative.packWordMass(pk, "的") > 0.0 && WaxNative.packWordMass(pk, "的") < 1.0,
+                  "disguise: high-freq word mass");
+            check(WaxNative.packWordMass(pk, "不存在的词") < 0.0, "disguise: absent word -1");
             WaxNative.packFree(pk);
         }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# 火漆 · Sealing Wax — 中文语言包构建工具(批次 B)
+# 火漆 · Sealing Wax — 中文语言包构建工具(批次 B;批次 D 前小批修订)
 # 输入: LCCC-base 训练集(已分词 jsonl.gz, 每行一个对话数组, utterance 内空格分词)
-# 输出: zh-v1 语言包二进制(词表字典序 + unigram 权重 + 每上下文 top-K 后继表)
+# 输出: zh 语言包二进制(词表字典序 + unigram 权重 + 每上下文 top-K 后继表)
 #
 # 模型语义(与 core/swx_disguise.c 严格一致):
 #   P(w|prev) = topK 后继按存序取 bigram 权重(贪心一致禁用项除外),
@@ -10,7 +10,11 @@
 #   totFreq(prev) = SB'(禁用后) + (SU - 禁用词 unigram 质量 - topK 词 unigram 质量)
 #
 # 词表字典序排序是硬要求: 禁用词在字典序下是连续区间, 收端二分查找即可跳过。
-# 敏感语境词清洗: 命中即剔除(防抽词偶然命中平台关键词), 清单可扩展。
+#
+# 收录不变量修订(2026-11 所有者裁决,批次 B→C 间翻案):原预过滤敏感语境词
+# 的做法撤销——词表原模原样按频率收录(分布纯度与诚实性);"不想要的词"
+# 由用户在应用内自行屏蔽(发送端重掷法,接收端零感知,§16.6 设置屏入口),
+# 不再由构表工序替用户预判。翻案论证存档 README_AGENT §16.9。
 #
 # 用法: python pack_build.py <lccc_train.jsonl.gz> <out.bin> [max_dialogues]
 import sys, gzip, json, struct, hashlib, math
@@ -28,17 +32,6 @@ def keep(w):
         if not (0x4E00 <= cp <= 0x9FFF or ch in PUNCT):
             return False
     return bool(w)
-
-# 敏感语境词(收录清洗用; 命中或包含即剔除)
-SENSITIVE = [
-    '微信', '加微', '加我', '微店', '转账', '汇款', '支付宝', '红包', '收款',
-    '扣扣', '企鹅', '彩票', '赌博', '色情', '代购', '刷单', '贷款', '网赌',
-    '裸聊', '约炮', '枪支', '军火', '洗钱', '银行卡', '毒品', '冰毒', '大麻',
-    '嫖娼', '卖淫', '发票', '账号', '密码', '验证码', '返利', '佣金', '刷钱',
-]
-
-def sensitive(w):
-    return any(s in w for s in SENSITIVE)
 
 def tokens_of(utt):
     out = []
@@ -74,14 +67,10 @@ with gzip.open(SRC, 'rt', encoding='utf-8', errors='ignore') as fh:
 total_tokens = sum(uni.values())
 print(f'  对话={n_dia} 词型={len(uni)} 词元={total_tokens}', file=sys.stderr)
 
-print('[2/5] 敏感词清洗 + 词表定稿(字典序) ...', file=sys.stderr)
-dropped_sensitive = 0
+print('[2/5] 词表定稿(原样收录,纯频率 top-V,字典序) ...', file=sys.stderr)
 cand = []
 for w, c in uni.items():
     if len(w) > WORD_LEN_MAX:
-        continue
-    if sensitive(w):
-        dropped_sensitive += 1
         continue
     cand.append((c, w))
 cand.sort(key=lambda t: (-t[0], t[1]))
@@ -89,7 +78,7 @@ vocab_words = sorted(w for c, w in cand[:V])  # 字典序
 vocab = set(vocab_words)
 Vn = len(vocab_words)
 in_mass = sum(uni[w] for w in vocab_words)
-print(f'  敏感词剔除={dropped_sensitive} 词表={Vn} 覆盖={100*in_mass/total_tokens:.2f}%', file=sys.stderr)
+print(f'  词表={Vn} 覆盖={100*in_mass/total_tokens:.2f}%', file=sys.stderr)
 
 print('[3/5] 统计词表内 bigram ...', file=sys.stderr)
 bi = {}
@@ -167,7 +156,9 @@ for i, w in enumerate(vocab_words):
     word_off[i + 1] = word_off[i] + len(w.encode('utf-8'))
 
 MAGIC = b'SWXP'
-PACK_ID = 0x07A1   # zh 包 v1 流头标识(12 位有效)
+PACK_ID = 0x07A1   # 中文(简体)包流头标识(12 位有效;语种名不带版本尾——
+                   # 未发布无历史包袱,名字即语种;将来模型迭代时按包 ID 纪律
+                   # 并列新包,见 README_AGENT §16.4)
 body = bytearray()
 body += MAGIC
 body += struct.pack('<BBH', 1, 0, PACK_ID)      # ver, flags, 包 ID
@@ -193,9 +184,9 @@ for p in ctx_ids:
         body += struct.pack('<HH', word_id[w], q)
 
 manifest = (
-    f'pack=zh-v1 word={Vn} K={K} SU={SU} ctx={n_ctx} '
+    f'pack=zh-simplified word={Vn} K={K} SU={SU} ctx={n_ctx} '
     f'source=LCCC-base(first {n_dia} dialogues, {total_tokens} tokens) '
-    f'sensitive_dropped={dropped_sensitive} '
+    f'curation=verbatim-frequency-top-V(收录不变量 2026-11 修订:预过滤撤销) '
     f'license-note=derived statistics, attribution: LCCC(NLPCC2020 wang2020chinese)'
 ).encode('utf-8')
 body += struct.pack('<I', len(manifest)) + manifest

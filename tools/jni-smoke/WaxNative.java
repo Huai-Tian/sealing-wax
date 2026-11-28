@@ -48,4 +48,5 @@ public class WaxNative {
     public static native byte[] openFrame(long h, byte[] wire);
     public static native String packName(long p);
     public static native boolean packClaimsCodepoint(long p, int cp);
+    public static native double packWordMass(long p, String word);
 }

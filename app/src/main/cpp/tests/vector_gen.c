@@ -532,7 +532,7 @@ int main(int argc, char **argv)
         printf(",\n  ");
         printf("\"disguise\": {\n    ");
         printf("\"note\": \"arithmetic disguise machine pinned by the public language pack; seeded fill leaves the PRNG log untouched; round-trips cross-checked against the production core\",\n    ");
-        printf("\"pack\": \"app/src/main/assets/packs/zh-v1.bin\",\n    ");
+        printf("\"pack\": \"app/src/main/assets/packs/zh-simplified.bin\",\n    ");
         print_hex("pack_digest_hex", packd + pack_len - 16, 16); printf(",\n    ");
         printf("\"pack_id\": \"0x%02X\",\n    ", dpid);
         print_hex("seed_hex", DISGUISE_SEED, 16); printf(",\n    ");

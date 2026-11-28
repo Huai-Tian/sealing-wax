@@ -458,6 +458,19 @@ static int find_exact(const swx_pack *p, const uint8_t *s, size_t n,
     return 0;
 }
 
+double swx_pack_word_mass(const swx_pack *p, const char *word)
+{
+    uint32_t id;
+
+    if (p == NULL || word == NULL) {
+        return -1.0;
+    }
+    if (!find_exact(p, (const uint8_t *) word, strlen(word), &id)) {
+        return -1.0;
+    }
+    return (double) uni_w(p, id) / (double) p->SU;
+}
+
 /* ---- 确定性填充流(xorshift64*, 测试与向量用) ---- */
 
 static uint64_t xs_next(uint64_t *s)

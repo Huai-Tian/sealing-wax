@@ -349,20 +349,46 @@ object SessionManager {
 
     /* ---- text channel ---- */
 
+    /* 重掷上限(2026-11 屏蔽词裁决):屏蔽词过多时防指数卡死——8 次后
+     * 命中屏蔽词仍照发(伪装不中断),lastSealBlockedLimited 供 UI 提示 */
+    private const val REROLL_MAX = 8
+
+    /** 最近一次 sealText 是否触及重掷上限(屏蔽词仍可能出现在输出)。 */
+    var lastSealBlockedLimited: Boolean = false
+        private set
+
     /** KPI path: one button, all pieces copied at once (newline-joined).
      *  伪装出站(§16.6):选中语种时数据片经 sealTextDisguised 渲染成
-     *  伪装文本(片形态 = 线上密文片,持久化与多片徽标照旧)。 */
+     *  伪装文本(片形态 = 线上密文片,持久化与多片徽标照旧)。
+     *  重掷法(收录不变量修订):片文本命中屏蔽词 → 换 nonce 重新
+     *  seal(新 nonce = 新帧字节 = 新词序;跳号无害 §4,接收端零感知),
+     *  最多 [REROLL_MAX] 次。 */
     fun sealText(text: String): List<String> {
         require(handle != 0L) { "没有活跃会话" }
         val pack = LangPacks.current(ctx())
-        val pieces: List<String> = if (pack != null) {
-            WaxNative.sealTextDisguised(
-                handle, text.toByteArray(Charsets.UTF_8), pack.handle,
-                if (paddingEnabled) paddingThreshold else 0,
-                disguisePtCap(paddingEnabled, paddingThreshold),
-            ).toList()
-        } else {
-            WaxNative.sealText(handle, text.toByteArray(Charsets.UTF_8)).toList()
+        val pt = text.toByteArray(Charsets.UTF_8)
+        var pieces: List<String> = emptyList()
+        var rerolls = 0
+        lastSealBlockedLimited = false
+        while (true) {
+            pieces = if (pack != null) {
+                WaxNative.sealTextDisguised(
+                    handle, pt, pack.handle,
+                    if (paddingEnabled) paddingThreshold else 0,
+                    disguisePtCap(paddingEnabled, paddingThreshold),
+                ).toList()
+            } else {
+                WaxNative.sealText(handle, pt).toList()
+            }
+            /* base64 片不含中文屏蔽词,天然不触发;伪装片做子串检查 */
+            if (pack == null || !LangPacks.hitsBlocked(pieces.joinToString(""))) {
+                break
+            }
+            rerolls++
+            if (rerolls >= REROLL_MAX) {
+                lastSealBlockedLimited = true
+                break
+            }
         }
         val fp = WaxNative.lastFp(handle)
         val ts = System.currentTimeMillis()
