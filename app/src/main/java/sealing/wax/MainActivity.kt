@@ -333,8 +333,11 @@ private fun App() {
         }
 
         is Dest.Public -> {
-            /* 委托属性不可 smart-cast(remember var),分支内显式取局部 */
-            val pub = dest as Dest.Public
+            /* 转场期间退场屏仍存活 300ms(AnimatedContent 出场组合):分支必须
+             * 读 lambda 参数 d——本屏自己的 dest 快照;读外层 dest 状态会在
+             * 导航切换时把 Home 强转 Public(真机崩溃 2026-11)。d 是局部参数,
+             * 本可 smart-cast,显式取局部保持与旧写法一致 */
+            val pub = d as Dest.Public
             /* 返回 = 焚毁武装(§5):ctx 即焚,对象长存,下次打开再武装。
              * 系统返回与顶栏箭头同语义 */
             BackHandler {
