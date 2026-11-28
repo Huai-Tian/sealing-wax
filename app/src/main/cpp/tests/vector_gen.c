@@ -456,15 +456,20 @@ int main(int argc, char **argv)
     swx_session_free(a);
     swx_session_free(b);
 
-    /* ---- 密文伪装向量 (§16): argv[1] = 语言包路径时追加 ----
+    /* ---- 密文伪装向量 (§16) ----
      * 固定 seed 纯确定性(seeded 充盈不触 CSPRNG, PRNG 日志零消耗);
-     * a2b 数据帧与 32B 邀请份额各钉一段, 往返经产品核交叉验证。 */
-    if (argc > 1) {
+     * a2b 数据帧与 32B 邀请份额各钉一段, 往返经产品核交叉验证。
+     * 包路径: argv[1] 显式传入, 或缺省取仓内内置包(相对 cwd 解析——
+     * CI 的 "Vectors unchanged" 步骤从 checkout 根无参调用, 输出必须
+     * 与 docs/vectors.json 的 disguise 段一致)。 */
+    {
         uint8_t back[512];
         size_t blen = 0;
         swx_pack *dp = NULL;
+        const char *pack_path = argc > 1 ? argv[1]
+            : "app/src/main/assets/packs/zh-simplified.bin";
 
-        packd = slurp_file(argv[1], &pack_len);
+        packd = slurp_file(pack_path, &pack_len);
         CHECK(packd != NULL);
         CHECK(swx_pack_load(packd, pack_len, &dp) == SWX_OK);
         dpid = swx_pack_id(dp);
@@ -528,18 +533,17 @@ int main(int argc, char **argv)
     print_hex("session_key_hex", gate_session_key, 32); printf("\n  },\n  ");
     print_hex("state_blob_responder_hex", blob_responder, 60); printf(",\n  ");
     print_hex("state_blob_inviter_hex", blob_inviter, 60);
-    if (argc > 1) {
-        printf(",\n  ");
-        printf("\"disguise\": {\n    ");
-        printf("\"note\": \"arithmetic disguise machine pinned by the public language pack; seeded fill leaves the PRNG log untouched; round-trips cross-checked against the production core\",\n    ");
-        printf("\"pack\": \"app/src/main/assets/packs/zh-simplified.bin\",\n    ");
-        print_hex("pack_digest_hex", packd + pack_len - 16, 16); printf(",\n    ");
-        printf("\"pack_id\": \"0x%02X\",\n    ", dpid);
-        print_hex("seed_hex", DISGUISE_SEED, 16); printf(",\n    ");
-        print_hex("a2b_frame_text_hex", (const uint8_t *) dtext, dtlen); printf(",\n    ");
-        print_hex("invite_share_text_hex", (const uint8_t *) ptext, ptlen);
-        printf("\n  }");
-    }
+    /* disguise 段无条件输出(包已在上文加载;与 CI 无参调用对齐) */
+    printf(",\n  ");
+    printf("\"disguise\": {\n    ");
+    printf("\"note\": \"arithmetic disguise machine pinned by the public language pack; seeded fill leaves the PRNG log untouched; round-trips cross-checked against the production core\",\n    ");
+    printf("\"pack\": \"app/src/main/assets/packs/zh-simplified.bin\",\n    ");
+    print_hex("pack_digest_hex", packd + pack_len - 16, 16); printf(",\n    ");
+    printf("\"pack_id\": \"0x%02X\",\n    ", dpid);
+    print_hex("seed_hex", DISGUISE_SEED, 16); printf(",\n    ");
+    print_hex("a2b_frame_text_hex", (const uint8_t *) dtext, dtlen); printf(",\n    ");
+    print_hex("invite_share_text_hex", (const uint8_t *) ptext, ptlen);
+    printf("\n  }");
     printf("\n}\n");
     free(packd);
     return 0;
