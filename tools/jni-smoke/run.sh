@@ -41,6 +41,7 @@ g++ -shared -fPIC -O2 -std=c++17 \
     "$ROOT/app/src/main/cpp/core/swx_frame.c" \
     "$ROOT/app/src/main/cpp/core/swx_session.c" \
     "$ROOT/app/src/main/cpp/core/swx_hash.c" \
+    "$ROOT/app/src/main/cpp/core/swx_disguise.c" \
     "$ROOT/app/src/main/cpp/spake2/spake2.c" \
     "$ROOT/app/src/main/cpp/spake2/sha512.c" \
     "$WORK/build/libsodium/libsodium.a" \
@@ -51,4 +52,4 @@ mkdir -p "$WORK/classes"
 javac -encoding UTF-8 -d "$WORK/classes" \
       "$ROOT/tools/jni-smoke/WaxNative.java" "$ROOT/tools/jni-smoke/JniSmoke.java"
 java -Djava.library.path="$WORK" --enable-native-access=ALL-UNNAMED \
-     -cp "$WORK/classes" JniSmoke
+     -cp "$WORK/classes" JniSmoke "$ROOT/app/src/main/assets/packs/zh-v1.bin"

@@ -30,6 +30,7 @@
  * Output: JSON on stdout. Self-verification failure = non-zero exit.
  */
 #include "swx_session.h"
+#include "swx_disguise.h"
 
 #include <sodium.h>
 #include <stdint.h>
@@ -187,6 +188,40 @@ static void print_b64(const char *name, const uint8_t *p, size_t n)
     printf("\"%s\": \"%s\"", name, b64);
 }
 
+/* 密文伪装向量 (§16): 算术机器的确定性钉子(与配对熵钉无关,
+ * 纯 xorshift 流, PRNG 日志零消耗) */
+static const uint8_t DISGUISE_SEED[16] = {
+    0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7,
+    0xe8, 0xe9, 0xea, 0xeb, 0xec, 0xed, 0xee, 0xef,
+};
+
+static uint8_t *slurp_file(const char *path, size_t *len)
+{
+    FILE *f = fopen(path, "rb");
+    uint8_t *buf;
+    long n;
+
+    if (f == NULL) {
+        return NULL;
+    }
+    fseek(f, 0, SEEK_END);
+    n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0) {
+        fclose(f);
+        return NULL;
+    }
+    buf = (uint8_t *) malloc((size_t) n);
+    if (buf == NULL || fread(buf, 1, (size_t) n, f) != (size_t) n) {
+        free(buf);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    *len = (size_t) n;
+    return buf;
+}
+
 static void aad_spec(uint8_t aad[SWX_AAD_LEN], uint8_t type, uint8_t suite,
                      uint64_t counter, const uint8_t fp[16],
                      uint32_t idx, uint32_t total)
@@ -295,7 +330,7 @@ static int cross_check(uint8_t type, uint8_t sealing_dir, uint8_t opener_role,
     return 0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     swx_session *a = NULL, *b = NULL;
     uint8_t invite[SWX_PAIR_MSG_LEN], reply[SWX_PAIR_REPLY_LEN];
@@ -312,6 +347,12 @@ int main(void)
     uint8_t grep[SWX_PAIR_REPLY_LEN];
     size_t ginv_len = 0, grep_len = 0, gblen = 0;
     char gsas[SWX_SAS_DIGITS + 1], gsas_b[SWX_SAS_DIGITS + 1];
+    /* 密文伪装向量 (argv[1] 存在时填充并输出) */
+    uint8_t *packd = NULL;
+    size_t pack_len = 0;
+    uint8_t dpid = 0;
+    char dtext[8192], ptext[8192];
+    size_t dtlen = 0, ptlen = 0;
 
     /* pin every random byte BEFORE the library draws any */
     randombytes_set_implementation(&swx_prng);
@@ -415,6 +456,32 @@ int main(void)
     swx_session_free(a);
     swx_session_free(b);
 
+    /* ---- 密文伪装向量 (§16): argv[1] = 语言包路径时追加 ----
+     * 固定 seed 纯确定性(seeded 充盈不触 CSPRNG, PRNG 日志零消耗);
+     * a2b 数据帧与 32B 邀请份额各钉一段, 往返经产品核交叉验证。 */
+    if (argc > 1) {
+        uint8_t back[512];
+        size_t blen = 0;
+        swx_pack *dp = NULL;
+
+        packd = slurp_file(argv[1], &pack_len);
+        CHECK(packd != NULL);
+        CHECK(swx_pack_load(packd, pack_len, &dp) == SWX_OK);
+        dpid = swx_pack_id(dp);
+        CHECK(swx_disguise_seal(dp, wire_a2b, a2b_len, 0, DISGUISE_SEED,
+                                dtext, sizeof dtext, &dtlen) == SWX_OK);
+        CHECK(swx_disguise_open(dp, dtext, dtlen, back, sizeof back, &blen)
+              == SWX_OK);
+        CHECK(blen == a2b_len && memcmp(back, wire_a2b, a2b_len) == 0);
+        CHECK(swx_disguise_seal_pair(dp, invite, invite_len, 40,
+                                     DISGUISE_SEED,
+                                     ptext, sizeof ptext, &ptlen) == SWX_OK);
+        CHECK(swx_disguise_open_pair(dp, ptext, ptlen, back,
+                                      SWX_PAIR_MSG_LEN) == SWX_OK);
+        CHECK(memcmp(back, invite, SWX_PAIR_MSG_LEN) == 0);
+        swx_pack_free(dp);
+    }
+
     if (failures != 0) {
         fprintf(stderr, "vector_gen: %d failure(s); vectors NOT emitted\n",
                 failures);
@@ -461,6 +528,19 @@ int main(void)
     print_hex("session_key_hex", gate_session_key, 32); printf("\n  },\n  ");
     print_hex("state_blob_responder_hex", blob_responder, 60); printf(",\n  ");
     print_hex("state_blob_inviter_hex", blob_inviter, 60);
+    if (argc > 1) {
+        printf(",\n  ");
+        printf("\"disguise\": {\n    ");
+        printf("\"note\": \"arithmetic disguise machine pinned by the public language pack; seeded fill leaves the PRNG log untouched; round-trips cross-checked against the production core\",\n    ");
+        printf("\"pack\": \"app/src/main/assets/packs/zh-v1.bin\",\n    ");
+        print_hex("pack_digest_hex", packd + pack_len - 16, 16); printf(",\n    ");
+        printf("\"pack_id\": \"0x%02X\",\n    ", dpid);
+        print_hex("seed_hex", DISGUISE_SEED, 16); printf(",\n    ");
+        print_hex("a2b_frame_text_hex", (const uint8_t *) dtext, dtlen); printf(",\n    ");
+        print_hex("invite_share_text_hex", (const uint8_t *) ptext, ptlen);
+        printf("\n  }");
+    }
     printf("\n}\n");
+    free(packd);
     return 0;
 }

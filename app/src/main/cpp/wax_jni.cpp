@@ -26,6 +26,7 @@
 
 #include "swx_hash.h"
 #include "swx_session.h"
+#include "swx_disguise.h"
 
 #define JNI_CLASS_PATH "sealing/wax/bridge/WaxNative"
 
@@ -698,4 +699,190 @@ Java_sealing_wax_bridge_WaxNative_hashFree(JNIEnv *, jclass, jlong h)
     if (h != 0) {
         swx_hash_free((swx_hash *) (intptr_t) h);
     }
+}
+
+/* ---- disguise (§16): 密文语种伪装 ----
+ * 语言包句柄是纯公开数据(assets 内置件); seed 为 NULL 时走 CSPRNG 充盈,
+ * 非 NULL(16B)时确定性输出(测试与向量用)。文本跨界只传 UTF-8 字符串
+ * (词表全部 BMP, 与 modified UTF-8 逐字节等同)。 */
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_sealing_wax_bridge_WaxNative_packLoad(JNIEnv *env, jclass,
+                                           jbyteArray data)
+{
+    jsize n = env->GetArrayLength(data);
+    jbyte *buf = env->GetByteArrayElements(data, NULL);
+    swx_pack *p = NULL;
+    int ret;
+
+    if (buf == NULL) {
+        return 0;
+    }
+    ret = swx_pack_load((const uint8_t *) buf, (size_t) n, &p);
+    env->ReleaseByteArrayElements(data, buf, JNI_ABORT);
+    if (ret != SWX_OK) {
+        throw_swx(env, ret);
+        return 0;
+    }
+    return (jlong) (intptr_t) p;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_sealing_wax_bridge_WaxNative_packFree(JNIEnv *, jclass, jlong p)
+{
+    if (p != 0) {
+        swx_pack_free((swx_pack *) (intptr_t) p);
+    }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_sealing_wax_bridge_WaxNative_packId(JNIEnv *, jclass, jlong p)
+{
+    return swx_pack_id((const swx_pack *) (intptr_t) p);
+}
+
+/* seed: 16B 或 null(CSPRNG 充盈) */
+static const uint8_t *seed_opt(JNIEnv *env, jbyteArray seed, uint8_t *buf)
+{
+    if (seed == NULL) {
+        return NULL;
+    }
+    if (env->GetArrayLength(seed) != 16) {
+        return (const uint8_t *) 1;   /* 长度非 16: 视作非法实参 */
+    }
+    env->GetByteArrayRegion(seed, 0, 16, (jbyte *) buf);
+    return buf;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_sealing_wax_bridge_WaxNative_disguiseSeal(JNIEnv *env, jclass, jlong p,
+                                               jbyteArray frame,
+                                               jint targetChars,
+                                               jbyteArray seed)
+{
+    jsize flen = env->GetArrayLength(frame);
+    jbyte *fb = env->GetByteArrayElements(frame, NULL);
+    uint8_t sbuf[16];
+    const uint8_t *sd;
+    size_t cap, tlen = 0;
+    char *text;
+    jstring out = NULL;
+    int ret = SWX_E_ARG;
+
+    if (fb == NULL) {
+        return NULL;
+    }
+    sd = seed_opt(env, seed, sbuf);
+    cap = (size_t) flen * 16 + 8192;
+    text = (char *) malloc(cap);
+    if (text != NULL && sd != (const uint8_t *) 1) {
+        ret = swx_disguise_seal((const swx_pack *) (intptr_t) p,
+                                (const uint8_t *) fb, (size_t) flen,
+                                (uint32_t) targetChars, sd,
+                                text, cap, &tlen);
+    }
+    env->ReleaseByteArrayElements(frame, fb, JNI_ABORT);
+    if (ret == SWX_OK) {
+        out = env->NewStringUTF(text);
+    } else {
+        throw_swx(env, ret);
+    }
+    free(text);
+    return out;
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_sealing_wax_bridge_WaxNative_disguiseOpen(JNIEnv *env, jclass, jlong p,
+                                               jstring text)
+{
+    const char *t = env->GetStringUTFChars(text, NULL);
+    uint8_t *frame = NULL;
+    jbyteArray out = NULL;
+    size_t flen = 0;
+    int ret;
+
+    if (t == NULL) {
+        return NULL;
+    }
+    frame = (uint8_t *) malloc(65536);
+    if (frame == NULL) {
+        env->ReleaseStringUTFChars(text, t);
+        throw_swx(env, SWX_E_LEN);
+        return NULL;
+    }
+    ret = swx_disguise_open((const swx_pack *) (intptr_t) p, t, strlen(t),
+                            frame, 65536, &flen);
+    if (ret == SWX_OK) {
+        out = to_bytes(env, frame, flen);
+    } else {
+        throw_swx(env, ret);
+    }
+    free(frame);
+    env->ReleaseStringUTFChars(text, t);
+    return out;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_sealing_wax_bridge_WaxNative_disguiseSealPair(JNIEnv *env, jclass,
+                                                   jlong p, jbyteArray payload,
+                                                   jint extraChars,
+                                                   jbyteArray seed)
+{
+    jsize plen = env->GetArrayLength(payload);
+    jbyte *pb = env->GetByteArrayElements(payload, NULL);
+    uint8_t sbuf[16];
+    const uint8_t *sd;
+    size_t tlen = 0;
+    char *text;
+    jstring out = NULL;
+    int ret = SWX_E_ARG;
+
+    if (pb == NULL) {
+        return NULL;
+    }
+    sd = seed_opt(env, seed, sbuf);
+    text = (char *) malloc(8192);
+    if (text != NULL && sd != (const uint8_t *) 1) {
+        ret = swx_disguise_seal_pair((const swx_pack *) (intptr_t) p,
+                                     (const uint8_t *) pb, (size_t) plen,
+                                     (uint32_t) extraChars, sd,
+                                     text, 8192, &tlen);
+    }
+    env->ReleaseByteArrayElements(payload, pb, JNI_ABORT);
+    if (ret == SWX_OK) {
+        out = env->NewStringUTF(text);
+    } else {
+        throw_swx(env, ret);
+    }
+    free(text);
+    return out;
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_sealing_wax_bridge_WaxNative_disguiseOpenPair(JNIEnv *env, jclass,
+                                                   jlong p, jstring text,
+                                                   jint expectLen)
+{
+    const char *t = env->GetStringUTFChars(text, NULL);
+    uint8_t payload[SWX_PAIR_REPLY_LEN];
+    jbyteArray out = NULL;
+    int ret;
+
+    if (t == NULL) {
+        return NULL;
+    }
+    if (expectLen < 1 || (size_t) expectLen > sizeof payload) {
+        env->ReleaseStringUTFChars(text, t);
+        throw_swx(env, SWX_E_ARG);
+        return NULL;
+    }
+    ret = swx_disguise_open_pair((const swx_pack *) (intptr_t) p, t, strlen(t),
+                                 payload, (size_t) expectLen);
+    if (ret == SWX_OK) {
+        out = to_bytes(env, payload, (size_t) expectLen);
+    } else {
+        throw_swx(env, ret);
+    }
+    env->ReleaseStringUTFChars(text, t);
+    return out;
 }

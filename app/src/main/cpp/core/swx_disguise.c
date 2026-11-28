@@ -1,0 +1,1208 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * 火漆 · Sealing Wax — https://github.com/Huai-Tian/sealing-wax
+ * Copyright (C) 2026 Huai-Tian and contributors
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, version 3 of the License only. See the GNU
+ * Affero General Public License for more details. You should have received
+ * a copy of the license along with this program; if not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+#include "swx_disguise.h"
+
+#include <sodium.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- 包文件布局(与 tools/pack_build.py 严格一致,全部小端) ----
+ * "SWXP" | ver u8 | flags u8 | id u16 | V u16 | SU u32 | K u8 | wlen u8
+ * | n_ctx u32 | 词长 V×u8 | 词偏移 (V+1)×u32 | 词 UTF-8 字节串
+ * | unigram 权重 V×u32
+ * | 上下文组 n_ctx 个(背靠背变长): ctx_id u32, n u8, SB u16, n×(succ u16, w u16)
+ * | manifest_len u32 | manifest | blake2b-128
+ *
+ * 词表按字典序(UTF-8 字节序即码点序), 贪心一致禁用区间因此连续。
+ * 所有多字节字段经 rd16/rd32 字节序读取, 不做对齐假设(ARM 安全)。 */
+
+#define SWX_DSG_VER        1
+#define SWX_DSG_HDR_DATA   4      /* 数据片流头: 0x00 | id | len u16 LE, 帧在偏移 4 */
+#define SWX_DSG_HDR_PAIR   2      /* 配对码流头: 0x00 | id, 载荷在偏移 2 */
+#define SWX_DSG_PIN_SLACK  8      /* 终止余量(字节), 严格大于重编码尾部 5 字节分歧区 */
+#define SWX_RC_TOP         (1u << 24)
+#define SWX_DSG_SU_MAX     ((1u << 24) - (1u << 16))  /* 保证 r = range/tot >= 1 */
+
+struct swx_pack {
+    uint8_t *buf;            /* 整包副本(自有) */
+    size_t len;
+    uint8_t ver, flags8, K, wbytes_max;
+    uint16_t id, V;
+    uint32_t SU, n_ctx;
+    const uint8_t *wl;       /* V × u8 词长(字节) */
+    const uint8_t *woff;     /* (V+1) × u32 词偏移 */
+    const uint8_t *blob;     /* 词字节串 */
+    const uint8_t *uni;      /* V × u32 unigram 权重 */
+    const uint8_t *cgrp;     /* 上下文组区(背靠背变长组) */
+    uint32_t *coff;          /* n_ctx+1 组偏移(派生, 自有) */
+    uint64_t *ucum;          /* V+1 unigram 排他前缀和(派生, 自有) */
+    uint32_t *ctx_of;        /* V → 组槽号, 无 = n_ctx(派生, 自有) */
+};
+
+/* ---- 小端读取 ---- */
+static uint8_t rd8(const uint8_t *p) { return p[0]; }
+
+static uint16_t rd16(const uint8_t *p)
+{
+    return (uint16_t) (p[0] | (p[1] << 8));
+}
+
+static uint32_t rd32(const uint8_t *p)
+{
+    return (uint32_t) p[0] | ((uint32_t) p[1] << 8) |
+           ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
+}
+
+/* ---- 加载 / 释放 ---- */
+
+int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
+{
+    swx_pack *p;
+    const uint8_t *q, *limit;
+    uint8_t mac[16];
+    uint32_t i, prev_cid, s;
+    uint64_t acc;
+    int ret = SWX_E_IO;
+
+    if (data == NULL || out == NULL) {
+        return SWX_E_ARG;
+    }
+    *out = NULL;
+    if (len < 20 + 16 || memcmp(data, "SWXP", 4) != 0) {
+        return SWX_E_IO;
+    }
+    if (rd8(data + 4) != SWX_DSG_VER) {
+        return SWX_E_UNSUPPORTED;
+    }
+    if (sodium_init() < 0) {
+        return SWX_E_IO;
+    }
+
+    p = (swx_pack *) calloc(1, sizeof *p);
+    if (p == NULL) {
+        return SWX_E_LEN;
+    }
+    p->buf = (uint8_t *) malloc(len);
+    if (p->buf == NULL) {
+        free(p);
+        return SWX_E_LEN;
+    }
+    memcpy(p->buf, data, len);
+    p->len = len;
+
+    /* 摘要校验: blake2b-128 覆盖除尾部 16 字节外的整包 */
+    if (crypto_generichash(mac, sizeof mac, p->buf, len - 16, NULL, 0) != 0 ||
+        sodium_memcmp(mac, p->buf + len - 16, 16) != 0) {
+        goto bad;
+    }
+
+    p->ver = rd8(p->buf + 4);
+    p->flags8 = rd8(p->buf + 5);
+    p->id = rd16(p->buf + 6);
+    p->V = rd16(p->buf + 8);
+    p->SU = rd32(p->buf + 10);
+    p->K = rd8(p->buf + 14);
+    p->n_ctx = rd32(p->buf + 16);   /* +16: wlen(码点上限)字段解析后仅存档, 校验用字节侧 */
+
+    if (p->V == 0 || p->K == 0 || p->K > 64 || p->n_ctx > p->V ||
+        p->SU == 0 || p->SU > SWX_DSG_SU_MAX) {
+        goto bad;
+    }
+
+    q = p->buf + 20;
+    p->wl = q;
+    q += p->V;
+    p->woff = q;
+    q += 4u * (p->V + 1);
+    p->blob = q;
+    q += rd32(p->woff + 4u * p->V);
+    p->uni = q;
+    q += 4u * p->V;
+    p->cgrp = q;
+
+    /* 词长/偏移一致性: 偏移单调且与词长(字节)吻合 */
+    for (i = 0; i < p->V; i++) {
+        uint32_t a = rd32(p->woff + 4u * i);
+        uint32_t b = rd32(p->woff + 4u * i + 4);
+        if (a > b || rd8(p->wl + i) != b - a) {
+            goto bad;
+        }
+    }
+
+    /* 派生表 */
+    p->ucum = (uint64_t *) calloc(p->V + 1, sizeof *p->ucum);
+    p->ctx_of = (uint32_t *) malloc(sizeof(uint32_t) * p->V);
+    p->coff = (uint32_t *) calloc(p->n_ctx + 1, sizeof *p->coff);
+    if (p->ucum == NULL || p->ctx_of == NULL || p->coff == NULL) {
+        ret = SWX_E_LEN;
+        goto bad;
+    }
+    acc = 0;
+    for (i = 0; i < p->V; i++) {
+        uint32_t w = rd32(p->uni + 4u * i);
+        if (w == 0) {
+            goto bad;   /* 零权重词会制造零宽 CDF 区间 */
+        }
+        acc += w;
+        p->ucum[i + 1] = acc;
+    }
+    if (acc != p->SU) {
+        goto bad;
+    }
+    memset(p->ctx_of, 0xFF, sizeof(uint32_t) * p->V);
+
+    /* 上下文组(背靠背): ctx_id u32 | n u8 | SB u16 | n×(succ u16, w u16) */
+    limit = p->buf + p->len - 20;   /* 尾部必须留下 manifest_len u32 + 摘要 16 */
+    q = p->cgrp;
+    prev_cid = 0;
+    for (s = 0; s < p->n_ctx; s++) {
+        uint32_t cid_, n, sb = 0, e;
+        if (q > limit - 7) {
+            goto bad;
+        }
+        p->coff[s] = (uint32_t) (q - p->cgrp);
+        cid_ = rd32(q);
+        n = rd8(q + 4);
+        if (cid_ >= p->V || n == 0 || n > p->K || (s > 0 && cid_ <= prev_cid)) {
+            goto bad;
+        }
+        if (q > limit - 7 - 4u * n) {
+            goto bad;
+        }
+        for (e = 0; e < n; e++) {
+            uint32_t succ = rd16(q + 7 + 4u * e);
+            uint32_t bw = rd16(q + 7 + 4u * e + 2);
+            if (succ >= p->V || bw == 0) {
+                goto bad;
+            }
+            sb += bw;
+        }
+        if (sb != rd16(q + 5)) {
+            goto bad;
+        }
+        prev_cid = cid_;
+        q += 7 + 4u * n;
+    }
+    p->coff[p->n_ctx] = (uint32_t) (q - p->cgrp);
+    if (q + 4 + rd32(q) + 16 != p->buf + p->len) {
+        goto bad;   /* manifest 与尾部必须精确落满 */
+    }
+
+    /* 词 id → 上下文槽 */
+    q = p->cgrp;
+    for (s = 0; s < p->n_ctx; s++) {
+        p->ctx_of[rd32(q + p->coff[s])] = s;
+    }
+
+    /* 派生: 词字节上限(贪心切分的最长候选) */
+    p->wbytes_max = 0;
+    for (i = 0; i < p->V; i++) {
+        if (rd8(p->wl + i) > p->wbytes_max) {
+            p->wbytes_max = rd8(p->wl + i);
+        }
+    }
+
+    *out = p;
+    return SWX_OK;
+
+bad:
+    swx_pack_free(p);
+    return ret;
+}
+
+void swx_pack_free(swx_pack *p)
+{
+    if (p == NULL) {
+        return;
+    }
+    free(p->coff);
+    free(p->ctx_of);
+    free(p->ucum);
+    free(p->buf);
+    free(p);
+}
+
+uint8_t swx_pack_id(const swx_pack *p)
+{
+    return p == NULL ? 0 : (uint8_t) (p->id & 0xFF);
+}
+
+/* ---- 词访问与字典序查找 ---- */
+
+static const uint8_t *word_b(const swx_pack *p, uint32_t id, size_t *n)
+{
+    *n = rd8(p->wl + id);
+    return p->blob + rd32(p->woff + 4u * id);
+}
+
+static uint32_t uni_w(const swx_pack *p, uint32_t id)
+{
+    return rd32(p->uni + 4u * id);
+}
+
+static int bytes_cmp(const uint8_t *a, size_t la, const uint8_t *b, size_t lb)
+{
+    size_t m = la < lb ? la : lb;
+    int c = memcmp(a, b, m);
+    if (c != 0) {
+        return c;
+    }
+    return la < lb ? -1 : (la > lb ? 1 : 0);
+}
+
+/* 第一个 >= (s,n) 的词下标(不存在则 V) */
+static uint32_t lb_word(const swx_pack *p, const uint8_t *s, size_t n)
+{
+    uint32_t lo = 0, hi = p->V;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        size_t wn;
+        const uint8_t *w = word_b(p, mid, &wn);
+        if (bytes_cmp(w, wn, s, n) < 0) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+/* 以 s 为前缀的词的连续区间终点: [lo, 返回值) 内的词全部以 s 为前缀。
+ * lo 传 lb_word(s); 以 s 为前缀的词在字典序下连续, 二分找边界。 */
+static uint32_t ub_prefix(const swx_pack *p, uint32_t lo,
+                          const uint8_t *s, size_t n)
+{
+    uint32_t hi = p->V;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        size_t wn;
+        const uint8_t *w = word_b(p, mid, &wn);
+        if (wn >= n && memcmp(w, s, n) == 0) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+static int find_exact(const swx_pack *p, const uint8_t *s, size_t n,
+                      uint32_t *id)
+{
+    uint32_t i = lb_word(p, s, n);
+    if (i >= p->V) {
+        return 0;
+    }
+    size_t wn;
+    const uint8_t *w = word_b(p, i, &wn);
+    if (wn == n && memcmp(w, s, n) == 0) {
+        *id = i;
+        return 1;
+    }
+    return 0;
+}
+
+/* ---- 确定性填充流(xorshift64*, 测试与向量用) ---- */
+
+static uint64_t xs_next(uint64_t *s)
+{
+    uint64_t x = *s;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *s = x;
+    return x * 0x2545F4914F6CDD1DULL;
+}
+
+static void xs_seed(uint64_t *s, const uint8_t seed[16])
+{
+    uint64_t a = 0, b = 0;
+    memcpy(&a, seed, 8);
+    memcpy(&b, seed + 8, 8);
+    *s = a ^ b ^ 0x9E3779B97F4A7C15ULL;
+    for (int i = 0; i < 8; i++) {
+        xs_next(s);
+    }
+}
+
+/* ---- 字节供给: 前段固定, 之后惰性填充(CSPRNG 或确定性) ---- */
+
+typedef struct {
+    const uint8_t *fixed;
+    size_t fixed_len, fixed_pos;
+    int csprng;
+    uint64_t xs;
+    uint8_t pad[64];
+    size_t pad_pos, pad_len;
+    uint64_t served;
+} dsg_feed;
+
+static uint8_t feed_byte(dsg_feed *f)
+{
+    uint8_t b;
+    if (f->fixed_pos < f->fixed_len) {
+        b = f->fixed[f->fixed_pos++];
+    } else {
+        if (f->pad_pos == f->pad_len) {
+            if (f->csprng) {
+                randombytes_buf(f->pad, sizeof f->pad);
+            } else {
+                uint64_t r = xs_next(&f->xs);
+                memcpy(f->pad, &r, 8);
+                for (int k = 8; k < 64; k += 8) {
+                    r = xs_next(&f->xs);
+                    memcpy(f->pad + k, &r, 8);
+                }
+            }
+            f->pad_pos = 0;
+            f->pad_len = sizeof f->pad;
+        }
+        b = f->pad[f->pad_pos++];
+    }
+    f->served++;
+    return b;
+}
+
+static void feed_init(dsg_feed *f, const uint8_t *fixed, size_t fixed_len,
+                      const uint8_t seed[16])
+{
+    memset(f, 0, sizeof *f);
+    f->fixed = fixed;
+    f->fixed_len = fixed_len;
+    f->csprng = seed == NULL;
+    if (seed != NULL) {
+        xs_seed(&f->xs, seed);
+    }
+}
+
+/* ---- 输出字节累积 ---- */
+
+typedef struct {
+    uint8_t *b;
+    size_t cap, len;
+} dsg_bytes;
+
+static int dpush(dsg_bytes *o, uint8_t c)
+{
+    if (o->len == o->cap) {
+        size_t nc = o->cap ? o->cap * 2 : 256;
+        uint8_t *nb = (uint8_t *) realloc(o->b, nc);
+        if (nb == NULL) {
+            return SWX_E_LEN;
+        }
+        o->b = nb;
+        o->cap = nc;
+    }
+    o->b[o->len++] = c;
+    return SWX_OK;
+}
+
+/* ---- 区间编码器(LZMA 风格整数 rc, 末符号吸收除法余量) ---- */
+
+typedef struct {
+    uint64_t low;
+    uint32_t range;
+    uint8_t cache;
+    uint64_t cachesz;
+    dsg_bytes out;
+} rc_enc;
+
+static void rc_enc_init(rc_enc *e)
+{
+    memset(e, 0, sizeof *e);
+    e->range = 0xFFFFFFFFu;
+    e->cache = 0;
+    e->cachesz = 1;
+}
+
+static int rc_enc_shiftlow(rc_enc *e)
+{
+    int ret;
+    if ((uint32_t) e->low < 0xFF000000u || (int) (e->low >> 32) != 0) {
+        uint8_t carry = (uint8_t) (e->low >> 32);
+        uint8_t temp = e->cache;
+        do {
+            if ((ret = dpush(&e->out, (uint8_t) (temp + carry))) != SWX_OK) {
+                return ret;
+            }
+            temp = 0xFF;
+        } while (--e->cachesz > 0);
+        e->cache = (uint8_t) (e->low >> 24);
+        e->cachesz = 1;
+    } else {
+        e->cachesz++;
+    }
+    e->low = (uint32_t) e->low << 8;
+    return SWX_OK;
+}
+
+/* 逐符号: r = range/tot; low += cum*r; 末符号吸收余量(range - cum*r)。
+ * 不变式: 进入时 range >= 2^24 且 tot < 2^24, 故 r >= 1。 */
+static int rc_enc_sym(rc_enc *e, uint64_t cum, uint32_t freq, uint32_t tot,
+                      int is_last)
+{
+    int ret;
+    uint32_t r = e->range / tot;
+    if (r == 0) {
+        return SWX_E_LEN;
+    }
+    e->low += cum * r;
+    e->range = is_last ? (uint32_t) (e->range - cum * r) : freq * r;
+    while (e->range < SWX_RC_TOP) {
+        e->range <<= 8;
+        if ((ret = rc_enc_shiftlow(e)) != SWX_OK) {
+            return ret;
+        }
+    }
+    return SWX_OK;
+}
+
+static int rc_enc_flush(rc_enc *e)
+{
+    int ret;
+    for (int i = 0; i < 5; i++) {
+        if ((ret = rc_enc_shiftlow(e)) != SWX_OK) {
+            return ret;
+        }
+    }
+    return SWX_OK;
+}
+
+/* ---- 区间解码器: 编码即采样, 解码即复原 ---- */
+
+typedef struct {
+    uint32_t code;
+    uint32_t range;
+    uint32_t r;            /* 本次除法商 */
+    uint32_t range_pre;    /* 除法前的 range */
+    dsg_feed *feed;
+} rc_dec;
+
+static void rc_dec_init(rc_dec *d, dsg_feed *f)
+{
+    memset(d, 0, sizeof *d);
+    d->range = 0xFFFFFFFFu;
+    d->feed = f;
+    for (int i = 0; i < 5; i++) {
+        d->code = (d->code << 8) | feed_byte(f);   /* B[0] 被移出 = 前导零 */
+    }
+}
+
+/* 返回 f = code / (range/tot); 可能 >= tot(吸收区, 路由到末符号) */
+static uint64_t rc_dec_freq(rc_dec *d, uint32_t tot)
+{
+    d->range_pre = d->range;
+    d->r = d->range / tot;
+    return d->code / d->r;
+}
+
+static void rc_dec_update(rc_dec *d, uint64_t cum, uint32_t freq, int is_last)
+{
+    d->code = (uint32_t) (d->code - cum * d->r);
+    d->range = is_last ? (uint32_t) (d->range_pre - cum * d->r) : freq * d->r;
+    while (d->range < SWX_RC_TOP) {
+        d->range <<= 8;
+        d->code = (d->code << 8) | feed_byte(d->feed);
+    }
+}
+
+/* ---- 禁用区间集合(排序合并后的不相交 [lo,hi)) ---- */
+
+typedef struct {
+    uint32_t *lo, *hi;
+    uint32_t n, cap;
+} dsg_hset;
+
+static int hset_add(dsg_hset *h, uint32_t lo, uint32_t hi)
+{
+    if (lo >= hi) {
+        return SWX_OK;
+    }
+    if (h->n == h->cap) {
+        uint32_t nc = h->cap ? h->cap * 2 : 64;
+        uint32_t *a = (uint32_t *) realloc(h->lo, nc * sizeof *a);
+        if (a == NULL) {
+            return SWX_E_LEN;
+        }
+        h->lo = a;
+        uint32_t *b = (uint32_t *) realloc(h->hi, nc * sizeof *b);
+        if (b == NULL) {
+            return SWX_E_LEN;
+        }
+        h->hi = b;
+        h->cap = nc;
+    }
+    h->lo[h->n] = lo;
+    h->hi[h->n] = hi;
+    h->n++;
+    return SWX_OK;
+}
+
+/* 原地插入排序 + 合并重叠/相邻区间 */
+static void hset_merge(dsg_hset *h)
+{
+    uint32_t i, j, k;
+    for (i = 1; i < h->n; i++) {
+        uint32_t a = h->lo[i], b = h->hi[i];
+        for (j = i; j > 0 && h->lo[j - 1] > a; j--) {
+            h->lo[j] = h->lo[j - 1];
+            h->hi[j] = h->hi[j - 1];
+        }
+        h->lo[j] = a;
+        h->hi[j] = b;
+    }
+    k = 0;
+    for (i = 0; i < h->n; i++) {
+        if (k > 0 && h->lo[i] <= h->hi[k - 1]) {
+            if (h->hi[i] > h->hi[k - 1]) {
+                h->hi[k - 1] = h->hi[i];
+            }
+        } else {
+            h->lo[k] = h->lo[i];
+            h->hi[k] = h->hi[i];
+            k++;
+        }
+    }
+    h->n = k;
+}
+
+static int hset_contains(const dsg_hset *h, uint32_t id)
+{
+    uint32_t lo = 0, hi = h->n;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (h->hi[mid] <= id) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo < h->n && h->lo[lo] <= id;
+}
+
+/* 完全落在 id 之前的洞的 unigram 总质量 */
+static uint64_t hset_mass_before(const swx_pack *p, const dsg_hset *h,
+                                 uint32_t id)
+{
+    uint64_t m = 0;
+    for (uint32_t i = 0; i < h->n && h->hi[i] <= id; i++) {
+        m += p->ucum[h->hi[i]] - p->ucum[h->lo[i]];
+    }
+    return m;
+}
+
+static int hset_clone(dsg_hset *dst, const dsg_hset *src)
+{
+    if (dst->cap < src->n) {
+        uint32_t nc = src->n;
+        uint32_t *a = (uint32_t *) realloc(dst->lo, nc * sizeof *a);
+        if (a == NULL) {
+            return SWX_E_LEN;
+        }
+        dst->lo = a;
+        uint32_t *b = (uint32_t *) realloc(dst->hi, nc * sizeof *b);
+        if (b == NULL) {
+            return SWX_E_LEN;
+        }
+        dst->hi = b;
+        dst->cap = nc;
+    }
+    memcpy(dst->lo, src->lo, src->n * sizeof *src->lo);
+    memcpy(dst->hi, src->hi, src->n * sizeof *src->hi);
+    dst->n = src->n;
+    return SWX_OK;
+}
+
+/* ---- 上下文模型(逐上下文惰性构建) ---- */
+
+typedef struct {
+    const swx_pack *p;
+    int32_t prev;
+    /* stage1: 可用条目(存序, 已剔禁用) */
+    uint32_t s1_n;
+    uint16_t *s1_w;
+    uint32_t *s1_b;
+    uint64_t *s1_cum;      /* s1_n + 1 前缀和 */
+    uint64_t sb;           /* SB' = Σ B_i */
+    /* 禁用洞(仅贪心一致禁用): stage1 剔除判据 */
+    dsg_hset dis;
+    /* 合并洞(禁用 ∪ stage1 点洞): backoff 行走判据 */
+    dsg_hset all;
+    uint64_t hole_mass;    /* 合并洞 unigram 总质量 */
+    uint32_t last_word;    /* 吸收余量的末符号(最高非洞词) */
+    uint64_t tot;
+    uint32_t cap_s1;
+    /* open 侧: 贪心切分出的词 id 序列 */
+    uint32_t *ids;
+    size_t n_ids, cap_ids;
+} dsg_work;
+
+static int work_reserve_s1(dsg_work *w, uint32_t need)
+{
+    if (w->cap_s1 < need) {
+        uint32_t nc = w->cap_s1 ? w->cap_s1 * 2 : 64;
+        while (nc < need) {
+            nc *= 2;
+        }
+        uint16_t *a = (uint16_t *) realloc(w->s1_w, nc * sizeof *w->s1_w);
+        if (a == NULL) {
+            return SWX_E_LEN;
+        }
+        w->s1_w = a;
+        uint32_t *b = (uint32_t *) realloc(w->s1_b, nc * sizeof *w->s1_b);
+        if (b == NULL) {
+            return SWX_E_LEN;
+        }
+        w->s1_b = b;
+        uint64_t *c = (uint64_t *) realloc(w->s1_cum, (nc + 1) * sizeof *w->s1_cum);
+        if (c == NULL) {
+            return SWX_E_LEN;
+        }
+        w->s1_cum = c;
+        w->cap_s1 = nc;
+    }
+    return SWX_OK;
+}
+
+static void work_free(dsg_work *w)
+{
+    free(w->s1_w);
+    free(w->s1_b);
+    free(w->s1_cum);
+    free(w->dis.lo);
+    free(w->dis.hi);
+    free(w->all.lo);
+    free(w->all.hi);
+    free(w->ids);
+}
+
+static int work_push_id(dsg_work *w, uint32_t id)
+{
+    if (w->n_ids == w->cap_ids) {
+        size_t nc = w->cap_ids ? w->cap_ids * 2 : 256;
+        uint32_t *a = (uint32_t *) realloc(w->ids, nc * sizeof *w->ids);
+        if (a == NULL) {
+            return SWX_E_LEN;
+        }
+        w->ids = a;
+        w->cap_ids = nc;
+    }
+    w->ids[w->n_ids++] = id;
+    return SWX_OK;
+}
+
+/* 构建上下文 prev(词 id; 负值 = BOS, 纯 unigram)。
+ *
+ * 贪心一致禁用(§16.2): 无空格输出被接收端按最长匹配唯一切分。若
+ * prev 之后输出词 w, 且词表里存在 u = prev·s(以 prev 为真前缀的延伸
+ * 词) 且 s 与 w 可比较(s ⊑ w 或 w ⊑ s), 则 prev·w 前缀上能匹配出更长
+ * 的 u, 切分歧义出现。因此对每个延伸词 u 的余段 s, 禁用所有与 s 可
+ * 比较的词: 以 s 为前缀的词是字典序连续区间 [lb(s), ub(s)), s 的真前
+ * 缀且为词者是点洞。发送端禁用后, 接收端贪心切分恒等于原词序列。 */
+static int ctx_build(dsg_work *w, int32_t prev)
+{
+    const swx_pack *p = w->p;
+    uint32_t i;
+    int ret;
+
+    w->prev = prev;
+    w->s1_n = 0;
+    w->sb = 0;
+    w->dis.n = 0;
+    w->all.n = 0;
+    w->hole_mass = 0;
+    p = w->p;
+
+    if (prev < 0) {
+        /* BOS: 无洞无 stage1, 纯 unigram */
+        w->last_word = p->V - 1;
+        w->tot = p->SU;
+        return SWX_OK;
+    }
+
+    /* 1) 贪心一致禁用洞 */
+    {
+        size_t pw_n;
+        const uint8_t *pw = word_b(p, (uint32_t) prev, &pw_n);
+        uint32_t lo = lb_word(p, pw, pw_n);
+        uint32_t hi = ub_prefix(p, lo, pw, pw_n);
+        for (i = lo; i < hi; i++) {
+            size_t uw_n, s_n, j;
+            const uint8_t *uw, *s;
+            uint32_t slo, shi;
+            if (i == (uint32_t) prev) {
+                continue;   /* 真前缀: 自身不算延伸 */
+            }
+            uw = word_b(p, i, &uw_n);
+            s = uw + pw_n;
+            s_n = uw_n - pw_n;
+            slo = lb_word(p, s, s_n);
+            shi = ub_prefix(p, slo, s, s_n);
+            if ((ret = hset_add(&w->dis, slo, shi)) != SWX_OK) {
+                return ret;
+            }
+            /* s 的真前缀(码点边界)且是词 → 点洞 */
+            j = 0;
+            while (j < s_n) {
+                j++;                            /* 码点首字节 */
+                while (j < s_n && (s[j] & 0xC0) == 0x80) {
+                    j++;                        /* 连续字节 */
+                }
+                if (j < s_n) {                  /* 真前缀边界 */
+                    uint32_t q;
+                    if (find_exact(p, s, j, &q) &&
+                        (ret = hset_add(&w->dis, q, q + 1)) != SWX_OK) {
+                        return ret;
+                    }
+                }
+            }
+        }
+    }
+    hset_merge(&w->dis);
+
+    /* 2) stage1: prev 的 top-K 后继表(存序), 剔禁用条目 */
+    {
+        uint32_t slot = p->ctx_of[prev];
+        if (slot != 0xFFFFFFFFu) {
+            const uint8_t *g = p->cgrp + p->coff[slot];
+            uint32_t n = rd8(g + 4);
+            if ((ret = work_reserve_s1(w, n)) != SWX_OK) {
+                return ret;
+            }
+            for (i = 0; i < n; i++) {
+                uint32_t succ = rd16(g + 7 + 4u * i);
+                uint32_t bw = rd16(g + 7 + 4u * i + 2);
+                if (hset_contains(&w->dis, succ)) {
+                    continue;
+                }
+                w->s1_w[w->s1_n] = (uint16_t) succ;
+                w->s1_b[w->s1_n] = bw;
+                w->s1_n++;
+                w->sb += bw;
+            }
+            w->s1_cum[0] = 0;
+            for (i = 0; i < w->s1_n; i++) {
+                w->s1_cum[i + 1] = w->s1_cum[i] + w->s1_b[i];
+            }
+        }
+    }
+
+    /* 3) 合并洞 = 禁用洞 ∪ stage1 点洞(stage1 词从 backoff 中剔除) */
+    if ((ret = hset_clone(&w->all, &w->dis)) != SWX_OK) {
+        return ret;
+    }
+    for (i = 0; i < w->s1_n; i++) {
+        if ((ret = hset_add(&w->all, w->s1_w[i], w->s1_w[i] + 1)) != SWX_OK) {
+            return ret;
+        }
+    }
+    hset_merge(&w->all);
+
+    /* 4) 洞质量 / 末符号 / 总频 */
+    for (i = 0; i < w->all.n; i++) {
+        w->hole_mass += p->ucum[w->all.hi[i]] - p->ucum[w->all.lo[i]];
+    }
+    w->last_word = p->V - 1;
+    while (w->last_word > 0 && hset_contains(&w->all, w->last_word)) {
+        w->last_word--;
+    }
+    w->tot = w->sb + p->SU - w->hole_mass;
+    if (w->tot == 0 || w->tot >= SWX_RC_TOP) {
+        return SWX_E_FORMAT;   /* 病态上下文: 无可编码符号 */
+    }
+    return SWX_OK;
+}
+
+/* ---- 模型逆函数: 频率位 f → 词 + (cum, freq, is_last) ---- */
+
+static int ctx_decode(dsg_work *w, uint64_t f, uint32_t *word,
+                      uint64_t *cum, uint32_t *freq, int *is_last)
+{
+    const swx_pack *p = w->p;
+
+    if (f < w->sb) {
+        /* stage1 扫描(存序) */
+        uint64_t c = 0;
+        for (uint32_t i = 0; i < w->s1_n; i++) {
+            if (f < c + w->s1_b[i]) {
+                *word = w->s1_w[i];
+                *cum = c;
+                *freq = w->s1_b[i];
+                *is_last = 0;
+                return SWX_OK;
+            }
+            c += w->s1_b[i];
+        }
+    } else if (f < w->tot) {
+        /* backoff: 段间行走(段 = 合并洞的间隙) */
+        uint64_t f2 = f - w->sb;
+        uint64_t seg_base = 0;
+        uint32_t lo = 0;
+        for (uint32_t i = 0; i <= w->all.n; i++) {
+            uint32_t hi = (i < w->all.n) ? w->all.lo[i] : p->V;
+            if (hi > lo) {
+                uint64_t seg_mass = p->ucum[hi] - p->ucum[lo];
+                if (f2 < seg_base + seg_mass) {
+                    /* 段内二分: 最大 wd 使 ucum[wd] - ucum[lo] <= f2 - seg_base */
+                    uint64_t t = f2 - seg_base;
+                    uint32_t a = lo, b = hi - 1;
+                    while (a < b) {
+                        uint32_t mid = a + (b - a + 1) / 2;
+                        if (p->ucum[mid] - p->ucum[lo] <= t) {
+                            a = mid;
+                        } else {
+                            b = mid - 1;
+                        }
+                    }
+                    *word = a;
+                    *cum = w->sb + p->ucum[a] - hset_mass_before(p, &w->all, a);
+                    *is_last = (a == w->last_word);
+                    *freq = *is_last ? (uint32_t) (w->tot - *cum)
+                                     : uni_w(p, a);
+                    return SWX_OK;
+                }
+                seg_base += seg_mass;
+            }
+            lo = (i < w->all.n) ? w->all.hi[i] : p->V;
+        }
+    }
+
+    /* 吸收区(含频率位 >= tot): 末符号吸收除法余量 */
+    {
+        uint32_t lw = w->last_word;
+        *word = lw;
+        *cum = w->sb + p->ucum[lw] - hset_mass_before(p, &w->all, lw);
+        *freq = (uint32_t) (w->tot - *cum);
+        *is_last = 1;
+    }
+    return SWX_OK;
+}
+
+/* ---- 模型正函数: 词 → (cum, freq, is_last) ---- */
+
+static int ctx_encode(dsg_work *w, uint32_t word, uint64_t *cum,
+                      uint32_t *freq, int *is_last)
+{
+    const swx_pack *p = w->p;
+
+    if (word >= p->V) {
+        return SWX_E_FORMAT;
+    }
+    for (uint32_t i = 0; i < w->s1_n; i++) {
+        if (w->s1_w[i] == word) {
+            *cum = w->s1_cum[i];
+            *freq = w->s1_b[i];
+            *is_last = 0;
+            return SWX_OK;
+        }
+    }
+    if (hset_contains(&w->all, word)) {
+        return SWX_E_FORMAT;   /* 禁用词: 贪心一致性不允许在此出现 */
+    }
+    *cum = w->sb + p->ucum[word] - hset_mass_before(p, &w->all, word);
+    *is_last = (word == w->last_word);
+    *freq = *is_last ? (uint32_t) (w->tot - *cum) : uni_w(p, word);
+    return SWX_OK;
+}
+
+/* ---- seal: 固定流(流头+载荷) → 伪装文本(解码即采样) ---- */
+
+static size_t word_cps(const uint8_t *b, size_t n)
+{
+    size_t c = 0;
+    for (size_t i = 0; i < n; i++) {
+        if ((b[i] & 0xC0) != 0x80) {
+            c++;
+        }
+    }
+    return c;
+}
+
+static int dsg_seal_stream(const swx_pack *p, const uint8_t *fixed,
+                           size_t fixed_len, uint32_t target_chars,
+                           const uint8_t seed[16], char *text_out,
+                           size_t text_cap, size_t *text_len)
+{
+    dsg_feed feed;
+    rc_dec dec;
+    dsg_work w;
+    int32_t prev = -1;
+    size_t out = 0, chars = 0;
+    int ret;
+
+    feed_init(&feed, fixed, fixed_len, seed);
+    rc_dec_init(&dec, &feed);
+    memset(&w, 0, sizeof w);
+    w.p = p;
+
+    for (;;) {
+        uint64_t f, cum;
+        uint32_t word, freq;
+        int is_last;
+        size_t wb;
+        const uint8_t *b;
+
+        if ((ret = ctx_build(&w, prev)) != SWX_OK) {
+            goto done;
+        }
+        f = rc_dec_freq(&dec, (uint32_t) w.tot);
+        if ((ret = ctx_decode(&w, f, &word, &cum, &freq, &is_last)) != SWX_OK) {
+            goto done;
+        }
+        rc_dec_update(&dec, cum, freq, is_last);
+
+        b = word_b(p, word, &wb);
+        if (out + wb > text_cap) {
+            ret = SWX_E_LEN;
+            goto done;
+        }
+        memcpy(text_out + out, b, wb);
+        out += wb;
+        chars += word_cps(b, wb);
+        prev = (int32_t) word;
+
+        /* 终止: 固定流全部消费 + 余量(大于重编码尾部 5 字节分歧);
+         * target > 0 时同时要求字数达标(上浮不超过一个词长) */
+        if (feed.served >= fixed_len + SWX_DSG_PIN_SLACK &&
+            (target_chars == 0 || chars >= target_chars)) {
+            break;
+        }
+    }
+    if (out >= text_cap) {
+        ret = SWX_E_LEN;   /* 需为 NUL 留一字节 */
+        goto done;
+    }
+    text_out[out] = '\0';
+    *text_len = out;
+    ret = SWX_OK;
+
+done:
+    work_free(&w);
+    return ret;
+}
+
+/* ---- open: 伪装文本 → 重编码流(贪心切分 + 编码) ---- */
+
+static int dsg_tokenize(const swx_pack *p, const uint8_t *text,
+                        size_t text_len, dsg_work *w)
+{
+    size_t pos = 0;
+    int ret;
+
+    w->n_ids = 0;
+    while (pos < text_len) {
+        size_t maxb = p->wbytes_max;
+        uint32_t id = 0;
+        int found = 0;
+        if (maxb > text_len - pos) {
+            maxb = text_len - pos;
+        }
+        for (size_t l = maxb; l >= 1; l--) {
+            if (find_exact(p, text + pos, l, &id)) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            return SWX_E_FORMAT;   /* 陌生字符: 全串校验如实失败 */
+        }
+        if ((ret = work_push_id(w, id)) != SWX_OK) {
+            return ret;
+        }
+        pos += rd8(p->wl + id);
+    }
+    return SWX_OK;
+}
+
+static int dsg_open_stream(const swx_pack *p, const uint8_t *text,
+                           size_t text_len, uint8_t **stream_out,
+                           size_t *stream_len)
+{
+    dsg_work w;
+    rc_enc enc;
+    int32_t prev = -1;
+    int ret;
+
+    memset(&w, 0, sizeof w);
+    w.p = p;
+    ret = dsg_tokenize(p, text, text_len, &w);
+    if (ret == SWX_OK) {
+        rc_enc_init(&enc);
+        for (size_t i = 0; i < w.n_ids && ret == SWX_OK; i++) {
+            uint64_t cum;
+            uint32_t freq;
+            int is_last;
+            if ((ret = ctx_build(&w, prev)) != SWX_OK) {
+                break;
+            }
+            if ((ret = ctx_encode(&w, w.ids[i], &cum, &freq, &is_last)) != SWX_OK) {
+                break;
+            }
+            if ((ret = rc_enc_sym(&enc, cum, freq, (uint32_t) w.tot, is_last)) != SWX_OK) {
+                break;
+            }
+            prev = (int32_t) w.ids[i];
+        }
+        if (ret == SWX_OK) {
+            ret = rc_enc_flush(&enc);
+        }
+        if (ret == SWX_OK) {
+            *stream_out = enc.out.b;   /* 调用方接管(可能为 NULL 当零符号) */
+            *stream_len = enc.out.len;
+        } else {
+            free(enc.out.b);
+        }
+    }
+    work_free(&w);
+    return ret;
+}
+
+/* ---- 公开 API ---- */
+
+int swx_disguise_seal(const swx_pack *p, const uint8_t *frame, size_t frame_len,
+                      uint32_t target_chars, const uint8_t seed[16],
+                      char *text_out, size_t text_cap, size_t *text_len)
+{
+    uint8_t *fixed;
+    int ret;
+
+    if (p == NULL || frame == NULL || text_out == NULL || text_len == NULL ||
+        frame_len > 0xFFFF) {
+        return SWX_E_ARG;
+    }
+    fixed = (uint8_t *) malloc(SWX_DSG_HDR_DATA + frame_len);
+    if (fixed == NULL) {
+        return SWX_E_LEN;
+    }
+    fixed[0] = 0x00;                       /* rc 编码器前导零约定 */
+    fixed[1] = swx_pack_id(p);
+    fixed[2] = (uint8_t) (frame_len & 0xFF);
+    fixed[3] = (uint8_t) (frame_len >> 8);
+    if (frame_len > 0) {
+        memcpy(fixed + SWX_DSG_HDR_DATA, frame, frame_len);
+    }
+    ret = dsg_seal_stream(p, fixed, SWX_DSG_HDR_DATA + frame_len,
+                           target_chars, seed, text_out, text_cap, text_len);
+    free(fixed);
+    return ret;
+}
+
+int swx_disguise_open(const swx_pack *p, const char *text, size_t text_len,
+                      uint8_t *frame_out, size_t frame_cap, size_t *frame_len)
+{
+    uint8_t *stream = NULL;
+    size_t stream_len = 0, flen;
+    int ret;
+
+    if (p == NULL || text == NULL || frame_out == NULL || frame_len == NULL ||
+        text_len == 0) {
+        return SWX_E_ARG;
+    }
+    if ((ret = dsg_open_stream(p, (const uint8_t *) text, text_len,
+                               &stream, &stream_len)) != SWX_OK) {
+        return ret;
+    }
+    if (stream_len < SWX_DSG_HDR_DATA || stream[0] != 0x00 ||
+        stream[1] != swx_pack_id(p)) {
+        free(stream);
+        return SWX_E_FORMAT;   /* 前导零与包标识: 不同语言包的文本如实拒绝 */
+    }
+    flen = rd16(stream + 2);
+    if (frame_cap < flen) {
+        free(stream);
+        return SWX_E_LEN;
+    }
+    if (flen > 0) {
+        memcpy(frame_out, stream + SWX_DSG_HDR_DATA, flen);
+    }
+    free(stream);
+    *frame_len = flen;
+    return SWX_OK;
+}
+
+/* 配对码充盈: 实际附加字数 = 均匀 [8, extra_chars] */
+static uint32_t pair_extra(uint32_t extra_chars, const uint8_t seed[16])
+{
+    uint64_t span;
+    if (extra_chars <= 8) {
+        return extra_chars;
+    }
+    span = extra_chars - 8 + 1;
+    if (seed != NULL) {
+        uint64_t st;
+        xs_seed(&st, seed);
+        for (int i = 0; i < 16; i++) {
+            xs_next(&st);       /* 与填充流不同的暖机次数 */
+        }
+        return 8 + (uint32_t) (xs_next(&st) % span);
+    }
+    {
+        uint8_t rb[8];
+        uint64_t v = 0;
+        randombytes_buf(rb, sizeof rb);
+        memcpy(&v, rb, sizeof rb);
+        return 8 + (uint32_t) (v % span);
+    }
+}
+
+int swx_disguise_seal_pair(const swx_pack *p, const uint8_t *payload,
+                           size_t payload_len, uint32_t extra_chars,
+                           const uint8_t seed[16], char *text_out,
+                           size_t text_cap, size_t *text_len)
+{
+    uint8_t *fixed;
+    uint32_t target;
+    int ret;
+
+    if (p == NULL || payload == NULL || text_out == NULL || text_len == NULL ||
+        payload_len == 0 || payload_len > 0xFFFF) {
+        return SWX_E_ARG;
+    }
+    fixed = (uint8_t *) malloc(SWX_DSG_HDR_PAIR + payload_len);
+    if (fixed == NULL) {
+        return SWX_E_LEN;
+    }
+    fixed[0] = 0x00;
+    fixed[1] = swx_pack_id(p);
+    memcpy(fixed + SWX_DSG_HDR_PAIR, payload, payload_len);
+    target = (uint32_t) (payload_len * 8 / 5) + 12 +
+             pair_extra(extra_chars, seed);
+    ret = dsg_seal_stream(p, fixed, SWX_DSG_HDR_PAIR + payload_len,
+                          target, seed, text_out, text_cap, text_len);
+    free(fixed);
+    return ret;
+}
+
+int swx_disguise_open_pair(const swx_pack *p, const char *text, size_t text_len,
+                           uint8_t *payload_out, size_t expect_len)
+{
+    uint8_t *stream = NULL;
+    size_t stream_len = 0;
+    int ret;
+
+    if (p == NULL || text == NULL || payload_out == NULL || text_len == 0 ||
+        expect_len == 0 || expect_len > 0xFFFF) {
+        return SWX_E_ARG;
+    }
+    if ((ret = dsg_open_stream(p, (const uint8_t *) text, text_len,
+                               &stream, &stream_len)) != SWX_OK) {
+        return ret;
+    }
+    if (stream_len < SWX_DSG_HDR_PAIR + expect_len || stream[0] != 0x00 ||
+        stream[1] != swx_pack_id(p)) {
+        free(stream);
+        return SWX_E_FORMAT;
+    }
+    memcpy(payload_out, stream + SWX_DSG_HDR_PAIR, expect_len);
+    free(stream);
+    return SWX_OK;
+}

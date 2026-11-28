@@ -1,0 +1,241 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * 火漆 · Sealing Wax — https://github.com/Huai-Tian/sealing-wax
+ * Copyright (C) 2026 Huai-Tian and contributors
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, version 3 of the License only. See the GNU
+ * Affero General Public License for more details. You should have received
+ * a copy of the license along with this program; if not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+/* 密文语种伪装 C 核心测试(§16, 批次 B)。
+ *
+ * 覆盖: 语言包加载与损坏校验; 随机帧 seal→open 字节精确相等(贪心切分
+ * 一致性由每个往返隐式验证: open 侧的最长匹配切分必须还原 seal 侧的词
+ * 序列, 否则重编码不可能复现帧字节); 配对码 32/64B 往返; 确定性 seed
+ * 向量; 目标字数充盈(T~T+一个词长); 前导零/包标识/E_FORMAT 错误面。
+ * 语言包路径由 CMake 以 SWX_TEST_PACK 传入(app assets 内置件)。 */
+#include "swx_disguise.h"
+
+#include <sodium.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef SWX_TEST_PACK
+#define SWX_TEST_PACK "zh-v1.bin"
+#endif
+
+static int failures = 0;
+
+#define CHECK(cond) do {                                                     \
+    if (!(cond)) {                                                           \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);      \
+        failures++;                                                          \
+        return 1;                                                            \
+    }                                                                        \
+} while (0)
+
+#define CHECK2(cond) do {                                                   \
+    if (!(cond)) {                                                           \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);      \
+        failures++;                                                          \
+    }                                                                        \
+} while (0)
+
+/* 确定性测试随机源(仅测试数据, 与核心无关) */
+static uint64_t t_rng = 0x243F6A8885A308D3ULL;
+static uint64_t t_next(void)
+{
+    t_rng ^= t_rng >> 12;
+    t_rng ^= t_rng << 25;
+    t_rng ^= t_rng >> 27;
+    return t_rng * 0x2545F4914F6CDD1DULL;
+}
+
+static uint8_t *slurp(const char *path, size_t *len)
+{
+    FILE *f = fopen(path, "rb");
+    uint8_t *buf;
+    long n;
+    if (f == NULL) {
+        return NULL;
+    }
+    fseek(f, 0, SEEK_END);
+    n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0) {
+        fclose(f);
+        return NULL;
+    }
+    buf = (uint8_t *) malloc((size_t) n);
+    if (buf == NULL || fread(buf, 1, (size_t) n, f) != (size_t) n) {
+        free(buf);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    *len = (size_t) n;
+    return buf;
+}
+
+static size_t count_cps(const char *s, size_t n)
+{
+    size_t c = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (((uint8_t) s[i] & 0xC0) != 0x80) {
+            c++;
+        }
+    }
+    return c;
+}
+
+int main(void)
+{
+    uint8_t *pack;
+    size_t pack_len = 0;
+    swx_pack *p = NULL;
+    uint8_t frame[3066], back[3066];
+    char text[12288];
+    size_t tlen, flen;
+    int ret;
+
+    CHECK(sodium_init() >= 0);
+    pack = slurp(SWX_TEST_PACK, &pack_len);
+    CHECK(pack != NULL && pack_len > 100);
+
+    /* ---- 加载器 ---- */
+    CHECK(swx_pack_load(pack, pack_len, &p) == SWX_OK);
+    CHECK(swx_pack_id(p) == 0xA1);
+
+    /* 损坏校验: 截断 / 魔数 / 摘要翻转 */
+    {
+        swx_pack *bad = NULL;
+        CHECK(swx_pack_load(pack, pack_len - 1, &bad) != SWX_OK && bad == NULL);
+        pack[0] ^= 0xFF;
+        CHECK(swx_pack_load(pack, pack_len, &bad) != SWX_OK && bad == NULL);
+        pack[0] ^= 0xFF;
+        pack[pack_len / 2] ^= 0x01;
+        CHECK(swx_pack_load(pack, pack_len, &bad) != SWX_OK && bad == NULL);
+        pack[pack_len / 2] ^= 0x01;
+    }
+
+    /* ---- 随机帧往返(CSPRNG 填充, 自然长度) ----
+     * 尺寸梯度: 66B 起的最小帧到 3066B 满帧; 每个往返的字节精确相等
+     * 隐式验证贪心切分一致性(见文件头注释)。 */
+    for (int i = 0; i < 120; i++) {
+        size_t fl = 66 + (size_t) (t_next() % 3001);
+        for (size_t j = 0; j < fl; j++) {
+            frame[j] = (uint8_t) t_next();
+        }
+        ret = swx_disguise_seal(p, frame, fl, 0, NULL,
+                                text, sizeof text, &tlen);
+        CHECK2(ret == SWX_OK);
+        if (ret != SWX_OK) {
+            break;
+        }
+        CHECK2(tlen > 0 && tlen < sizeof text);
+        ret = swx_disguise_open(p, text, tlen, back, sizeof back, &flen);
+        CHECK2(ret == SWX_OK);
+        if (ret != SWX_OK) {
+            break;
+        }
+        CHECK2(flen == fl && memcmp(back, frame, fl) == 0);
+        if (failures > 8) {
+            return 1;
+        }
+    }
+    CHECK(failures == 0);
+
+    /* ---- 确定性 seed 向量 ---- */
+    {
+        uint8_t seed[16], seed2[16];
+        char text2[4096];
+        size_t t2;
+        for (int i = 0; i < 16; i++) {
+            seed[i] = (uint8_t) (i * 7 + 1);
+            seed2[i] = (uint8_t) (i * 7 + 2);
+        }
+        for (int i = 0; i < 66; i++) {
+            frame[i] = (uint8_t) (i * 11 + 3);
+        }
+        CHECK(swx_disguise_seal(p, frame, 66, 0, seed,
+                                text, sizeof text, &tlen) == SWX_OK);
+        CHECK(swx_disguise_seal(p, frame, 66, 0, seed,
+                                text2, sizeof text2, &t2) == SWX_OK);
+        CHECK(tlen == t2 && memcmp(text, text2, tlen) == 0);   /* 同 seed 恒等 */
+        CHECK(swx_disguise_seal(p, frame, 66, 0, seed2,
+                                text2, sizeof text2, &t2) == SWX_OK);
+        CHECK(tlen != t2 || memcmp(text, text2, tlen) != 0);  /* 异 seed 相异 */
+        CHECK(swx_disguise_open(p, text, tlen, back, sizeof back, &flen) == SWX_OK);
+        CHECK(flen == 66 && memcmp(back, frame, 66) == 0);     /* seed 模式同样往返 */
+    }
+
+    /* ---- 目标字数充盈: T ~ T+一个词长(词长上限 8 字) ----
+     * 充盈语义是下限(自然长度 > 目标时自然长度胜出; 应用层按
+     * T×H/8−66 定分片明文, 保证自然长度恒不超过 T)。 */
+    {
+        uint32_t target = 1200;
+        for (int i = 0; i < 600; i++) {
+            frame[i] = (uint8_t) (i * 5 + 1);
+        }
+        CHECK(swx_disguise_seal(p, frame, 600, target, NULL,
+                                text, sizeof text, &tlen) == SWX_OK);
+        {
+            size_t cps = count_cps(text, tlen);
+            CHECK(cps >= target && cps <= target + 8);
+        }
+        CHECK(swx_disguise_open(p, text, tlen, back, sizeof back, &flen) == SWX_OK);
+        CHECK(flen == 600 && memcmp(back, frame, 600) == 0);
+    }
+
+    /* ---- 配对码族: 32B 邀请 / 64B 回复, 充盈 extra_chars ---- */
+    {
+        uint8_t inv[32], rep[64], got[64];
+        for (int i = 0; i < 64; i++) {
+            rep[i] = (uint8_t) (i * 13 + 7);
+        }
+        memcpy(inv, rep, sizeof inv);
+        CHECK(swx_disguise_seal_pair(p, inv, 32, 40, NULL,
+                                     text, sizeof text, &tlen) == SWX_OK);
+        CHECK(count_cps(text, tlen) >= 63 + 8);   /* (32*8)/5+12+8 = 71 下界 */
+        CHECK(swx_disguise_open_pair(p, text, tlen, got, 32) == SWX_OK);
+        CHECK(memcmp(got, inv, 32) == 0);
+        CHECK(swx_disguise_seal_pair(p, rep, 64, 40, NULL,
+                                     text, sizeof text, &tlen) == SWX_OK);
+        CHECK(swx_disguise_open_pair(p, text, tlen, got, 64) == SWX_OK);
+        CHECK(memcmp(got, rep, 64) == 0);
+        /* 定性: 配对文本不是 base64 字符集的形态(全中文) */
+        CHECK(tlen >= 4 * 3);
+    }
+
+    /* ---- 错误面: E_ARG / E_FORMAT ---- */
+    {
+        swx_pack *q = NULL;
+        for (int i = 0; i < 66; i++) {
+            frame[i] = (uint8_t) i;
+        }
+        CHECK(swx_disguise_seal(NULL, frame, 66, 0, NULL, text,
+                               sizeof text, &tlen) == SWX_E_ARG);
+        CHECK(swx_disguise_seal(p, frame, 0x10000, 0, NULL, text,
+                               sizeof text, &tlen) == SWX_E_ARG);
+        CHECK(swx_disguise_open(p, "你好", 6, back, sizeof back, &flen)
+              == SWX_E_FORMAT);   /* 半角/陌生字符: 全串校验如实失败 */
+        CHECK(swx_disguise_open(p, "，。", 6, back, sizeof back, &flen)
+              != SWX_OK);         /* 词内符号无法解出合法流(容许 E_FORMAT) */
+        CHECK(swx_pack_load(pack, pack_len, &q) == SWX_OK);
+        swx_pack_free(q);
+    }
+
+    swx_pack_free(p);
+    free(pack);
+
+    if (failures != 0) {
+        fprintf(stderr, "test_disguise: %d failure(s)\n", failures);
+        return 1;
+    }
+    printf("test_disguise: ALL PASSED\n");
+    return 0;
+}

@@ -6,6 +6,10 @@ public class JniSmoke {
         if (!c) { System.out.println("FAIL: " + what); failures++; }
     }
 
+    static int codepoints(String s) {
+        return s.codePointCount(0, s.length());
+    }
+
     /* ---- full .swx container round-trip (on-device file transfer was never
      * host-covered; replays the app's sealFile / inspectSwx / peekSwxMeta /
      * decryptSwx / SwxReader logic 1:1). Fresh pairing, one text message
@@ -447,6 +451,64 @@ public class JniSmoke {
         containerRoundtrip(secret, true, 20 * 1024 * 1024 + 12345, 3, "container padded");
         containerRoundtrip(secret, false, 12345, 1, "container single plain");
         containerRoundtrip(secret, true, 12345, 1, "container single padded");
+
+        /* ---- 密文伪装 (§16, 批次 B): 公开语言包 + 帧往返 + 配对码族 ----
+         * 语言包路径作为首参数传入; 帧的 seal→open 字节精确相等隐式验证
+         * 贪心切分一致性(切分若不还原原词序, 重编码不可能复现帧字节)。 */
+        if (args.length < 1) {
+            System.out.println("FAIL: language pack path expected as argument");
+            failures++;
+        } else {
+            byte[] packData = java.nio.file.Files.readAllBytes(
+                    java.nio.file.Paths.get(args[0]));
+            long pk = WaxNative.packLoad(packData);
+            check(pk != 0, "disguise: pack load");
+            check(WaxNative.packId(pk) == 0xA1,
+                  "disguise: pack id 0x" + Integer.toHexString(WaxNative.packId(pk)));
+
+            byte[] fr = new byte[1200];
+            for (int i = 0; i < fr.length; i++) fr[i] = (byte) (i * 17 + 5);
+            String t1 = WaxNative.disguiseSeal(pk, fr, 0, null);
+            check(t1 != null && !t1.isEmpty(), "disguise: seal natural");
+            check(java.util.Arrays.equals(WaxNative.disguiseOpen(pk, t1), fr),
+                  "disguise: frame roundtrip");
+            String t2 = WaxNative.disguiseSeal(pk, fr, 2500, null);
+            check(codepoints(t2) >= 2500 && codepoints(t2) <= 2508,
+                  "disguise: target fill " + codepoints(t2));
+            check(java.util.Arrays.equals(WaxNative.disguiseOpen(pk, t2), fr),
+                  "disguise: target roundtrip");
+            byte[] dseed = new byte[16];
+            for (int i = 0; i < 16; i++) dseed[i] = (byte) (i * 3 + 1);
+            String s1 = WaxNative.disguiseSeal(pk, fr, 0, dseed);
+            String s2 = WaxNative.disguiseSeal(pk, fr, 0, dseed);
+            check(s1.equals(s2), "disguise: seeded deterministic");
+            String s3 = WaxNative.disguiseSeal(pk, fr, 0, null);
+            check(!s1.equals(s3), "disguise: csprng differs");
+
+            byte[] dinv = new byte[32];
+            byte[] drep = new byte[64];
+            for (int i = 0; i < 64; i++) {
+                drep[i] = (byte) (i * 19 + 3);
+                if (i < 32) dinv[i] = drep[i];
+            }
+            String invT = WaxNative.disguiseSealPair(pk, dinv, 40, null);
+            String repT = WaxNative.disguiseSealPair(pk, drep, 40, null);
+            check(codepoints(invT) >= 71, "disguise: pair invite fill " + codepoints(invT));
+            check(java.util.Arrays.equals(WaxNative.disguiseOpenPair(pk, invT, 32), dinv),
+                  "disguise: pair invite roundtrip");
+            check(java.util.Arrays.equals(WaxNative.disguiseOpenPair(pk, repT, 64), drep),
+                  "disguise: pair reply roundtrip");
+
+            /* 错误面: 半角/陌生字符 → 全串校验如实 E_FORMAT */
+            try {
+                WaxNative.disguiseOpen(pk, "hello");
+                check(false, "disguise: garbage must throw");
+            } catch (IllegalStateException e) {
+                check("SWX_E_FORMAT".equals(e.getMessage()),
+                      "disguise: code " + e.getMessage());
+            }
+            WaxNative.packFree(pk);
+        }
 
         System.out.println(failures == 0 ? "JNI SMOKE: ALL PASSED" : "JNI SMOKE: " + failures + " failure(s)");
         System.exit(failures == 0 ? 0 : 1);

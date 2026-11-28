@@ -32,4 +32,13 @@ public class WaxNative {
     public static native void hashUpdate(long h, byte[] data, int offset, int len);
     public static native byte[] hashFinal(long h);
     public static native void hashFree(long h);
+
+    /* 密文伪装 (§16) */
+    public static native long packLoad(byte[] data);
+    public static native void packFree(long p);
+    public static native int packId(long p);
+    public static native String disguiseSeal(long p, byte[] frame, int targetChars, byte[] seed);
+    public static native byte[] disguiseOpen(long p, String text);
+    public static native String disguiseSealPair(long p, byte[] payload, int extraChars, byte[] seed);
+    public static native byte[] disguiseOpenPair(long p, String text, int expectLen);
 }

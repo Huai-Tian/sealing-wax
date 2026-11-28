@@ -22,6 +22,13 @@ endfunction()
 swx_add_test(test_frame)
 swx_add_test(test_session)
 
+# 密文语种伪装 (§16): 语言包是 app assets 内置件, 路径经编译定义传入
+add_executable(test_disguise test_disguise.c)
+target_link_libraries(test_disguise PRIVATE swx_core spake2 sodium)
+target_compile_definitions(test_disguise PRIVATE
+    SWX_TEST_PACK="${CMAKE_CURRENT_SOURCE_DIR}/../../assets/packs/zh-v1.bin")
+add_test(NAME test_disguise COMMAND test_disguise)
+
 # Vendored-library self-test: replicates the upstream BoringSSL test matrix
 # (spake25519_test.cc) — same password matches, wrong password / wrong names
 # diverge, every corrupted share bit kills the pairing.

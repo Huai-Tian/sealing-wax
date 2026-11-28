@@ -111,4 +111,30 @@ object WaxNative {
     external fun hashFinal(h: Long): ByteArray
 
     external fun hashFree(h: Long)
+
+    /** 密文伪装 (§16): 加载公开语言包(zh-v1.bin, APK assets 内置件,
+     *  零密钥零安全语义)。句柄非密码学对象, 失败照常抛错误名。 */
+    external fun packLoad(data: ByteArray): Long
+
+    external fun packFree(p: Long)
+
+    /** 流头里的包标识低 8 位(校验/展示用)。 */
+    external fun packId(p: Long): Int
+
+    /** 发送端: 数据帧字节 → 伪装中文文本。targetChars = 0 自然长度;
+     *  > 0 充盈到目标字数(下限语义, 上浮不超过一个词长)。
+     *  seed = null 时 CSPRNG 充盈; 16B 时确定性输出(测试与向量用)。 */
+    external fun disguiseSeal(p: Long, frame: ByteArray, targetChars: Int,
+                              seed: ByteArray?): String
+
+    /** 接收端: 伪装文本 → 数据帧字节(贪心切分 + 重编码)。 */
+    external fun disguiseOpen(p: Long, text: String): ByteArray
+
+    /** 配对码族: 定长载荷(邀请 32B / 回复 64B)→ 伪装文本;
+     *  extraChars = 充盈字数上限(实际附加 = 均匀 [8, extraChars])。 */
+    external fun disguiseSealPair(p: Long, payload: ByteArray, extraChars: Int,
+                                  seed: ByteArray?): String
+
+    /** 配对码族接收端: 伪装文本 → 定长载荷(expectLen = 32 / 64)。 */
+    external fun disguiseOpenPair(p: Long, text: String, expectLen: Int): ByteArray
 }
