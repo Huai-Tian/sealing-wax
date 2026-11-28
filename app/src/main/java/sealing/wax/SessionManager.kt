@@ -222,6 +222,12 @@ object SessionManager {
         handle = WaxNative.importState(s.stateBlob, c[0], c[1])
         saved = s
         sas = s.sas.ifBlank { null }    /* §6: persisted identity fingerprint */
+        /* 恢复长度混淆要两端同置(2026-11 真机反馈修复):native 侧经
+         * setPadding(handle,...),Kotlin 侧内存态(paddingEnabled/Threshold,
+         * 菜单显示与伪装充盈判据)此前未恢复——进程内"回主页再进"能用
+         * 纯属 freeConversation 不清字段的全局变量残留假象,重启即丢 */
+        paddingEnabled = s.padOn
+        paddingThreshold = s.padThreshold
         WaxNative.setPadding(handle, s.padOn, s.padThreshold)
         /* prepay a send-number segment; skipping numbers is harmless (§4) */
         Persistence.writeCounters(context, id, c[0] + PREPAY, c[1])
@@ -322,6 +328,11 @@ object SessionManager {
         dirty = false
         pairing = false
         sas = null
+        /* 混淆内存态随会话焚毁复位(新会话 native 侧本就默认关):不清会让
+         * 上一场的值泄漏进下一场,与 native 两端错位;openSaved 会从信封
+         * 重新恢复持久值(2026-11 真机反馈修复) */
+        paddingEnabled = false
+        paddingThreshold = 1000
         pendingPieces.clear()
         messages.clear()
         liveLedger.clear()
