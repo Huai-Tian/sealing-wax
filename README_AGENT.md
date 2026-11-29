@@ -1900,6 +1900,20 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   Native 生命周期管理路径。C 核零改动。验证:assembleDebug、
   testDebugUnitTest 24/24、CTest 5/5、JniSmoke ALL PASSED、
   vectors 逐字节不变
+* 三方审计二十二轮(2026-11,基线 a4b141b):复核 61/62/64/65/68
+  全部确认修复关闭(62 含 freeConversation 全状态复位核实,
+  68 改名收敛到层被评为最有价值结构性改动),63 维持(JNI 的
+  b64 String 副本=已知 JVM 边界,不改述为新漏洞),66/67 复核
+  认可;无新密码学漏洞。两项低优先级建议落地:**渲染先行**——
+  armPublicSession 曾在保存后即置 armed 再渲染门码,渲染抛异常
+  会留"已武装却没拿到码"的会话;改为 val rendered=dressPair 后
+  再置 armed 再返回,渲染成功才构成完整武装。**反序列化失败
+  清零**——PublicSession.fromJson 的 seed/secret 先行解码为局部
+  变量,构造包 try,字段异常时就地清零再重抛(所有权未转移,
+  调用方 finally 够不到);SavedSession.fromJson 的 stateBlob
+  同构覆盖(字段/历史解析异常同款遗留,超出审计点名但密钥材料
+  同级)。C 核零改动。验证:assembleDebug、testDebugUnitTest
+  24/24、CTest 5/5、JniSmoke ALL PASSED、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

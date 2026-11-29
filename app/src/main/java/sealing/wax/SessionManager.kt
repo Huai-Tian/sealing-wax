@@ -305,9 +305,12 @@ object SessionManager {
             val code = WaxNative.inviteSeeded(handle, p.gateSecret, b64(p.gateSeed))
             p.lastUsedMs = System.currentTimeMillis()
             Persistence.savePublicSession(context, p)
+            /* 渲染先行(二十二轮审计建议):门码渲染抛异常时 armed
+             *  未置位,finally 回滚不留"已武装却没拿到码"的会话;
+             *  渲染成功才构成完整武装 */
+            val rendered = LangPacks.dressPair(ctx(), b64d(code))
             armed = true
-            /* 静态门码渲染(§16.5):同扇门任意外衣皆有效 */
-            return LangPacks.dressPair(ctx(), b64d(code))
+            return rendered
         } finally {
             /* 密钥数组用毕即清(二十轮 AUDIT-59):p 是局部对象,两
              *  数组方法退出后本等 GC 回收,主动清把窗口收窄到不可

@@ -108,23 +108,34 @@ data class SavedSession(
     }
 
     companion object {
-        fun fromJson(id: String, o: JSONObject): SavedSession = SavedSession(
-            id = id,
-            name = o.getString("name"),
-            role = o.getInt("role"),
-            sas = o.optString("sas", ""),
-            padOn = o.optBoolean("padOn", false),
-            padThreshold = o.optInt("padThresh", 1000),
-            createdMs = o.getLong("created"),
-            lastUsedMs = o.optLong("lastUsed", o.getLong("created")),
-            stateBlob = unb64(o.getString("state")),
-            history = MutableList(o.getJSONArray("history").length()) {
-                HistoryEntry.fromJson(o.getJSONArray("history").getJSONObject(it))
-            },
-            ledger = MutableList(o.getJSONArray("ledger").length()) {
-                LedgerEntry.fromJson(o.getJSONArray("ledger").getJSONObject(it))
-            },
-        )
+        fun fromJson(id: String, o: JSONObject): SavedSession {
+            /* stateBlob 先行解码+构造失败就地清零(二十二轮审计建议,
+             *  与 PublicSession.fromJson 同构):字段/历史解析异常时
+             *  blob 未完成所有权转移,调用方 finally 够不到 */
+            val stateBlob = unb64(o.getString("state"))
+            return try {
+                SavedSession(
+                    id = id,
+                    name = o.getString("name"),
+                    role = o.getInt("role"),
+                    sas = o.optString("sas", ""),
+                    padOn = o.optBoolean("padOn", false),
+                    padThreshold = o.optInt("padThresh", 1000),
+                    createdMs = o.getLong("created"),
+                    lastUsedMs = o.optLong("lastUsed", o.getLong("created")),
+                    stateBlob = stateBlob,
+                    history = MutableList(o.getJSONArray("history").length()) {
+                        HistoryEntry.fromJson(o.getJSONArray("history").getJSONObject(it))
+                    },
+                    ledger = MutableList(o.getJSONArray("ledger").length()) {
+                        LedgerEntry.fromJson(o.getJSONArray("ledger").getJSONObject(it))
+                    },
+                )
+            } catch (t: Throwable) {
+                stateBlob.fill(0)
+                throw t
+            }
+        }
     }
 }
 
@@ -195,13 +206,26 @@ data class PublicSession(
     }
 
     companion object {
-        fun fromJson(id: String, o: JSONObject): PublicSession = PublicSession(
-            id = id,
-            name = o.getString("name"),
-            gateSeed = unb64(o.getString("seed")),
-            gateSecret = unb64(o.getString("secret")),
-            createdMs = o.getLong("created"),
-            lastUsedMs = o.optLong("lastUsed", o.getLong("created")),
-        )
+        fun fromJson(id: String, o: JSONObject): PublicSession {
+            /* 数组先行解码为局部变量(二十二轮审计建议):字段异常
+             *  (坏数据/格式不合法)时构造未完成=所有权未转移,
+             *  调用方 finally 够不到,失败路径就地清零再重抛 */
+            val seed = unb64(o.getString("seed"))
+            val secret = unb64(o.getString("secret"))
+            return try {
+                PublicSession(
+                    id = id,
+                    name = o.getString("name"),
+                    gateSeed = seed,
+                    gateSecret = secret,
+                    createdMs = o.getLong("created"),
+                    lastUsedMs = o.optLong("lastUsed", o.getLong("created")),
+                )
+            } catch (t: Throwable) {
+                seed.fill(0)
+                secret.fill(0)
+                throw t
+            }
+        }
     }
 }
