@@ -289,16 +289,26 @@ object SessionManager {
      *  3ee0222 回滚,武装原地再战。 */
     fun armPublicSession(context: Context, id: String): String {
         val p = Persistence.readPublicSession(context, id) ?: error("会话不存在")
-        freeConversation()
-        handle = WaxNative.createSession(true)
-        pairing = true
-        sas = null
-        armedGateId = id
-        val code = WaxNative.inviteSeeded(handle, p.gateSecret, b64(p.gateSeed))
-        p.lastUsedMs = System.currentTimeMillis()
-        Persistence.savePublicSession(context, p)
-        /* 静态门码渲染(§16.5):同扇门任意外衣皆有效 */
-        return LangPacks.dressPair(ctx(), b64d(code))
+        try {
+            freeConversation()
+            handle = WaxNative.createSession(true)
+            pairing = true
+            sas = null
+            armedGateId = id
+            val code = WaxNative.inviteSeeded(handle, p.gateSecret, b64(p.gateSeed))
+            p.lastUsedMs = System.currentTimeMillis()
+            Persistence.savePublicSession(context, p)
+            /* 静态门码渲染(§16.5):同扇门任意外衣皆有效 */
+            return LangPacks.dressPair(ctx(), b64d(code))
+        } finally {
+            /* 密钥数组用毕即清(二十轮 AUDIT-59):p 是局部对象,两
+             *  数组方法退出后本等 GC 回收,主动清把窗口收窄到不可
+             *  控副本(b64 的 String 不可变无法原地清零,如实声明;
+             *  §12 JVM 层清零纪律尽力而为)。持久化在清零前完成,
+             *  两数组此后无人引用,清零无副作用 */
+            p.gateSecret.fill(0)
+            p.gateSeed.fill(0)
+        }
     }
 
     /* ---- conversation entry / exit ---- */

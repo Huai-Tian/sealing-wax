@@ -1852,6 +1852,29 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   测试 21→22(锚点斩除断言)。C 核零改动。验证:assembleDebug、
   testDebugUnitTest 22/22、CTest 5/5、JniSmoke ALL PASSED、
   vectors 逐字节不变
+* 三方审计二十轮(2026-11,基线 a2d2f03,两段:十九轮复核+密钥材料
+  生命周期):Native 层静态检查通过(JNI 临时密钥 sodium_memzero、
+  SPAKE2 中间量清理、会话销毁 wipe/spake_burn 名称指针处理,审计
+  确认)。**AUDIT-56 勘误(文档与控制流不符)**:十九轮"幽灵需
+  信封+摘要+递归三重物理全败"表述错误——信封删失败即整体返回
+  false 不走后续;幽灵精确条件=envelope 删除成功后 summary 删除
+  与递归清理双双失败,注释勘误+注入用例钉死。**AUDIT-57(所有者
+  裁决:维持信封先删)**:审计建议先删摘要再删信封("中间崩溃可
+  从完整信封重建"),但该序的崩溃残余=删除丢失/会话复活——信封
+  在则非孤儿,列表兜底从完整信封重建摘要,权威数据未按用户意图
+  销毁且含密钥完整可用;信封先走的残余=幽灵(已删暂可见、点开报
+  错可重删、下次启动清扫收口),方向安全,与十二轮"先斩信封"
+  裁决同向,拒绝换序理由入册。**AUDIT-58**:deleteSessionAt 加
+  del/delTree 注入参数(同十二轮 AUDIT-21 给目录同步注入的测试
+  法),两失败路径用例:信封删失败=整体保留可重试;幽灵条件注入
+  =信封销毁+摘要残留形态断言;测试 22→24。**AUDIT-59**:
+  armPublicSession 的 gateSecret/gateSeed 用毕即清(finally 双路
+  fill(0),持久化在清零前完成,数组此后无人引用;b64 的 String
+  副本不可变,如实声明)。**AUDIT-60**:writeEnvelope 加密后
+  finally 清零调用方移交的 JSON 明文字节(成功/异常双路);
+  Base64/JSON String 副本无法原地清零,§12 JVM 层既有边界。
+  C 核零改动。验证:assembleDebug、testDebugUnitTest 24/24、
+  CTest 5/5、JniSmoke ALL PASSED、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

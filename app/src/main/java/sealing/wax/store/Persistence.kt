@@ -191,22 +191,33 @@ object Persistence {
      *  返回 false(调用方如实提示,门/台账完整,可重试);锚点删除
      *  成功后再清内存兜底与余下目录,中途崩溃只留不可见孤儿目录,
      *  无害。结构上杜绝"信封在而台账没了"的可用不一致态:可见性
-     *  锚点永远先走。物理清理失败(锚点已删后 deleteRecursively
-     *  失败)仍返回 true:逻辑删除已完成,幽灵需信封+摘要+递归
-     *  三重物理全败才可能出现,残余如实入册,由启动清扫
-     *  clearOrphanSessions 兜底回收。 */
+     *  锚点永远先走(二十轮 AUDIT-57 维持信封先删:先删摘要会让
+     *  崩溃残余变成删除丢失/会话复活——信封在则非孤儿,列表兜底
+     *  从完整信封重建摘要,权威数据未按用户意图销毁;信封先走的
+     *  残余=幽灵,已删暂可见、点开报错可重删、下次启动清扫收口,
+     *  方向安全,与十二轮裁决同向)。物理清理失败(锚点已删后
+     *  deleteRecursively 失败)仍返回 true:逻辑删除已完成。
+     *  **幽灵精确条件(二十轮 AUDIT-56 勘误:十九轮"三重物理全败"
+     *  的表述与控制流不符):envelope 删除成功之后,summary 删除
+     *  与递归清理双双失败**(信封删失败即整体保留,不走后续);
+     *  残余如实入册,由启动清扫 clearOrphanSessions 兜底回收。 */
     fun deleteSession(context: Context, id: String): Boolean =
         deleteSessionAt(sessionDir(context, id))
 
     /** 删除(文件层,internal 供 JVM 单测):返回信封是否删除成功。
-     *  可见性锚点先斩:信封删失败整体保留返回 false;摘要锚点尽力
-     *  斩(失败与递归清理同残余级,幽灵需三重物理全败才现)。 */
-    internal fun deleteSessionAt(dir: File): Boolean {
+     *  [del]/[delTree] 注入删除实现(二十轮 AUDIT-58,同十二轮
+     *  AUDIT-21 给目录同步注入的测试法):生产默认 File API,
+     *  测试模拟失败路径,幽灵精确条件由注入用例钉死。 */
+    internal fun deleteSessionAt(
+        dir: File,
+        del: (File) -> Boolean = { it.delete() },
+        delTree: (File) -> Boolean = { it.deleteRecursively() },
+    ): Boolean {
         val env = File(dir, "envelope")
-        if (env.exists() && !env.delete()) return false
-        File(dir, "summary").delete()
+        if (env.exists() && !del(env)) return false
+        del(File(dir, "summary"))    /* 摘要锚点尽力斩:失败与递归清理同残余级 */
         forgetRepliesAt(dir)
-        dir.deleteRecursively()
+        delTree(dir)
         return true
     }
 
@@ -251,7 +262,15 @@ object Persistence {
         val dir = sessionDir(context, id)
         val freshDir = !dir.exists()    /* 新建目录:信封落盘后补父目录 fsync */
         dir.apply { mkdirs() }
-        val sealed = aead(context).encrypt(plaintext, aadFor(id, name))
+        val sealed = try {
+            aead(context).encrypt(plaintext, aadFor(id, name))
+        } finally {
+            /* 明文字节用毕即清(二十轮 AUDIT-60):调用方移交的临时
+             *  JSON 数组加密后无人再引用,成功/异常双路清零;JSON
+             *  构造与 Base64 的 String 副本不可变、无法原地清零,
+             *  §12 JVM 层既有边界如实声明 */
+            plaintext.fill(0)
+        }
         val tmp = File(dir, "$name.tmp")
         java.io.FileOutputStream(tmp).use { o ->
             o.write(sealed)

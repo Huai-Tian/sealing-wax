@@ -323,7 +323,8 @@ class PersistenceReplyLedgerTest {
     fun deleteChopsVisibilityAnchors() {
         /* 十九轮 AUDIT-51:先斩信封+摘要两个可见性锚点。摘要快路径
          *  命中即返回、不查信封,锚点不齐则删除物理失败时幽灵会
-         *  回首页;锚点齐走后幽灵需三重物理全败 */
+         *  回首页;幽灵精确条件见 ghostConditionIsSummaryAndTree
+         *  BothFailing(二十轮 AUDIT-56 勘误) */
         val d = dir()
         File(d, "envelope").writeBytes(byteArrayOf(1))
         File(d, "summary").writeBytes(byteArrayOf(2))
@@ -333,5 +334,44 @@ class PersistenceReplyLedgerTest {
         assertFalse(File(d, "envelope").exists())
         assertFalse(File(d, "summary").exists())
         assertFalse(d.exists())
+    }
+
+    @Test
+    fun envelopeDeleteFailureKeepsEverything() {
+        /* 二十轮 AUDIT-58:信封删失败立即整体返回 false(十二轮
+         *  AUDIT-23 可重试语义),后续任何删除都不发生 */
+        val d = dir()
+        File(d, "envelope").writeBytes(byteArrayOf(1))
+        File(d, "summary").writeBytes(byteArrayOf(2))
+        File(d, "counters").writeBytes(ByteArray(16))
+        val ok = Persistence.deleteSessionAt(
+            d,
+            del = { f -> if (f.name == "envelope") false else f.delete() },
+        )
+        assertFalse(ok)
+        assertTrue(File(d, "envelope").exists())
+        assertTrue(File(d, "summary").exists())
+        assertTrue(File(d, "counters").exists())
+        d.deleteRecursively()
+    }
+
+    @Test
+    fun ghostConditionIsSummaryAndTreeBothFailing() {
+        /* 二十轮 AUDIT-56 勘误钉死:幽灵精确条件=envelope 删除成功后,
+         *  summary 删除与递归清理双双失败(并非"三重全败":信封删
+         *  失败即整体保留不走后续)。注入模拟该条件,断言残留形态 */
+        val d = dir()
+        File(d, "envelope").writeBytes(byteArrayOf(1))
+        File(d, "summary").writeBytes(byteArrayOf(2))
+        File(d, "counters").writeBytes(ByteArray(16))
+        val ok = Persistence.deleteSessionAt(
+            d,
+            del = { f -> if (f.name == "summary") false else f.delete() },
+            delTree = { false },
+        )
+        assertTrue(ok)    /* 逻辑删除已完成(信封已销毁) */
+        assertFalse(File(d, "envelope").exists())
+        assertTrue(File(d, "summary").exists())    /* 残留=幽灵源 */
+        d.deleteRecursively()
     }
 }
