@@ -184,26 +184,34 @@ fun NewSessionScreen(
                 Button(
                     onClick = {
                         if (publicMode) {
-                            /* 创建即显式保存(§6);回首页见置顶卡(所有者定稿) */
+                            /* 创建即显式保存(§6);回首页见置顶卡(所有者定稿)。
+                             *  暗号字节用毕即清(清账批):createPublicSession
+                             *  只清自己的 copyOf 副本,调用方数组此前无人清 */
+                            val sec = secret.toByteArray(Charsets.UTF_8)
                             try {
-                                SessionManager.createPublicSession(
-                                    name, secret.toByteArray(Charsets.UTF_8),
-                                )
+                                SessionManager.createPublicSession(name, sec)
                                 onPublicCreated()
                             } catch (e: Exception) {
                                 error = SessionManager.stableError(
                                     context.getString(R.string.pair_fail_new), e,
                                 )
+                            } finally {
+                                sec.fill(0)
                             }
                         } else {
-                            /* 会话串行调度器(AUDIT-37 完整版) */
+                            /* 会话串行调度器(AUDIT-37 完整版);暗号字节
+                             *  协程内用毕即清(清账批,native 侧已有
+                             *  memzero,Java 侧副本此前无人清) */
+                            val sec = secret.toByteArray(Charsets.UTF_8)
                             scope.launch(SessionManager.sessionDispatcher) {
                                 try {
-                                    invite = SessionManager.startInvite(secret.toByteArray(Charsets.UTF_8))
+                                    invite = SessionManager.startInvite(sec)
                                 } catch (e: IllegalStateException) {
                                     error = SessionManager.stableError(
                                         context.getString(R.string.pair_invite_gen_fail), e,
                                     )
+                                } finally {
+                                    sec.fill(0)
                                 }
                             }
                         }
@@ -344,13 +352,12 @@ fun JoinSessionScreen(
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Button(
                     onClick = {
-                        /* 会话串行调度器(AUDIT-37 完整版) */
+                        /* 会话串行调度器(AUDIT-37 完整版);暗号字节
+                         *  协程内用毕即清(清账批) */
+                        val sec = secret.toByteArray(Charsets.UTF_8)
                         scope.launch(SessionManager.sessionDispatcher) {
                             try {
-                                reply = SessionManager.startJoin(
-                                    invite,
-                                    secret.toByteArray(Charsets.UTF_8),
-                                )
+                                reply = SessionManager.startJoin(invite, sec)
                             } catch (e: IllegalStateException) {
                                 error = when (e.message) {
                                     "SWX_E_FORMAT" -> context.getString(R.string.pair_invite_bad_format)
@@ -360,6 +367,8 @@ fun JoinSessionScreen(
                                         context.getString(R.string.pair_fail_join), e,
                                     )
                                 }
+                            } finally {
+                                sec.fill(0)
                             }
                         }
                     },

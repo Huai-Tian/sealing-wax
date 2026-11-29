@@ -917,6 +917,9 @@ int swx_session_open_text(swx_session *s,
     ret = open_data(s, SWX_TYPE_TEXT, wire, wire_len, fp_out, &v,
                     hdr, scratch, sizeof scratch, &raw_len);
     if (ret != SWX_OK) {
+        /* 栈上明文用毕即清(三方审计二十七轮将来项,清账批):失败
+         *  路径 scratch 可能已写入部分明文,一并清 */
+        sodium_memzero(scratch, sizeof scratch);
         return ret;
     }
 
@@ -927,9 +930,11 @@ int swx_session_open_text(swx_session *s,
          * 返回明文绕过了 reasm_stash 的边界检查,total=1 而 idx≠0
          * 的认证帧会被当正常文本接受(idx≥total 属帧格式非法) */
         if (v.chunk_index != 0) {
+            sodium_memzero(scratch, sizeof scratch);
             return SWX_E_FORMAT;
         }
         if (pt_cap < len) {
+            sodium_memzero(scratch, sizeof scratch);
             return SWX_E_LEN;
         }
         memcpy(pt_out, scratch, len);
@@ -941,13 +946,16 @@ int swx_session_open_text(swx_session *s,
         if (s->reasm != NULL) {
             reasm_reset(s->reasm);
         }
+        sodium_memzero(scratch, sizeof scratch);
         return SWX_OK;
     }
 
     /* multi-piece: stash, assemble when the last piece arrives */
     if ((ret = reasm_stash(s, &v, scratch, len)) != SWX_OK) {
+        sodium_memzero(scratch, sizeof scratch);
         return ret;
     }
+    sodium_memzero(scratch, sizeof scratch);    /* 本片已入重组器,副本即清 */
     {
         swx_reasm *r = s->reasm;
         if (r->got < r->total) {

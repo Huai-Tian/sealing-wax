@@ -2041,6 +2041,27 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   单独做)。C 核改动=wax_jni.cpp 两处清零(行为不变)。验证:
   assembleDebug、testDebugUnitTest 24/24、CTest 5/5(host 重建)、
   JniSmoke ALL PASSED、vectors 逐字节不变
+* **明文大扫除批(2026-11,二十七轮两项将来项清账,所有者指令
+  "继续清账")**:统一明文缓冲区用毕即清纪律,密钥副本二十七轮已
+  清完,本批收明文侧。**Native 三层**:①swx_session_open_text 的
+  栈上 scratch 全返回路径清零(open_data 失败/单片 idx 与容量
+  拒/单片成功/入重组器后统一清——多片路径三个后续 return 一次
+  覆盖);②JNI openText/openFrame 的 pt 堆缓冲释放前
+  sodium_memzero(判空);③JNI openFileFrame 同款(wire_len 容量)。
+  **Kotlin 六处**:sealText 的待发送 UTF-8 字节(重掷循环后清);
+  openPasted/decryptHistoryEntry 的解密明文(String 构造后即清);
+  sealFile 的元数据 JSON(native 拷贝进 sealer 后即清)与每轮
+  文件块缓冲(hashUpdate 后清);PairingScreen 三处暗号
+  toByteArray(createPublicSession 同步 finally/startInvite 与
+  startJoin 协程内 finally——native 侧早有 memzero,Java 侧副本
+  此前无人清)。Persistence 三处信封写入已被二十轮 writeEnvelope
+  的 finally 清零覆盖,无需动。残余如实入册:不可变 String 副本
+  (消息文本/暗号输入框/b64)无法原地清零,§12 JVM 层既有边界;
+  本批把**可控字节副本**的生命周期全部收窄到用毕即清。C 核
+  改动=swx_session.c+wax_jni.cpp 清零(纯 memzero,行为不变,
+  host 重建 CTest 全过含多片往返)。验证:assembleDebug、
+  testDebugUnitTest 24/24、CTest 5/5、JniSmoke ALL PASSED、
+  vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

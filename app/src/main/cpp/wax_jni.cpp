@@ -398,6 +398,11 @@ Java_sealing_wax_bridge_WaxNative_openText(JNIEnv *env, jclass, jlong h,
     if (ret != SWX_OK && ret != SWX_E_PARTIAL) {
         throw_swx(env, ret);
     }
+    /* 解密明文用毕即清(二十七轮将来项,清账批):普通 free 不擦
+     *  内容,堆块复用前明文残留 */
+    if (pt != NULL) {
+        sodium_memzero(pt, SWX_TEXT_MAX_PT);
+    }
     free(pt);
     free(wire);
     env->ReleaseStringUTFChars(piece_b64, b64);
@@ -610,6 +615,8 @@ Java_sealing_wax_bridge_WaxNative_openFileFrame(JNIEnv *env, jclass, jlong h,
     } else {
         out = to_bytes(env, pt, pt_len);
     }
+    /* 解密明文用毕即清(清账批) */
+    sodium_memzero(pt, (size_t) (wire_len ? wire_len : 1));
     free(pt);
     return out;
 }
@@ -1073,6 +1080,8 @@ Java_sealing_wax_bridge_WaxNative_openFrame(JNIEnv *env, jclass, jlong h,
     } else {
         throw_swx(env, ret);
     }
+    /* 解密明文用毕即清(清账批) */
+    sodium_memzero(pt, SWX_TEXT_MAX_PT);
     free(pt);
     return out;
 }

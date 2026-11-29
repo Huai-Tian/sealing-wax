@@ -567,6 +567,10 @@ object SessionManager {
                 break
             }
         }
+        /* 待发送明文字节用毕即清(清账批):重掷循环全部结束后无人
+         *  再引用,主动清把窗口收窄到 text 的不可变 String 副本
+         *  (§12 JVM 层既有边界) */
+        pt.fill(0)
         val fp = WaxNative.lastFp(handle)
         val ts = System.currentTimeMillis()
         messages.add(UiMessage(DIR_SENT, text, ts, pieces))
@@ -631,6 +635,7 @@ object SessionManager {
             }
             if (pt != null) {
                 val msg = String(pt, Charsets.UTF_8)
+                pt.fill(0)    /* 解密明文字节用毕即清(清账批) */
                 val ts = System.currentTimeMillis()
                 val all = pendingPieces.toList()
                 /* 交付顺序(三方审计十六轮 AUDIT-38 复核修正):完整
@@ -698,7 +703,9 @@ object SessionManager {
                 )
             }
             if (pt != null) {
-                return UiMessage(e.dir, String(pt, Charsets.UTF_8), e.ts, e.pieces)
+                val msg = String(pt, Charsets.UTF_8)
+                pt.fill(0)    /* 历史明文字节用毕即清(清账批) */
+                return UiMessage(e.dir, msg, e.ts, e.pieces)
             }
         }
         return null    /* incomplete stored message */
@@ -797,6 +804,9 @@ object SessionManager {
             .put("size", meta.size)
             .toString().toByteArray(Charsets.UTF_8)
         val se = WaxNative.fileSealBegin(handle, metaJson, meta.size)
+        /* 元数据明文(文件名+大小)native 已拷贝进 sealer,副本即清
+         *  (清账批;文件名会进加密元数据,明文副本不驻留) */
+        metaJson.fill(0)
         val hh = WaxNative.hashCreate()
         val prefix = ByteArray(4)
         /* hash 上下文在一切路径释放(三方审计十六轮复核修正:十五轮
@@ -820,6 +830,7 @@ object SessionManager {
                     out.write(frame)
                     WaxNative.hashUpdate(hh, prefix, 0, 4)
                     WaxNative.hashUpdate(hh, frame, 0, len)
+                    buf.fill(0)    /* 文件块明文用毕即清(清账批) */
                     done += room
                     onProgress(done)
                 }
