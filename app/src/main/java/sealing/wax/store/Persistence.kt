@@ -183,21 +183,28 @@ object Persistence {
         writeEnvelope(context, id, "summary", s.toJson().toString().toByteArray(Charsets.UTF_8))
     }
 
-    /** 删除会话/公共门(十二轮 AUDIT-23 先斩信封):第一步删 envelope,
-     *  对象立即从列表不可见(列表按信封枚举)=语义上已销毁;信封删
-     *  失败则整体保留并返回 false(调用方如实提示,门/台账完整,
-     *  可重试);信封删除成功后再清内存兜底与余下目录,中途崩溃
-     *  只留不可见孤儿目录,无害。结构上杜绝"信封在而台账没了"的
-     *  可用不一致态:信封永远先走。物理清理失败(信封已删后
-     *  deleteRecursively 失败)仍返回 true——逻辑删除已完成,残留
-     *  孤儿不可见无害,由启动清扫 clearOrphanSessions 兜底回收。 */
+    /** 删除会话/公共门(十二轮 AUDIT-23 先斩信封,十九轮 AUDIT-51
+     *  补摘要锚点):第一步删 envelope 与 summary 两个列表可见性锚点
+     *  (摘要信封改造后快路径命中即返回、不查信封,只斩信封而递归
+     *  清理物理失败时,残留摘要会让已删会话以幽灵形态回首页),
+     *  对象立即从列表不可见=语义上已销毁;信封删失败则整体保留并
+     *  返回 false(调用方如实提示,门/台账完整,可重试);锚点删除
+     *  成功后再清内存兜底与余下目录,中途崩溃只留不可见孤儿目录,
+     *  无害。结构上杜绝"信封在而台账没了"的可用不一致态:可见性
+     *  锚点永远先走。物理清理失败(锚点已删后 deleteRecursively
+     *  失败)仍返回 true:逻辑删除已完成,幽灵需信封+摘要+递归
+     *  三重物理全败才可能出现,残余如实入册,由启动清扫
+     *  clearOrphanSessions 兜底回收。 */
     fun deleteSession(context: Context, id: String): Boolean =
         deleteSessionAt(sessionDir(context, id))
 
-    /** 删除(文件层,internal 供 JVM 单测):返回信封是否删除成功。 */
+    /** 删除(文件层,internal 供 JVM 单测):返回信封是否删除成功。
+     *  可见性锚点先斩:信封删失败整体保留返回 false;摘要锚点尽力
+     *  斩(失败与递归清理同残余级,幽灵需三重物理全败才现)。 */
     internal fun deleteSessionAt(dir: File): Boolean {
         val env = File(dir, "envelope")
         if (env.exists() && !env.delete()) return false
+        File(dir, "summary").delete()
         forgetRepliesAt(dir)
         dir.deleteRecursively()
         return true

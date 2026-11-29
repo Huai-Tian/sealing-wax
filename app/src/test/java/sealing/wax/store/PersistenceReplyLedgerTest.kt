@@ -318,4 +318,20 @@ class PersistenceReplyLedgerTest {
          *  此处钉死末帧语义边界) */
         SessionManager.padFrameMustBeLast(5, 5)
     }
+
+    @Test
+    fun deleteChopsVisibilityAnchors() {
+        /* 十九轮 AUDIT-51:先斩信封+摘要两个可见性锚点。摘要快路径
+         *  命中即返回、不查信封,锚点不齐则删除物理失败时幽灵会
+         *  回首页;锚点齐走后幽灵需三重物理全败 */
+        val d = dir()
+        File(d, "envelope").writeBytes(byteArrayOf(1))
+        File(d, "summary").writeBytes(byteArrayOf(2))
+        File(d, "counters").writeBytes(ByteArray(16))
+        File(d, "replies").writeBytes(ByteArray(16))
+        assertTrue(Persistence.deleteSessionAt(d))
+        assertFalse(File(d, "envelope").exists())
+        assertFalse(File(d, "summary").exists())
+        assertFalse(d.exists())
+    }
 }

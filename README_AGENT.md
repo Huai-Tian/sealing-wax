@@ -1833,6 +1833,25 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   runCatching 跳过),结构覆盖说明。C 核零改动。验证:assembleDebug、
   testDebugUnitTest 21/21、CTest 5/5、JniSmoke ALL PASSED、
   vectors 逐字节不变
+* 三方审计十九轮(2026-11,基线 d6bdcf7,复核 49/50+台账扩展):
+  49/50 修复确认成立,无新高优先级发现;台账 52/53/54/55 复核
+  与既有入册一致(降级取舍/记账先于配对/删除与孤儿清理/防重放
+  降级边界);并发窗口关注点(查重与记账非原子)经查为串行调度器
+  (AUDIT-37 完整版)已结构性消除:配对全链含 recordReply/finish
+  均在 sessionDispatcher 串行队列,按门并行入口不存在;乱序重组
+  关注点(重组状态是否由认证帧建立)以十六轮 AUDIT-40 的
+  pendingFp 实锤回应:指纹仅在帧通过 AEAD 认证后记录,未认证
+  输入碰不到重组槽。**AUDIT-51 复活项(审计先报后自撤,撤回
+  理由与代码不符)**:审计先报告"删除后摘要残留可让幽灵会话回
+  首页",随后以"列表按信封枚举"为由自撤;该理由描述的是摘要
+  信封改造前的行为,改造后列表快路径命中即返回、不查信封存在
+  性,原观察成立(B 项引入的一致性回归,同进程窗口,下次启动
+  被孤儿清扫清除)。所有者裁决:**先斩信封+摘要**——
+  deleteSessionAt 删 envelope 后尽力斩 summary,可见性锚点齐走,
+  幽灵需信封+摘要+递归三重物理全败才可能出现,残余如实入册;
+  测试 21→22(锚点斩除断言)。C 核零改动。验证:assembleDebug、
+  testDebugUnitTest 22/22、CTest 5/5、JniSmoke ALL PASSED、
+  vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 
