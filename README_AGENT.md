@@ -1333,6 +1333,19 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   版 UTF-8(CESU-8)入站文本与非法 UTF-8 同落 E_FORMAT 错误面,
   无新发现。CTest 5/5、JniSmoke、vectors 逐字节不变、对抗审计 14
   构造攻击+截断流全绿维持
+* 指针算术全面清点(2026-11,所有者指示"可能不止两处"驱动的全文件
+  排查;结论:无残留 UB)。定性清单(可复验):swx_disguise.c——
+  布局/组循环已整数式(上轮);word_b 与认领区段的 blob+woff[i] 为
+  已验证偏移(词长循环保证偏移单调+吻合,blob 总长前置校验);槽映射
+  cgrp+coff[s] 为组循环验证偏移;ctx_build 的 g+9+4i 受组循环
+  9+4n≤limit-off 约束;dsg_tokenize 的 text+pos+l 受 maxb=min
+  (wbytes_max,余长)钳制恰达 one-past-end;禁用洞/UTF-8 解码/
+  manifest 扫描为受控逐字节;rc/hset/前缀和为纯数值。swx_session.c
+  ——reasm 的 buf+chunk_index×PT_PIECE 受 chunk_index<total≤
+  REASM_MAX 链约束,pt_len 受 scratch 尺寸+ct_len 钳制+pt_cap 三重
+  约束;pieces 区 i<pieces_cap;固定布局 memcpy 均在常量界内。
+  wax_jni.cpp——上轮已审(pieces+i×stride 受 np≤256 约束,cap 均有
+  C 层兜底)。此后新增不可信长度消费必须沿用整数偏移+前置验证纪律
 
 ### 16.12 边界(§14 增补来源)
 
