@@ -1875,6 +1875,31 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   Base64/JSON String 副本无法原地清零,§12 JVM 层既有边界。
   C 核零改动。验证:assembleDebug、testDebugUnitTest 24/24、
   CTest 5/5、JniSmoke ALL PASSED、vectors 逐字节不变
+* 三方审计二十一轮(2026-11,基线 7393902,两段合审:二十轮后续
+  61~63 与二十一轮 64~68)。**AUDIT-61**:createPublicSession 的
+  新种子与 secret.copyOf() 用毕即清(局部引用+finally,调用方
+  secret 本体是外部所有权不动;与武装路径 59 对齐,创建/武装/写
+  入三路径清零口径齐一)。**AUDIT-62**:armPublicSession 加 armed
+  标记,inviteSeeded/保存失败时 freeConversation 回滚(半武装
+  会话不留原地;此刻 saved 为空无落盘副作用,串行队列内无并发
+  触碰者,释放的就是本次 handle)。**AUDIT-64**:readEnvelope
+  解密明文 JSON 构造完即清零字节数组(String/JSONObject 的不可变
+  副本无法原地清零,§12 既有边界如实声明)。**AUDIT-65(所有权
+  规则入册)**:readPublicSession 返回对象的数组清零由调用方
+  负责,凡直读调用方须 try/finally。**AUDIT-68(本轮最重要)**:
+  两条改名入口(首页 onRenamePublic 与公共门运营屏 onRename)为
+  改个名字解密整份门密钥留堆等 GC——收敛到 Persistence.
+  renamePublicSession/renameSession(普通会话 stateBlob 同构
+  覆盖),层内 finally 清零,未来元数据修改不再依赖调用方自觉;
+  运营屏 onRename 原挂 Dispatchers.IO,是十七轮 AUDIT-44 收口的
+  漏网挂载点,一并进 sessionDispatcher(信封写竞争面同款收口)。
+  **AUDIT-63 维持**:b64 种子的 String 副本是 JNI 接口形态的已知
+  边界,JNI 直收数组属将来项非本轮。**AUDIT-66/67 复核认可**:
+  首页摘要化确认生效(列表持 SessionSummary 零密钥,只有真正
+  打开门才解密种子/暗号),公共门删除与正常导航路径无绕过
+  Native 生命周期管理路径。C 核零改动。验证:assembleDebug、
+  testDebugUnitTest 24/24、CTest 5/5、JniSmoke ALL PASSED、
+  vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

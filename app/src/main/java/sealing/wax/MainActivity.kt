@@ -268,17 +268,13 @@ private fun App() {
                     }
                 },
                 onRenameSession = { s, name ->
-                    /* 首页改删统一进会话队列(十七轮 AUDIT-44 一刀切界定):
-                     *  纯文件层无 native UAF 面,但与 openSaved/saveSession
-                     *  并发写同一会话目录有信封竞争;全进队列后"哪些必须排队"
-                     *  不再依赖调用方自觉 */
+                    /* 首页改删统一进会话队列(十七轮 AUDIT-44 一刀切界定);
+                     *  改名收敛到持久化层(二十一轮 AUDIT-68):层内
+                     *  finally 清零解密出的 stateBlob,调用方不再
+                     *  自觉处理密钥材料 */
                     scope.launch {
                         withContext(SessionManager.sessionDispatcher) {
-                            val loaded = Persistence.readSession(context, s.id)
-                            if (loaded != null) {
-                                loaded.name = name
-                                Persistence.saveSession(context, loaded)
-                            }
+                            Persistence.renameSession(context, s.id, name)
                         }
                         reload()
                     }
@@ -304,15 +300,11 @@ private fun App() {
                     dest = Dest.Public(p.id, p.name)
                 },
                 onRenamePublic = { p, name ->
-                    /* 同 onRenameSession:首页改删统一进会话队列
-                     *  (十七轮 AUDIT-44 一刀切界定) */
+                    /* 同 onRenameSession:队列+改名收敛到层(二十一轮
+                     *  AUDIT-68,gateSeed/gateSecret 层内清零) */
                     scope.launch {
                         withContext(SessionManager.sessionDispatcher) {
-                            val loaded = Persistence.readPublicSession(context, p.id)
-                            if (loaded != null) {
-                                loaded.name = name
-                                Persistence.savePublicSession(context, loaded)
-                            }
+                            Persistence.renamePublicSession(context, p.id, name)
                         }
                         reload()
                     }
@@ -427,15 +419,14 @@ private fun App() {
                     chatSaved = false
                     dest = Dest.Chat
                 },
-                /* 点题改名:直写信封;首页回读拿新名(运营打磨批) */
+                /* 点题改名:直写信封;首页回读拿新名(运营打磨批)。
+                 *  队列化+改名收敛到层(二十一轮 AUDIT-68):此处原挂
+                 *  Dispatchers.IO,是十七轮 AUDIT-44 收口的漏网挂载点,
+                 *  与武装/配对同队列;密钥清零由层统一承担 */
                 onRename = { newName ->
                     scope.launch {
-                        withContext(Dispatchers.IO) {
-                            val loaded = Persistence.readPublicSession(context, pub.id)
-                            if (loaded != null) {
-                                loaded.name = newName
-                                Persistence.savePublicSession(context, loaded)
-                            }
+                        withContext(SessionManager.sessionDispatcher) {
+                            Persistence.renamePublicSession(context, pub.id, newName)
                         }
                     }
                 },

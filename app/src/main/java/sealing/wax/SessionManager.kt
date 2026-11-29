@@ -266,17 +266,23 @@ object SessionManager {
     fun createPublicSession(name: String, secret: ByteArray) {
         val seed = ByteArray(GATE_SEED_LEN).also { SecureRandom().nextBytes(it) }
         val now = System.currentTimeMillis()
-        Persistence.savePublicSession(
-            ctx(),
-            PublicSession(
-                id = UUID.randomUUID().toString().replace("-", "").substring(0, 16),
-                name = name.ifBlank { str(R.string.public_unnamed) },
-                gateSeed = seed,
-                gateSecret = secret.copyOf(),
-                createdMs = now,
-                lastUsedMs = now,
-            ),
+        val p = PublicSession(
+            id = UUID.randomUUID().toString().replace("-", "").substring(0, 16),
+            name = name.ifBlank { str(R.string.public_unnamed) },
+            gateSeed = seed,
+            gateSecret = secret.copyOf(),
+            createdMs = now,
+            lastUsedMs = now,
         )
+        try {
+            Persistence.savePublicSession(ctx(), p)
+        } finally {
+            /* 密钥数组用毕即清(二十一轮 AUDIT-61):新生成的长期种子
+             *  与暗号副本(调用方 secret 本体是外部所有权,不动);
+             *  持久化在清零前完成,与武装路径(AUDIT-59)对齐 */
+            p.gateSeed.fill(0)
+            p.gateSecret.fill(0)
+        }
     }
 
     /** 打开即武装:种子派生的标准 inviter 会话 + 恒等静态邀请码(44 字符,
@@ -289,6 +295,7 @@ object SessionManager {
      *  3ee0222 回滚,武装原地再战。 */
     fun armPublicSession(context: Context, id: String): String {
         val p = Persistence.readPublicSession(context, id) ?: error("会话不存在")
+        var armed = false
         try {
             freeConversation()
             handle = WaxNative.createSession(true)
@@ -298,6 +305,7 @@ object SessionManager {
             val code = WaxNative.inviteSeeded(handle, p.gateSecret, b64(p.gateSeed))
             p.lastUsedMs = System.currentTimeMillis()
             Persistence.savePublicSession(context, p)
+            armed = true
             /* 静态门码渲染(§16.5):同扇门任意外衣皆有效 */
             return LangPacks.dressPair(ctx(), b64d(code))
         } finally {
@@ -308,6 +316,12 @@ object SessionManager {
              *  两数组此后无人引用,清零无副作用 */
             p.gateSecret.fill(0)
             p.gateSeed.fill(0)
+            /* 武装失败回滚(二十一轮 AUDIT-62):inviteSeeded 或保存
+             *  失败时 handle 已建(配对态),留在原地=半武装会话
+             *  (pairing 置位、armedGateId 指向本门);释放本次
+             *  handle 并复位运行时状态(此刻 saved 为空,无落盘
+             *  副作用;串行队列内无并发触碰者) */
+            if (!armed) freeConversation()
         }
     }
 

@@ -116,6 +116,36 @@ object Persistence {
         writeSummary(context, p.id, summaryOf(p))
     }
 
+    /** 公共门重命名(二十一轮 AUDIT-68 收敛到层):改名只该动 name,
+     *  却需解密整份信封(含 gateSeed/gateSecret 长期密钥材料),统一
+     *  在层内 finally 清零,未来新增元数据修改不再依赖调用方自觉;
+     *  返回会话是否存在。所有权规则(AUDIT-65):readPublicSession
+     *  返回对象的数组清零由调用方负责,凡直读的调用方须 try/finally。 */
+    fun renamePublicSession(context: Context, id: String, name: String): Boolean {
+        val p = readPublicSession(context, id) ?: return false
+        try {
+            p.name = name
+            savePublicSession(context, p)
+            return true
+        } finally {
+            p.gateSeed.fill(0)
+            p.gateSecret.fill(0)
+        }
+    }
+
+    /** 普通会话重命名(同 AUDIT-68 同构):stateBlob 同为密钥材料,
+     *  一并 finally 清零;返回会话是否存在。 */
+    fun renameSession(context: Context, id: String, name: String): Boolean {
+        val s = readSession(context, id) ?: return false
+        try {
+            s.name = name
+            saveSession(context, s)
+            return true
+        } finally {
+            s.stateBlob.fill(0)
+        }
+    }
+
     /** 摘要提取:写完整信封时同步写摘要,防两者漂移。 */
     private fun summaryOf(s: SavedSession) = SessionSummary(
         id = s.id, name = s.name, createdMs = s.createdMs,
@@ -296,7 +326,15 @@ object Persistence {
          *  信封字段全够,审计构造实锤)——回退删除后旧封条密文在任何
          *  位置都解不开,跨用途搬家从根上无路。 */
         val plain = aead(context).decrypt(sealed, aadFor(id, name))
-        return JSONObject(String(plain, Charsets.UTF_8))
+        return try {
+            JSONObject(String(plain, Charsets.UTF_8))
+        } finally {
+            /* 解密明文用毕即清(二十一轮 AUDIT-64):信封明文含密钥
+             *  材料的 Base64,JSON 构造完即清零字节数组;String 与
+             *  JSONObject 内部的不可变字符串副本无法原地清零,
+             *  §12 JVM 层既有边界如实声明 */
+            plain.fill(0)
+        }
     }
 
     /** AAD 域分隔(十七轮 AUDIT-46):id || 0x00 || 用途名;0x00 分隔
