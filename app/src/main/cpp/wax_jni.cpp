@@ -906,7 +906,8 @@ Java_sealing_wax_bridge_WaxNative_disguiseOpenPair(JNIEnv *env, jclass,
 
 /* 伪装出站(§16.8): seal_text_capped 产 base64 片 → b64 还原帧字节 →
  * disguiseSeal 渲染成伪装文本片。targetChars: T=线上密文片字符长
- * (padding 开启时传阈值,充盈 T~T+一个词长;0=自然长度); ptCap: 显式
+ * (padding 开启时传阈值,充盈到≥T,上界=拖延尾巴见 wire-spec §13.5;
+ * 0=自然长度); ptCap: 显式
  * 分片明文目标 T×H/8−66(0=默认分片)。返回逐片伪装文本(顺序即分片序)。 */
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_sealing_wax_bridge_WaxNative_sealTextDisguised(JNIEnv *env, jclass,

@@ -903,6 +903,31 @@ static int test_state_roundtrip(void)
               == SWX_E_IO);
         CHECK(bad == NULL);
     }
+    /* runtime counter exhaustion (third-party audit round 4): MAX-1 sends
+     * fine and pushes send_next to the reserved MAX; the next send refuses
+     * (session terminal) instead of wrapping to 0. Receiver-side reserved
+     * MAX rejection is defense-in-depth: a legitimate peer can never emit
+     * it (sender-side check), a forgery fails AEAD anyway, and the import
+     * interlock (MAX hwm unrecoverable) is pinned above. */
+    {
+        swx_session *x = NULL;
+        CHECK(swx_session_import(&x, blob, blob_len, UINT64_MAX - 1, 0)
+              == SWX_OK);
+        CHECK(swx_session_seal_text(x, msg1, sizeof msg1, NULL,
+                                    (char *) pieces, PIECE_STRIDE, MAX_PIECES,
+                                    &np) == SWX_OK);
+        CHECK(x->send_next == UINT64_MAX);
+        CHECK(swx_session_seal_text(x, msg1, sizeof msg1, NULL,
+                                    (char *) pieces, PIECE_STRIDE, MAX_PIECES,
+                                    &np) == SWX_E_STATE);
+        {
+            uint64_t ctr = 0;
+            CHECK(swx_session_last_frame(x, NULL, &ctr, NULL, NULL)
+                  == SWX_OK);
+            CHECK(ctr == UINT64_MAX - 1);
+        }
+        swx_session_free(x);
+    }
     /* unknown suite -> explicit rejection, never wrong plaintext */
     {
         swx_session *bad = NULL;

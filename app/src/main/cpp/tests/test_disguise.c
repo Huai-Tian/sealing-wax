@@ -14,7 +14,7 @@
  * 覆盖: 语言包加载与损坏校验; 随机帧 seal→open 字节精确相等(贪心切分
  * 一致性由每个往返隐式验证: open 侧的最长匹配切分必须还原 seal 侧的词
  * 序列, 否则重编码不可能复现帧字节); 配对码 32/64B 往返; 确定性 seed
- * 向量; 目标字数充盈(T~T+一个词长); 前导零/包标识/E_FORMAT 错误面。
+ * 向量; 目标字数充盈(≥T 下限语义,上界=拖延尾巴); 前导零/包标识/E_FORMAT 错误面。
  * 语言包路径由 CMake 以 SWX_TEST_PACK 传入(app assets 内置件)。 */
 #include "swx_disguise.h"
 
@@ -207,7 +207,9 @@ int main(void)
         CHECK(flen == 66 && memcmp(back, frame, 66) == 0);     /* seed 模式同样往返 */
     }
 
-    /* ---- 目标字数充盈: T ~ T+一个词长(词长上限 8 字) ----
+    /* ---- 目标字数充盈(口径 2026-11 三方审计四轮): T 为下限;上界 =
+     * PIN_SLACK 拖延尾巴——终止条件是"字数达标 AND 密文消费完毕+余量",
+     * 低概率幸运流拖延期内多产数词(实测 +13 字),封顶 32 字覆盖 ----
      * 充盈语义是下限(自然长度 > 目标时自然长度胜出; 应用层按
      * T×H/8−66 定分片明文, 保证自然长度恒不超过 T)。 */
     {
@@ -219,7 +221,7 @@ int main(void)
                                 text, sizeof text, &tlen) == SWX_OK);
         {
             size_t cps = count_cps(text, tlen);
-            CHECK(cps >= target && cps <= target + 8);
+            CHECK(cps >= target && cps <= target + 32);
         }
         CHECK(swx_disguise_open(p, text, tlen, back, sizeof back, &flen) == SWX_OK);
         CHECK(flen == 600 && memcmp(back, frame, 600) == 0);

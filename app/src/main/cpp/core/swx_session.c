@@ -544,6 +544,14 @@ static int seal_frame(swx_session *s, uint8_t type,
     uint64_t counter = s->send_next;
     int ret;
 
+    /* 计数器耗尽保护(三方审计四轮):UINT64_MAX 是保留值,永不上线。
+     * 若无此检查,MAX-1 发送成功后 send_next 推进到 MAX,下一次发送
+     * 用 MAX 并回绕到 0,破"counter 恒非零递增"约束。到达 MAX = 会话
+     * 终态,如实报状态错误(2^64 帧在现实中不可达,防御的是损坏状态
+     * 与未审计持久层) */
+    if (counter == UINT64_MAX) {
+        return SWX_E_STATE;
+    }
     if (pt_len > SWX_FILE_PIECE_DEFAULT) {
         return SWX_E_LEN;
     }
@@ -633,7 +641,7 @@ static int seal_text_int(swx_session *s,
 
     if (pt_piece_target > 0) {
         /* 伪装出站(§16.8): 显式分片明文目标 = T×H/8−66,钳制物理上限;
-         * 充盈在编码输出层(disguise 的 T~T+一个词长),base64 明文标记不打 */
+         * 充盈在编码输出层(disguise 的 ≥T 下限语义),base64 明文标记不打 */
         target = pt_piece_target > SWX_MAX_PT_PIECE ? SWX_MAX_PT_PIECE
                                                     : pt_piece_target;
         if (target < 1) {
@@ -810,6 +818,14 @@ static int open_data(swx_session *s, uint8_t want_type,
     }
     if (v.type != want_type) {
         return SWX_E_TYPE;
+    }
+    /* 保留 counter 拒收(三方审计四轮):UINT64_MAX 永不上线。在 AEAD 与
+     * 状态更新之前拒绝——合法对端永不发送 MAX(发送侧已查),携带 MAX
+     * 的帧只能来自损坏状态或伪造(过不了 AEAD);若放行,认证成功会把
+     * recv_hwm 推到 MAX,该会话从此无法通过 import 恢复(fail-closed
+     * 的 MAX 拒绝与之互锁) */
+    if (v.counter == UINT64_MAX) {
+        return SWX_E_FORMAT;
     }
     if (v.counter <= s->recv_hwm) {
         /* 乱序补片豁免(2026-11,所有者指示"对号入座式组装"):同指纹的

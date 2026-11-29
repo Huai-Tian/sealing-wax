@@ -473,7 +473,11 @@ public class JniSmoke {
             check(java.util.Arrays.equals(WaxNative.disguiseOpen(pk, t1), fr),
                   "disguise: frame roundtrip");
             String t2 = WaxNative.disguiseSeal(pk, fr, 2500, null);
-            check(codepoints(t2) >= 2500 && codepoints(t2) <= 2508,
+            /* 充盈上浮口径(2026-11 三方审计四轮):终止条件是
+             * "字数达标 AND 密文消费完毕+PIN_SLACK 8B 余量"——低概率
+             * 幸运流(实测约 1/500)拖延期内多产数词,上浮可越一个词长
+             * (实测 +13 字),封顶按拖延期产词尾巴放宽 */
+            check(codepoints(t2) >= 2500 && codepoints(t2) <= 2532,
                   "disguise: target fill " + codepoints(t2));
             check(java.util.Arrays.equals(WaxNative.disguiseOpen(pk, t2), fr),
                   "disguise: target roundtrip");
@@ -530,7 +534,7 @@ public class JniSmoke {
                 byte[] acc = new byte[msg2.length];
                 int got = 0;
                 for (String piece : dp) {
-                    check(codepoints(piece) <= 4008, "disguise: piece fill " + codepoints(piece));
+                    check(codepoints(piece) <= 4032, "disguise: piece fill " + codepoints(piece));
                     byte[] wire2 = WaxNative.disguiseFrame(pk, piece);
                     check(wire2 != null && wire2.length > 50, "disguise: frame bytes");
                     byte[] chunk = WaxNative.openFrame(sb2, wire2);

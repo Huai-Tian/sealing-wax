@@ -57,7 +57,10 @@ int swx_pack_claims_cp(const swx_pack *p, uint32_t cp);
 double swx_pack_word_mass(const swx_pack *p, const char *word);
 
 /* 发送端:数据帧字节 → 伪装文本(UTF-8 汉字流)。
- * target_chars: 0 = 自然长度;> 0 = 充盈到目标字数(上浮不超过一个词长)。
+ * target_chars: 0 = 自然长度;> 0 = 充盈到目标字数(下限语义,上界 =
+ * PIN_SLACK 拖延尾巴——终止条件是"字数达标 AND 密文消费完毕+8B 余量",
+ * 余量保证重编码流完整覆盖帧长(提前停 = 永久 E_FORMAT,不可删),幸运流
+ * 可多产数词,典型 ≤1 词、尾部 ≤十余字,详见 wire-spec §13.5)。
  * seed: NULL = CSPRNG 填充;非 NULL = 确定性填充(测试与向量用)。 */
 int swx_disguise_seal(const swx_pack *p, const uint8_t *frame, size_t frame_len,
                       uint32_t target_chars, const uint8_t seed[16],

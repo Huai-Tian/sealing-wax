@@ -1255,8 +1255,10 @@ static int dsg_seal_stream(const swx_pack *p, const uint8_t *fixed,
         chars += word_cps(b, wb);
         prev = (int32_t) word;
 
-        /* 终止: 固定流全部消费 + 余量(大于重编码尾部 5 字节分歧);
-         * target > 0 时同时要求字数达标(上浮不超过一个词长) */
+        /* 终止: 固定流全部消费 + 余量(大于重编码尾部 5 字节分歧区);
+         * target > 0 时同时要求字数达标。两条件 AND:字数先达标的幸运流
+         * 仍须等密文消费完毕(提前停 = 重编码流短于帧长,该片永久
+         * E_FORMAT),拖延期内多产的数词即充盈尾巴(典型 ≤1 词) */
         if (feed.served >= fixed_len + SWX_DSG_PIN_SLACK &&
             (target_chars == 0 || chars >= target_chars)) {
             break;

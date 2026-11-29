@@ -122,7 +122,8 @@ object WaxNative {
     external fun packId(p: Long): Int
 
     /** 发送端: 数据帧字节 → 伪装中文文本。targetChars = 0 自然长度;
-     *  > 0 充盈到目标字数(下限语义, 上浮不超过一个词长)。
+     *  > 0 充盈到目标字数(下限语义,上界=PIN_SLACK 拖延尾巴,典型≤1词,
+     *  尾部≤十余字,口径见 wire-spec §13.5)。
      *  seed = null 时 CSPRNG 充盈; 16B 时确定性输出(测试与向量用)。 */
     external fun disguiseSeal(p: Long, frame: ByteArray, targetChars: Int,
                               seed: ByteArray?): String
@@ -139,8 +140,9 @@ object WaxNative {
     external fun disguiseOpenPair(p: Long, text: String, expectLen: Int): ByteArray
 
     /** 批次 C 出站: 明文 → 逐片伪装文本(顺序即分片序)。
-     *  targetChars = 线上片字符长 T(padding 开启时传阈值,充盈 T~T+一个词长;
-     *  0 = 自然长度); ptCap = 显式分片明文目标 T×H/8−66(0 = 默认分片)。 */
+     *  targetChars = 线上片字符长 T(padding 开启时传阈值,充盈到≥T,
+     *  上界=拖延尾巴见 wire-spec §13.5;0 = 自然长度); ptCap = 显式
+     *  分片明文目标 T×H/8−66(0 = 默认分片)。 */
     external fun sealTextDisguised(h: Long, pt: ByteArray, p: Long,
                                    targetChars: Int, ptCap: Int): Array<String>
 
