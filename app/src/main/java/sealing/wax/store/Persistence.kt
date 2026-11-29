@@ -111,21 +111,44 @@ object Persistence {
         writeEnvelope(context, p.id, p.toJson().toString().toByteArray(Charsets.UTF_8))
     }
 
-    fun deleteSession(context: Context, id: String) {
-        forgetRepliesAt(sessionDir(context, id))
-        sessionDir(context, id).deleteRecursively()
+    /** 删除会话/公共门(十二轮 AUDIT-23 先斩信封):第一步删 envelope,
+     *  对象立即从列表不可见(列表按信封枚举)=语义上已销毁;信封删
+     *  失败则整体保留并返回 false(调用方如实提示,门/台账完整,
+     *  可重试);信封删除成功后再清内存兜底与余下目录,中途崩溃
+     *  只留不可见孤儿目录,无害。结构上杜绝"信封在而台账没了"的
+     *  可用不一致态:信封永远先走。 */
+    fun deleteSession(context: Context, id: String): Boolean =
+        deleteSessionAt(sessionDir(context, id))
+
+    /** 删除(文件层,internal 供 JVM 单测):返回信封是否删除成功。 */
+    internal fun deleteSessionAt(dir: File): Boolean {
+        val env = File(dir, "envelope")
+        if (env.exists() && !env.delete()) return false
+        forgetRepliesAt(dir)
+        dir.deleteRecursively()
+        return true
     }
 
-    /** Tink AEAD over the object JSON, atomically written (tmp + rename). */
+    /** Tink AEAD over the object JSON, atomically written (tmp + rename).
+     *  持久化屏障(十二轮 REC-02,对齐 writeCounters 同款):fd.sync
+     *  保证密文内容先于 rename 落盘,rename 后目录 fsync 保证"信封
+     *  在目录里"的目录项幸存断电——创建公共门后断电不再让已发布的
+     *  静态码对应的门凭空消失,保存的会话历史不再裸奔。信封是数据
+     *  可靠性屏障:目录 fsync 尽力而为失败不阻断(残余=信封丢失=
+     *  对象不可见,无安全回退面,入册)。 */
     private fun writeEnvelope(context: Context, id: String, plaintext: ByteArray) {
         val dir = sessionDir(context, id).apply { mkdirs() }
         val sealed = aead(context).encrypt(plaintext, id.toByteArray(Charsets.UTF_8))
         val tmp = File(dir, "envelope.tmp")
-        tmp.writeBytes(sealed)
+        java.io.FileOutputStream(tmp).use { o ->
+            o.write(sealed)
+            o.fd.sync()
+        }
         if (!tmp.renameTo(File(dir, "envelope"))) {
             tmp.delete()
             error("envelope rename failed")
         }
+        fsyncDir(dir)
     }
 
     private fun readEnvelope(context: Context, id: String): JSONObject {
@@ -149,15 +172,30 @@ object Persistence {
 
     /** Atomic 16B write: sendNext BE64 || recvHwm BE64. */
     fun writeCounters(context: Context, id: String, sendNext: Long, recvHwm: Long) {
-        val dir = sessionDir(context, id).apply { mkdirs() }
+        writeCountersAt(sessionDir(context, id), sendNext, recvHwm)
+    }
+
+    /** 计数器落盘(文件层,十二轮 AUDIT-21 重构):[syncDir] 注入目录
+     *  同步实现(生产默认 fsyncDir,测试模拟失败)。目录 fsync 失败
+     *  不再静默丢弃:进 pendingDirSync 待同步标记(计数器与台账共用,
+     *  键=目录路径,语义=该目录有未持久化目录项);每次计数器写入
+     *  本就无条件 fsync=天然重试点,成功即清除标记;台账写入看到
+     *  标记也会补同步(跨函数联动)。残余:最末次写之后 fsync 失败
+     *  且进程再无同步点即被杀+断电,窗口极窄(Android 退出必走
+     *  onStop 的 syncNow),入册。 */
+    internal fun writeCountersAt(
+        dir: File,
+        sendNext: Long,
+        recvHwm: Long,
+        syncDir: (File) -> Boolean = ::fsyncDir,
+    ) {
+        dir.mkdirs()
         val b = ByteBuffer.allocate(16).putLong(sendNext).putLong(recvHwm).array()
         val tmp = File(dir, "counters.tmp")
         /* 持久化屏障(三方审计六轮 SWX-REC-01):fd.sync() 保证数据先于
          * rename 落盘(断电下 rename 不至于指向空文件);rename 后的
          * 目录 fsync 保证目录条目幸存断电。计数器先于信封落盘的保存序
-         * (SWX-AUDIT-07)依赖这一屏障才在断电场景下依然成立。目录
-         * fsync 走 fsyncDir()(八轮 AUDIT-16 提共用),此处尽力而为
-         * 失败不阻断(rename 的原子可见性语义不受影响) */
+         * (SWX-AUDIT-07)依赖这一屏障才在断电场景下依然成立 */
         java.io.FileOutputStream(tmp).use { o ->
             o.write(b)
             o.fd.sync()
@@ -166,16 +204,16 @@ object Persistence {
             tmp.delete()
             error("counters rename failed")
         }
-        /* 目录 fsync 尽力而为(REC-01 既有姿态):失败静默降级,不阻断
-         * rename 的原子可见性语义 */
-        fsyncDir(dir)
+        /* 目录 fsync(十二轮 AUDIT-21):失败进待同步标记,不再静默 */
+        if (syncDir(dir)) pendingDirSync.remove(dir.path) else pendingDirSync.add(dir.path)
     }
 
     /** 目录 fsync 持久化屏障(REC-01 首用,八轮 SWX-AUDIT-16 提共用):
      *  文件 fd.sync 只保证内容落盘,新建文件的"文件名进目录"这一
      *  目录项需父目录 fsync 才有断电保证(Linux fsync(2) 语义)。
-     *  返回是否成功:counters 尽力而为静默降级;台账新建场景按写
-     *  失败降级走内存兜底。 */
+     *  返回是否成功:计数器与台账失败方走 pendingDirSync 待同步
+     *  标记(十二轮 AUDIT-21);台账新建场景按写失败降级走内存
+     *  兜底;信封(writeEnvelope)尽力而为失败不阻断(REC-02)。 */
     private fun fsyncDir(dir: File): Boolean =
         runCatching {
             val fd = android.system.Os.open(dir.path, android.system.OsConstants.O_RDONLY, 0)
@@ -189,10 +227,12 @@ object Persistence {
     /* ---- 门级回复码台账(三方审计六轮 SWX-AUDIT-11) ----
      * 公共门静态邀请码恒等复现旧邀请份额,录下的旧回复码本可重放通过
      * finish 重新导出旧会话密钥。台账给每扇门记下已消费回复码的指纹:
-     * finish 前查、见过即拒、成功后追加。能重放的码必然配对成功过
-     * (消费记录里有);未配对的码重放无对应密钥(密钥在客户 SPAKE2
-     * 标量里),只造得出配对幻影。文件挂 sessions/<id>/replies,
-     * 删门随删(deleteSession 递归清目录,内存兜底一并清)。 */
+     * 查、见过即拒、记账消费。记账时机(十二轮 AUDIT-22):记账先于
+     * finish,"记账即消费"——finish 成功后才记账的顺序在两步之间留有
+     * 崩溃窗口(配对已成而码未记,重启后旧码重放即白捡一次)。能重放
+     * 的码必然配对成功过(消费记录里有);未配对的码重放无对应密钥
+     * (密钥在客户 SPAKE2 标量里),只造得出配对幻影。文件挂
+     * sessions/<id>/replies,删门随删(先斩信封式删除,内存兜底一并清)。 */
 
     /** 台账记录长度:回复码载荷 BLAKE2b-256 指纹取前 16B。碰撞域是
      * 截断后的 128 bit:两条不同码撞出同一指纹,单对概率 2^-128,
@@ -210,21 +250,26 @@ object Persistence {
     private val memLedger =
         java.util.concurrent.ConcurrentHashMap<String, MutableSet<java.nio.ByteBuffer>>()
 
-    /** 目录 fsync 待重试标记(三方十轮 SWX-AUDIT-19):首建台账的
-     *  目录 fsync 失败后,后续追加会因文件已存在跳过 fresh 分支——
-     *  失败状态被遗忘,目录项从此无人补同步,断电丢整本账,且后续
-     *  记录因返回 true 连内存兜底都没有,窗口比 AUDIT-16 更宽。
-     *  修复:失败保留标记(键=目录路径),后续追加看到标记即重试,
-     *  成功清除。进程内状态,重启即失的闭环:断电真丢了文件名则
-     *  重启后 fresh 重新成立,自然再走首建屏障。 */
+    /** 目录 fsync 待重试标记(三方十轮 SWX-AUDIT-19 首用,十二轮
+     *  AUDIT-21 扩展至计数器,两者共用):目录项 fsync 失败后保留
+     *  标记(键=目录路径),后续写入看到标记即重试,成功清除。台账侧
+     *  的原发缺陷:首建失败后追加会因文件已存在跳过 fresh 分支,失败
+     *  状态被遗忘,目录项从此无人补同步,断电丢整本账,且后续记录因
+     *  返回 true 连内存兜底都没有,窗口比 AUDIT-16 更宽。计数器侧
+     *  (AUDIT-21):fsyncDir 失败曾被静默丢弃,现在进标记,每次计数
+     *  器写入本就无条件 fsync=天然重试点。进程内状态,重启即失的
+     *  闭环:断电真丢了文件名则重启后 fresh 重新成立,自然再走
+     *  首建屏障。 */
     private val pendingDirSync = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** 门 [id] 是否已消费过指纹 [fp]:内存兜底优先,再扫盘上台账。 */
     fun replySeen(context: Context, id: String, fp: ByteArray): Boolean =
         replySeenAt(sessionDir(context, id), fp)
 
-    /** 追加一条已消费回复码指纹:写失败(磁盘满等)静默、照常配对、
-     *  不写任何日志(用户裁决:日志即落盘);失败指纹进内存兜底。 */
+    /** 追加一条消费指纹(十二轮 AUDIT-22:记账先于 finish,"记账即
+     *  消费",崩溃窗口分析见 SessionManager.completeInvite):写失败
+     *  (磁盘满等)静默、不写任何日志(用户裁决:日志即落盘);失败
+     *  指纹进内存兜底。 */
     fun recordReply(context: Context, id: String, fp: ByteArray) {
         recordReplyAt(sessionDir(context, id), fp)
     }

@@ -113,6 +113,7 @@
     <!-- errors (stable-code display, §9: localized prefix + SWX_E_* code;
          internal exception details go to logs, never on screen) -->
     <string name="err_open_failed">打开失败</string>
+    <string name="err_delete_failed">删除失败</string>
     <string name="err_seal_failed">加密失败</string>
     <string name="err_read_failed">读取失败</string>
     <string name="err_decrypt_failed">解密失败</string>

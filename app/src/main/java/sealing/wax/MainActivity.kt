@@ -249,8 +249,16 @@ private fun App() {
                 },
                 onDeleteSession = { s ->
                     scope.launch {
-                        withContext(Dispatchers.IO) {
+                        /* 删除失败如实提示(十二轮 AUDIT-23):门/会话保留可重试 */
+                        val ok = withContext(Dispatchers.IO) {
                             Persistence.deleteSession(context, s.id)
+                        }
+                        if (!ok) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.err_delete_failed),
+                                Toast.LENGTH_LONG,
+                            ).show()
                         }
                         reload()
                     }
@@ -272,8 +280,16 @@ private fun App() {
                 },
                 onDeletePublic = { p ->
                     scope.launch {
-                        withContext(Dispatchers.IO) {
+                        /* 删除失败如实提示(十二轮 AUDIT-23):门与台账完整保留可重试 */
+                        val ok = withContext(Dispatchers.IO) {
                             Persistence.deleteSession(context, p.id)
+                        }
+                        if (!ok) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.err_delete_failed),
+                                Toast.LENGTH_LONG,
+                            ).show()
                         }
                         reload()
                     }

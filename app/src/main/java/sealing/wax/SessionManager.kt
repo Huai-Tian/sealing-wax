@@ -160,22 +160,28 @@ object SessionManager {
         val repWire = LangPacks.undressPair(ctx(), replyText.trim(), PAIR_REPLY_LEN)
             ?: throw IllegalStateException("SWX_E_FORMAT")
         /* 门级回复码台账(SWX-AUDIT-11):公共门 finish 前查指纹、见过
-         *  即拒、成功后记账。静态门码恒等复现旧邀请份额,录下的旧回复
+         *  即拒、记账消费。静态门码恒等复现旧邀请份额,录下的旧回复
          *  码本可重放通过 finish 重新导出旧会话密钥;能重放的码必然
-         *  配对成功过(台账里有)。拒旧不误新:客户回复码每次 32B
-         *  CSPRNG 新份额,不同码载荷互异;台账比较 16B 截断指纹,
-         *  新码撞上旧指纹单对概率 2^-128,n 条已消费时误拒不超过
-         *  n·2^-128(七轮 SWX-AUDIT-12 口径勘误,百万客户约 2^-108)。
-         *  错码重试确定性失败不入账(finish 成功才记),写失败照常
-         *  配对、指纹进进程内存兜底(AUDIT-14 增补),残余入设计文档。 */
+         *  配对成功过(台账里有)。预记账(十二轮 AUDIT-22):记账先于
+         *  finish,语义"记账即消费",三个崩溃点全闭合——查后死(码
+         *  未记、配对未发生,无损失)/记后 finish 前死(码已烧、配对
+         *  未成,客户重新生成回复码:审计背书的取舍,宁可要求重新
+         *  生成,不重新接受旧码)/finish 后死(码已记,配对完成,即
+         *  原崩溃窗口本体)。附带语义:错码同样烧——错码 confirm 必
+         *  败、重试必败,拒之无损失;同一错码文本重贴的错误提示从
+         *  E_CRYPTO(暗号不一致)变为 SWX_E_REPLAY,指向同为"此码
+         *  不可用"。拒旧不误新:客户回复码每次 32B CSPRNG 新份额,
+         *  不同码载荷互异;台账比较 16B 截断指纹,新码撞上旧指纹单对
+         *  概率 2^-128,n 条已消费时误拒不超过 n·2^-128(七轮
+         *  SWX-AUDIT-12 口径,百万客户约 2^-108)。 */
         val gate = armedGateId
         if (gate != null) {
             val fp = replyFingerprint(repWire)
             if (Persistence.replySeen(ctx(), gate, fp)) {
                 throw IllegalStateException("SWX_E_REPLAY")
             }
-            WaxNative.finish(handle, b64e(repWire))
             Persistence.recordReply(ctx(), gate, fp)
+            WaxNative.finish(handle, b64e(repWire))
             armedGateId = null    /* 门禁运行时零驻留(§15) */
         } else {
             WaxNative.finish(handle, b64e(repWire))

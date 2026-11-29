@@ -183,4 +183,53 @@ class PersistenceReplyLedgerTest {
         assertTrue(Persistence.replySeenAt(d, fp(3)))
         assertEquals("重试恰一次:首建 1 次 + 重试 1 次", 2, calls)
     }
+
+    @Test
+    fun countersDirSyncFailureMarkedAndCrossCleared() {
+        /* SWX-AUDIT-21:计数器目录 fsync 失败进待同步标记(不再静默),
+         * 台账追加看到标记即补同步(跨函数联动);计数器再写且同步
+         * 成功后标记清除,台账追加回到跳过分支 */
+        val d = dir()
+        /* 先建台账,消耗 fresh 机会(此后追加只走标记分支) */
+        Persistence.recordReplyLedger(d, fp(0))
+        /* 计数器目录 fsync 失败 → 标记进;文件本身已写上 */
+        Persistence.writeCountersAt(d, 1L, 0L) { false }
+        assertEquals(16L, File(d, "counters").length())
+        /* Windows JVM 的 renameTo 目标存在即失败(Linux rename(2) 原子
+         * 替换目标,真机多次覆写不受影响);本用例测标记生命周期,不测
+         * 文件存在性,手动清目标绕开平台差异 */
+        File(d, "counters").delete()
+        /* 台账追加:replies 已存在(fresh=false),标记在 → 补同步被触发 */
+        var calls = 0
+        Persistence.recordReplyLedger(d, fp(1)) { calls++; true }
+        assertEquals(1, calls)
+        /* 计数器再写且同步成功 → 标记清除 */
+        Persistence.writeCountersAt(d, 2L, 0L) { true }
+        /* 台账再追加:无 fresh 无标记 → 跳过,不再同步 */
+        Persistence.recordReplyLedger(d, fp(2)) { calls++; true }
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun deleteRemovesEnvelopeFirstAndReportsFailure() {
+        /* SWX-AUDIT-23 先斩信封:信封可删 → 全目录清理返回 true;
+         * 信封删除失败(目录占位模拟 I/O 失败态)→ 返回 false,
+         * 台账与其余文件保留可重试;无信封孤儿目录 → 清理返回 true */
+        val d1 = dir()
+        File(d1, "counters").writeBytes(ByteArray(16))
+        File(d1, "replies").writeBytes(ByteArray(16))
+        assertTrue(Persistence.deleteSessionAt(d1))
+        assertFalse(d1.exists())
+        /* 信封删除失败:整体保留(台账不能被丢下) */
+        val d2 = dir()
+        File(File(d2, "envelope").apply { mkdirs() }, "x").writeBytes(ByteArray(1))
+        File(d2, "replies").writeBytes(ByteArray(16))
+        assertFalse(Persistence.deleteSessionAt(d2))
+        assertTrue(File(d2, "replies").exists())
+        /* 孤儿目录(无信封):清理 */
+        val d3 = dir()
+        File(d3, "replies").writeBytes(ByteArray(16))
+        assertTrue(Persistence.deleteSessionAt(d3))
+        assertFalse(d3.exists())
+    }
 }

@@ -1565,6 +1565,41 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   A 重设计在无服务器模型下无无损路径,方案 C 撤功能与六轮裁决
   相抵,均出局)。验证:assembleDebug、testDebugUnitTest 11/11、
   CTest 5/5(注释改动重编全过)、JniSmoke、vectors 逐字节不变
+* 三方审计十二轮(2026-11,基线 72d0d56,公共会话全生命周期审计;
+  十一轮复核:AUDIT-20 定性修正获认可关闭,变体安全性如实记为
+  "分层论证入册,非形式化证明",审计下轮拟建攻击模型逐项验证):
+  生命周期隔离获结构确认(客户会话独立 UUID/stateBlob/计数器/
+  历史,删除门不触碰已建客户会话;Keystore 主密钥应用级,不为删
+  门毁全部;分享暂存与会话无关;删除残留方向核实完毕)。四项落地:
+  ①**AUDIT-21 计数器目录 fsync 失败被静默忽略**:writeCounters
+  重构为 writeCountersAt(+syncDir 注入),失败进 pendingDirSync
+  待同步标记(与台账共用,键=目录路径);每次计数器写入本就无条件
+  fsync=天然重试点,成功清标记,台账追加看到标记也补同步(跨函数
+  联动测试钉住);残余=末次写后 fsync 失败且进程再无同步点即被杀
+  +断电,窗口极窄(Android 退出必走 onStop 的 syncNow),入册
+  wire-spec。②**AUDIT-22 finish 与记账之间的崩溃窗口**(审计定的
+  优先项):completeInvite 改**预记账——记账先于 finish,"记账即
+  消费"**,三个崩溃点全闭合(查后死=无损失/记后 finish 前死=码已
+  烧配对未成,客户重新生成回复码,审计背书"宁可要求重新生成,
+  不重新接受旧码"/finish 后死=码已记配对已成=原窗口本体闭合);
+  附带语义如实入册:错码同样烧(confirm 必败重试必败,拒之无损失),
+  同一错码文本重贴的错误提示从 E_CRYPTO 变 SWX_E_REPLAY,指向同为
+  "此码不可用";预记账顺序依赖 native 无法 JVM 单测,靠结构顺序+
+  既有"记账即拒"用例覆盖。③**AUDIT-23 删除不查结果**:deleteSession
+  改**先斩信封**——第一步删 envelope,对象立即从列表不可见(按信封
+  枚举)=语义已销毁;信封删失败整体保留返回 false,MainActivity
+  两处删除点补失败提示(err_delete_failed 双语资源);信封删除成功
+  后中途崩溃只留不可见孤儿目录无害;结构上杜绝"信封在而台账没了"
+  的不一致态。④**REC-02 writeEnvelope 零屏障**(九轮立项的独立
+  可靠性批次):对齐 writeCounters 同款(fd.sync 后 rename,目录
+  fsync 尽力而为)——创建公共门后断电不再丢已发布的静态码对应的
+  门,保存的会话历史不再裸奔;残余=信封丢失=对象不可见,无安全
+  回退面。测试 11→13(countersDirSyncFailureMarkedAndCrossCleared
+  标记联动、deleteRemovesEnvelopeFirstAndReportsFailure 先斩信封;
+  Windows JVM renameTo 目标存在即失败的平台差异在测试内注释绕开,
+  真机 Linux rename 原子替换不受影响)。C 核零改动。验证:
+  assembleDebug、testDebugUnitTest 13/13、CTest 5/5、JniSmoke、
+  vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 
