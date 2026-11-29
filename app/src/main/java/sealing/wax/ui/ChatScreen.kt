@@ -136,7 +136,7 @@ fun ChatScreen(
     var saveDialog by remember { mutableStateOf(false) }
     var saveNowOpen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf<String?>(null) }
-    var pendingSwx by remember { mutableStateOf<Uri?>(null) }
+    var pendingSwx by remember { mutableStateOf<File?>(null) }
     var swxHash by remember { mutableStateOf<ByteArray?>(null) }
     var limitNotified by remember { mutableStateOf(false) }
 
@@ -233,22 +233,30 @@ fun ChatScreen(
         }
     }
 
-    /* 收文件 pass 2:SAF 选导出目标 → 解密导出(明文只经过流)。声明在
-     * pass 1 之前——pass 1 完成后直接 launch 它 */
+    /* 收文件 pass 2:SAF 目标 → 两阶段交付(三方审计五轮 SWX-AUDIT-08):
+     * 明文先解进应用私有临时文件,分片/顺序/总长全部核验通过后才复制
+     * 到用户目标——失败只删临时件,SAF 目标从未被触碰,不会留下"看似
+     * 解密成功"的半成品。输入读 pass 1 的私有快照(09:三读同源)。 */
     val pickTarget = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
         val src = pendingSwx
         val hash = swxHash
         if (uri != null && src != null && hash != null) scope.launch {
+            val staging = File.createTempFile("swxout", ".tmp", context.cacheDir)
             try {
                 busy = context.getString(R.string.busy_decrypting)
                 val bubble = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(src)!!.use { i ->
-                        context.contentResolver.openOutputStream(uri)!!.use { o ->
+                    val b = src.inputStream().use { i ->
+                        staging.outputStream().use { o ->
                             SessionManager.decryptSwx(i, o, hash)
                         }
                     }
+                    /* 核验已过,才发布到用户目标 */
+                    context.contentResolver.openOutputStream(uri)!!.use { o ->
+                        staging.inputStream().use { i -> i.copyTo(o, 1 shl 16) }
+                    }
+                    b
                 }
                 /* 重复解密(重导入)不产生新历史:hash 去重在账本层裁决 */
                 bubble?.let { SessionManager.messages.add(it) }
@@ -266,35 +274,43 @@ fun ChatScreen(
                     SessionManager.stableError(context.getString(R.string.err_decrypt_failed), e),
                     Toast.LENGTH_LONG,
                 ).show()
+            } finally {
+                staging.delete()
+                src.delete()
             }
         }
     }
 
-    /* 收文件 pass 1:SAF 选 .swx → 整流 hash(记账依据) → 读文件名 → 直接
-     * 进入导出目标选择。确认弹窗已移除(所有者指示):用户既然导入就是要
-     * 解密,"账上没有"是首次收文件的常态,提示与二次确认都无意义 */
+    /* 收文件 pass 1:SAF 选 .swx → 复制进私有快照 → 整流 hash(记账依据,
+     * 三方审计五轮 09:hash/元数据/解密全读快照,杜绝提供器多次打开
+     * 返回不同内容的 TOCTOU)→ 读文件名 → 直接进入导出目标选择。
+     * 确认弹窗已移除(所有者指示):用户既然导入就是要解密,"账上没有"
+     * 是首次收文件的常态,提示与二次确认都无意义 */
     val pickSwx = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) scope.launch {
+            var snap: File? = null
             try {
                 busy = context.getString(R.string.busy_reading_name)
-                val hash = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)!!.use {
-                        SessionManager.inspectSwx(it)
+                snap = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)!!.use { i ->
+                        SessionManager.snapshotSwx(context, i)
                     }
                 }
+                val hash = withContext(Dispatchers.IO) {
+                    snap.inputStream().use { SessionManager.inspectSwx(it) }
+                }
                 swxHash = hash
-                pendingSwx = uri
+                pendingSwx = snap
                 val meta = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)!!.use {
-                        SessionManager.peekSwxMeta(it)
-                    }
+                    snap.inputStream().use { SessionManager.peekSwxMeta(it) }
                 }
                 busy = null
                 pickTarget.launch(meta.name)
             } catch (e: Exception) {
                 busy = null
+                snap?.delete()
                 pendingSwx = null
                 swxHash = null
                 Log.w("SealingWax", "inspect swx failed", e)

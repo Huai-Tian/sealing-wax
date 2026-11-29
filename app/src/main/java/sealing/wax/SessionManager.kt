@@ -219,7 +219,12 @@ object SessionManager {
     fun openSaved(context: Context, id: String) {
         freeConversation()
         val s = Persistence.readSession(context, id) ?: error("会话不存在")
+        /* 计数器 fail-closed(三方审计五轮 SWX-AUDIT-07):缺失/损坏的
+         * 计数器拒绝打开——静默初始化成 [1,0] 会把防重放高水位清零,
+         * 旧密文重放全过 AEAD;保存顺序已倒置(计数器先于信封落盘),
+         * "信封存在而计数器缺失"只可能是损坏态 */
         val c = Persistence.readCounters(context, id)
+            ?: error("计数器状态缺失或损坏")
         handle = WaxNative.importState(s.stateBlob, c[0], c[1])
         saved = s
         sas = s.sas.ifBlank { null }    /* §6: persisted identity fingerprint */
@@ -306,13 +311,17 @@ object SessionManager {
         }
         s.ledger.addAll(liveLedger)
         liveLedger.clear()
-        Persistence.saveSession(context, s)
-        /* 落盘预支号段而非当前值(对齐 openSaved 语义,第九批):中途保存
+        /* 事务式保存(三方审计五轮 SWX-AUDIT-07):计数器先于信封落盘——
+         * 崩溃在两写之间只可能留下"有计数器无信封"的孤儿目录(会话
+         * 列表按信封枚举,不可见,无害);反向顺序会留下"信封在而计数
+         * 器缺"的窗口,重开即静默重置高水位(saveSession 前一行都不行)。
+         * 落盘预支号段而非当前值(对齐 openSaved 语义,第九批):中途保存
          * 后会话继续,若只写 c[0],首条消息的 counter 消耗与 ensurePrepaid
          * 落盘之间存在崩溃窗口——重开会从 c[0] 重来,重号违反 §4"绝不
          * 重号"。预支段把该窗口封死;退出流的 syncNow 随后会以实际值
          * 覆写(≥ next-unused,同样安全) */
         Persistence.writeCounters(context, s.id, c[0] + PREPAY, c[1])
+        Persistence.saveSession(context, s)
         prepaidEnd = c[0] + PREPAY
         saved = s
         dirty = false
@@ -558,6 +567,22 @@ object SessionManager {
         shareDir(context).listFiles()?.forEach { it.delete() }
     }
 
+    /** 收件输入快照(三方审计五轮 SWX-AUDIT-09):SAF 提供器对同一 URI
+     *  的多次打开可能返回不同内容(云桥接/同步竞态),hash/元数据/解密
+     *  三次读取必须同源——首次打开即整流复制进应用私有快照,后续
+     *  inspect/peek/decrypt 全部读快照,hash 与实际解密对象恒一致。
+     *  调用方负责在收件流程结束时删除。 */
+    fun snapshotSwx(context: Context, input: InputStream): File {
+        val f = File.createTempFile("swxin", ".tmp", context.cacheDir)
+        try {
+            f.outputStream().use { o -> input.use { i -> i.copyTo(o, 1 shl 16) } }
+        } catch (e: Exception) {
+            f.delete()
+            throw e
+        }
+        return f
+    }
+
     /**
      * Streams [input] into a sealed .swx at [out], hashing the container as
      * it is written. Returns the ledger entry to record.
@@ -770,24 +795,30 @@ private class SwxReader(private val input: InputStream) {
 
     fun nextFrame(): ByteArray? {
         val p = ByteArray(4)
-        if (!readFully(p, 4)) return null
+        val got = readFully(p, 4)
+        /* 尾部字节区分(三方审计五轮 SWX-AUDIT-10):0 字节 = 干净 EOF;
+         * 1~3 字节 = 残缺记录头,按截断如实报错——放行会让容器接受
+         * 拼接垃圾尾的文件且账本 hash 对应的字节与接受结构不一致 */
+        if (got == 0) return null
+        if (got < 4) error("SWX_E_TRUNCATED")
         val len = ((p[0].toInt() and 0xff) shl 24) or
             ((p[1].toInt() and 0xff) shl 16) or
             ((p[2].toInt() and 0xff) shl 8) or
             (p[3].toInt() and 0xff)
         if (len < 66 || len > 8 * 1024 * 1024 + 82) error("SWX_E_TRUNCATED")
         val frame = ByteArray(len)
-        if (!readFully(frame, len)) error("SWX_E_TRUNCATED")
+        if (readFully(frame, len) < len) error("SWX_E_TRUNCATED")
         return frame
     }
 
-    private fun readFully(buf: ByteArray, want: Int): Boolean {
+    /** 读满 [want] 字节;返回实际读到的字节数(0 = 干净 EOF)。 */
+    private fun readFully(buf: ByteArray, want: Int): Int {
         var got = 0
         while (got < want) {
             val n = input.read(buf, got, want - got)
-            if (n < 0) return false
+            if (n < 0) break
             got += n
         }
-        return true
+        return got
     }
 }

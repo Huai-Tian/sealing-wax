@@ -1393,6 +1393,36 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   JniSmoke(+8→+32/+2508→+2532)断言同步;**代码行为不变**(往返
   完整性依赖该 AND)。CTest 5/5、JniSmoke、vectors 逐字节不变、
   assembleDebug 过
+* 三方审计五轮(2026-11,基线 a1b29bd,进入 Kotlin 持久化/文件交付层,
+  四项发现核实全实即 SWX-AUDIT-07/08/09/10)。**先期结论勘误**:四轮
+  的"正数回滚先期结论"只查了写入序,漏了 readCounters 的静默默认路径
+  ("写失败 fail-closed"成立,"读缺失 fail-closed"不成立),被本轮抓正
+  ——审计结论同样要接受审计。修复:
+  ①SWX-AUDIT-07(计数器静默重置+崩溃窗口,高优先级):readCounters 对
+  缺失/损坏返回 [1,0] 把损坏态伪装成合法初始态,防重放高水位清零后
+  旧密文重放全过 AEAD;saveLiveAs 先信封后计数器的双写序存在真实
+  崩溃窗口(信封在、计数器缺,重开即中招)。修复:readCounters 改
+  null 语义 fail-closed(openSaved 拒绝打开,信封在而计数器缺只可能
+  是损坏态);**saveLiveAs 顺序倒置**(计数器先落盘)——崩溃在两写
+  之间只留"有计数器无信封"的孤儿目录,会话列表按信封枚举不可见,
+  无害;等价于事务式发布(计数器并入 AEAD 信封需格式迁移,留待将来,
+  未发布无包袱但当前方案已封死窗口)。
+  ②SWX-AUDIT-08(文件未完整验证即输出明文):decryptSwx 的分片/顺序
+  /总长核验在明文写出之后,截断容器会给用户留下"看似解密成功"的
+  半成品(每片虽过 AEAD,整文件未完成认证)。修复:**两阶段交付**——
+  明文先解进私有临时文件,全部核验通过后才复制到 SAF 目标,失败只
+  删临时件,用户目标从未被触碰。
+  ③SWX-AUDIT-09(三读 TOCTOU):hash/元数据/解密对同一 URI 三次独立
+  打开,提供器(云桥接/同步竞态)可返回不同内容,账本 hash 与实际
+  解密对象可错位。修复:**收件输入快照**——首次打开即整流复制进
+  私有快照,inspect/peek/decrypt 全读快照,hash 与解密对象恒同源。
+  ④SWX-AUDIT-10(容器尾 1~3 字节当正常 EOF):SwxReader 的 readFully
+  只回 Boolean,垃圾尾巴静默接受。修复:区分 0 字节=干净 EOF 与
+  1~3 字节=SWX_E_TRUNCATED 如实报错。
+  验证:assembleDebug 过(openSaved 的 error 进 MainActivity 既有
+  runCatching 失败分支,UI 兼容);C 核零改动故 CTest/JniSmoke/vectors
+  不受影响。三方预告下轮:公共会话多客户隔离/静态邀请码生命周期/
+  删除公共会话后客户会话的密钥独立性
 
 ### 16.12 边界(§14 增补来源)
 

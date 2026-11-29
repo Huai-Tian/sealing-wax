@@ -131,12 +131,15 @@ object Persistence {
         return JSONObject(String(plain, Charsets.UTF_8))
     }
 
-    /** [sendNext, recvHwm]; defaults for a fresh session. */
-    fun readCounters(context: Context, id: String): LongArray {
+    /** [sendNext, recvHwm];null = 计数器文件缺失或长度损坏——
+     * fail-closed(三方审计五轮 SWX-AUDIT-07):缺失/损坏不得静默初始化
+     * 成 [1,0],否则把损坏状态伪装成合法初始状态,防重放高水位被清零,
+     * 旧密文重放全过 AEAD。调用方必须拒绝打开该会话。 */
+    fun readCounters(context: Context, id: String): LongArray? {
         val f = File(sessionDir(context, id), "counters")
-        if (!f.exists()) return longArrayOf(1L, 0L)
+        if (!f.exists()) return null
         val b = f.readBytes()
-        if (b.size != 16) return longArrayOf(1L, 0L)
+        if (b.size != 16) return null
         val buf = ByteBuffer.wrap(b)
         return longArrayOf(buf.long, buf.long)
     }
