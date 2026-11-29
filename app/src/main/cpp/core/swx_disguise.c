@@ -95,7 +95,7 @@ static uint32_t rd32(const uint8_t *p)
 int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
 {
     swx_pack *p;
-    const uint8_t *q, *limit;
+    const uint8_t *q;
     uint8_t mac[16];
     uint32_t i, prev_cid, s;
     uint64_t acc;
@@ -146,28 +146,39 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
         goto bad;
     }
 
-    q = p->buf + 20;
-    p->wl = q;
-    q += p->V;
-    p->woff = q;
-    q += 4u * (p->V + 1);
-    /* 布局下限(三方审计 2026-11:旧版无此检查,构造包可用大 V + 短 len
-     * 让 woff/uni/bo 指针越过包尾,后续 rd32 越界读堆 UB):词长表与
-     * 偏移表必须在包内,且尾部至少留 manifest_len 4B + digest 16B */
-    if (q > p->buf + p->len - 20) {
-        goto bad;
+    /* 布局推进(三方审计二轮 2026-11:全部改为整数偏移 + 前置长度验证
+     * 后才推进指针——C 指针算术越过 one-past-end 本身即 UB,与事后
+     * 比较无关;blob 长度来自不可信包,必须先验证 ≤ 剩余空间再消费) */
+    {
+        size_t off = 20;    /* 相对 buf 的字节偏移 */
+        /* 段1: 词长表 V B + 偏移表 4(V+1) B(尾部留 manifest_len 4B +
+         * digest 16B 的 20B 余量,下同) */
+        if (p->len < off + (size_t) p->V + 4u * ((size_t) p->V + 1) + 20) {
+            goto bad;
+        }
+        p->wl = p->buf + off;
+        off += p->V;
+        p->woff = p->buf + off;
+        off += 4u * ((size_t) p->V + 1);
+        /* 段2: 词字节串(长度不可信,前置验证) */
+        {
+            uint32_t bl = rd32(p->woff + 4u * p->V);   /* woff 已在包内,读取安全 */
+            if ((size_t) bl > p->len - off - 20) {
+                goto bad;
+            }
+            p->blob = p->buf + off;
+            off += bl;
+        }
+        /* 段3: uni 与 bo 两表各 4V B */
+        if (p->len < off + 8u * (size_t) p->V + 20) {
+            goto bad;
+        }
+        p->uni = p->buf + off;
+        off += 4u * p->V;
+        p->bo = p->buf + off;
+        off += 4u * p->V;
+        p->cgrp = p->buf + off;
     }
-    p->blob = q;
-    q += rd32(p->woff + 4u * p->V);
-    p->uni = q;
-    q += 4u * p->V;
-    p->bo = q;
-    q += 4u * p->V;
-    /* blob+uni+bo 三区推进后同样不得越过包尾减尾部余量 */
-    if (q > p->buf + p->len - 20) {
-        goto bad;
-    }
-    p->cgrp = q;
 
     /* 词长/偏移一致性: 偏移单调且与词长(字节)吻合 */
     for (i = 0; i < p->V; i++) {
@@ -214,62 +225,66 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
     memset(p->ctx_of, 0xFF, sizeof(uint32_t) * p->V);
 
     /* 上下文组(背靠背): 组 0 = BOS 哨兵行(cid=V, 句首分布);
-     * 其余组: ctx_id u32 | n u8 | SB u32 | n×(succ u16, share u16) */
-    limit = p->buf + p->len - 20;   /* 尾部必须留下 manifest_len u32 + 摘要 16 */
-    q = p->cgrp;
-    prev_cid = 0;
-    for (s = 0; s < p->n_ctx; s++) {
-        uint32_t cid_, n, SB, sh_acc = 0, e;
-        if (q > limit - 9) {
-            goto bad;
-        }
-        p->coff[s] = (uint32_t) (q - p->cgrp);
-        cid_ = rd32(q);
-        n = rd8(q + 4);
-        SB = rd32(q + 5);
-        /* 组 0 必须是 BOS 哨兵(cid=V); 词组 cid<V 且严格递增 */
-        if ((s == 0 ? (cid_ != p->V) : (cid_ >= p->V)) ||
-            n == 0 || n > p->K || (s > 1 && cid_ <= prev_cid) ||
-            SB == 0 || SB > SWX_DSG_SB_MAX) {
-            goto bad;
-        }
-        if (q > limit - 9 - 4u * n) {
-            goto bad;
-        }
-        for (e = 0; e < n; e++) {
-            uint32_t succ = rd16(q + 9 + 4u * e);
-            uint32_t share = rd16(q + 9 + 4u * e + 2);
-            if (succ >= p->V || share == 0) {
+     * 其余组: ctx_id u32 | n u8 | SB u32 | n×(succ u16, share u16)。
+     * 整数偏移推进(三方审计二轮:组长 9+4n 来自不可信包,指针式
+     * 推进越过 one-past-end 同属 UB,改为前置验证 + 偏移累加) */
+    {
+        size_t off = (size_t) (p->cgrp - p->buf);
+        size_t limit_off = p->len - 20;   /* 尾部留 manifest_len 4B + 摘要 16B */
+        prev_cid = 0;
+        for (s = 0; s < p->n_ctx; s++) {
+            uint32_t cid_, n, SB, sh_acc = 0, e;
+            if (limit_off - off < 9) {
                 goto bad;
             }
-            if ((((uint64_t) share * SB) >> 16) == 0) {
-                goto bad;   /* 零宽 CDF 区间: 编码侧 range=0 死循环, 损包拒绝 */
+            p->coff[s] = (uint32_t) (off - (size_t) (p->cgrp - p->buf));
+            cid_ = rd32(p->buf + off);
+            n = rd8(p->buf + off + 4);
+            SB = rd32(p->buf + off + 5);
+            /* 组 0 必须是 BOS 哨兵(cid=V); 词组 cid<V 且严格递增 */
+            if ((s == 0 ? (cid_ != p->V) : (cid_ >= p->V)) ||
+                n == 0 || n > p->K || (s > 1 && cid_ <= prev_cid) ||
+                SB == 0 || SB > SWX_DSG_SB_MAX) {
+                goto bad;
             }
-            sh_acc += share;
-        }
-        if (sh_acc > 0x10000u) {
-            goto bad;   /* Σshare ≤ 65536: 保证 Σw_i ≤ SB, tot 不越 2^24 */
-        }
-        prev_cid = cid_;
-        q += 9 + 4u * n;
-    }
-    p->coff[p->n_ctx] = (uint32_t) (q - p->cgrp);
-    if (q + 4 + rd32(q) + 16 != p->buf + p->len) {
-        goto bad;   /* manifest 与尾部必须精确落满 */
-    }
-
-    /* 派生: 包名 = manifest 里 "pack=" 后到首个空格的段(§16.4 包标识) */
-    {
-        const uint8_t *mf = q + 4;
-        size_t mf_len = rd32(q);
-        for (size_t b = 0; b + 5 <= mf_len; b++) {
-            if (memcmp(mf + b, "pack=", 5) == 0) {
-                size_t j = b + 5, k = 0;
-                while (j < mf_len && mf[j] != ' ' && k < sizeof p->name - 1) {
-                    p->name[k++] = (char) mf[j++];
+            if (limit_off - off < 9 + 4u * n) {
+                goto bad;
+            }
+            for (e = 0; e < n; e++) {
+                uint32_t succ = rd16(p->buf + off + 9 + 4u * e);
+                uint32_t share = rd16(p->buf + off + 9 + 4u * e + 2);
+                if (succ >= p->V || share == 0) {
+                    goto bad;
                 }
-                p->name[k] = '\0';
-                break;
+                if ((((uint64_t) share * SB) >> 16) == 0) {
+                    goto bad;   /* 零宽 CDF 区间: 编码侧 range=0 死循环, 损包拒绝 */
+                }
+                sh_acc += share;
+            }
+            if (sh_acc > 0x10000u) {
+                goto bad;   /* Σshare ≤ 65536: 保证 Σw_i ≤ SB, tot 不越 2^24 */
+            }
+            prev_cid = cid_;
+            off += 9 + 4u * n;
+        }
+        p->coff[p->n_ctx] = (uint32_t) (off - (size_t) (p->cgrp - p->buf));
+        if (off + 4 + rd32(p->buf + off) + 16 != p->len) {
+            goto bad;   /* manifest 与尾部必须精确落满 */
+        }
+
+        /* 派生: 包名 = manifest 里 "pack=" 后到首个空格的段(§16.4 包标识) */
+        {
+            const uint8_t *mf = p->buf + off + 4;
+            size_t mf_len = rd32(p->buf + off);
+            for (size_t b = 0; b + 5 <= mf_len; b++) {
+                if (memcmp(mf + b, "pack=", 5) == 0) {
+                    size_t j = b + 5, k = 0;
+                    while (j < mf_len && mf[j] != ' ' && k < sizeof p->name - 1) {
+                        p->name[k++] = (char) mf[j++];
+                    }
+                    p->name[k] = '\0';
+                    break;
+                }
             }
         }
     }

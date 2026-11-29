@@ -1321,6 +1321,18 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   如实 E_FORMAT);CTest 5/5、JniSmoke ALL PASSED、vectors 逐字节
   不变(修复对正常包零影响)。同轮 Kotlin 重掷/JNI 边界静态审计并入
   对抗审计轮条目
+* 三方审计二轮(2026-11,外部 AI 复核+新发现):复核确认上轮三处修复
+  正确;新发现 pack_load 布局检查的**指针算术 UB**——"先 q += 不可信
+  长度再比较"模式下指针越过 one-past-end 本身即 UB(与事后比较无关),
+  且 blob 长度消费缺前置验证。修复:布局解析与上下文组循环全部改为
+  **整数偏移推进 + 前置长度验证**(每段先验证剩余空间再消费:词长表/
+  偏移表段、blob 长度前置校验、uni+bo 段、组循环 9+4n 逐组前置,指
+  针仅在偏移验证合法后成形);同轮 JNI 伪装路径静态审计收口三方清单
+  "JNI/Kotlin 调用链"项——缓冲余量充足(3000B 帧片→约 12KB 文本 vs
+  32KB cap)、Get/Release 配对完整、seed_opt 哨兵路径异常如实、修改
+  版 UTF-8(CESU-8)入站文本与非法 UTF-8 同落 E_FORMAT 错误面,
+  无新发现。CTest 5/5、JniSmoke、vectors 逐字节不变、对抗审计 14
+  构造攻击+截断流全绿维持
 
 ### 16.12 边界(§14 增补来源)
 
