@@ -2156,6 +2156,21 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   spake2.c 四处纯防御(行为不变,counter 语义为边界收紧)。
   验证:assembleDebug、testDebugUnitTest 24/24、CTest 5/5(host
   重建)、JniSmoke ALL PASSED、vectors 逐字节不变
+* 三方审计三十二轮(2026-11,基线含三十一轮修复,ASan/UBSan 全
+  五项实测通过):密码学核心/协议/持久化/公共会话/文件传输/JNI/
+  伪装编码全链复核无新可确认漏洞(审计方对先验证后交付、记账
+  语义、AAD 域分离、原子写入等既有防线逐一确认)。两项新发现
+  均属实并修复:**①createPublicSession 暗号长度预检缺失(功能
+  缺陷)**:核心层 SWX_PAIR_SECRET_MAX=256 只在武装时的
+  inviteSeeded 校验,创建时可保存一个永远无法武装的门——创建
+  前按 UTF-8 字节长度 1..256 预检(调用方传入的即 UTF-8 字节,
+  非字符数;普通配对的 secret_check 同限对齐)。**②peekSwxMeta
+  首帧明文未清**:pt 不止元数据还含首块文件内容,解析双路
+  (成功/失败)补 finally fill(0)(decryptSwx 每帧同款,本入口
+  此前遗漏)。三项既有设计风险(静态标量/种子泄露/无防回滚)
+  审计方如实引注既有入册未重报。C 核零改动。验证:assembleDebug、
+  testDebugUnitTest 24/24、CTest 5/5、JniSmoke ALL PASSED、
+  vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

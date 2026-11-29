@@ -275,6 +275,11 @@ object SessionManager {
      *  种子 64B 一次性 CSPRNG,绝不从暗号派生(§8:暗号派生标量 =
      *  泄露即冒充本端)。此后 (种子, 暗号) 恒等复现同一静态邀请码。 */
     fun createPublicSession(name: String, secret: ByteArray) {
+        /* 暗号字节长度预检(三方审计三十二轮):核心层 SWX_PAIR_SECRET_MAX
+         *  =256 在武装时才校验,此前可创建一个永远无法武装的已保存门;
+         *  普通配对走 secret_check 同限,创建路径对齐(调用方传入的即
+         *  UTF-8 字节,非字符数) */
+        require(secret.isNotEmpty() && secret.size <= 256) { "SWX_E_LEN" }
         val seed = ByteArray(GATE_SEED_LEN).also { SecureRandom().nextBytes(it) }
         val now = System.currentTimeMillis()
         val p = PublicSession(
@@ -950,21 +955,28 @@ object SessionManager {
         }
         val meta = try {
             val pt = WaxNative.openFileFrame(scratch, frame)
-            /* 首片前置长度检查(三方审计二十六轮 AUDIT-17):恶意认证
-             *  对端可构造解密后不足 4B 的首帧,先读 pt[0..3] 会数组
-             *  越界而非干净的 SWX_E_META;两入口统一前置拒 */
-            require(pt.size >= 4) { "SWX_E_META" }
-            val metaLen = ((pt[0].toInt() and 0xff) shl 24) or
-                ((pt[1].toInt() and 0xff) shl 16) or
-                ((pt[2].toInt() and 0xff) shl 8) or
-                (pt[3].toInt() and 0xff)
-            /* 协议上限对齐(二十七轮):发送端限 SWX_FILE_META_MAX,
-             *  接收端同限,防恶意认证对端超大元数据 */
-            require(metaLen in 1..minOf(pt.size - 4, FILE_META_MAX)) { "SWX_E_META" }
-            runCatching {
-                val mo = JSONObject(String(pt, 4, metaLen, Charsets.UTF_8))
-                FileMeta(mo.getString("name"), mo.getLong("size"))
-            }.getOrElse { error("SWX_E_META") }
+            /* 首帧明文用毕即清(三方审计三十二轮):pt 不止元数据,
+             *  还含首块文件内容,解析成功/失败双路清零(decryptSwx 的
+             *  每帧 finally 同款,本入口此前遗漏) */
+            try {
+                /* 首片前置长度检查(三方审计二十六轮 AUDIT-17):恶意认证
+                 *  对端可构造解密后不足 4B 的首帧,先读 pt[0..3] 会数组
+                 *  越界而非干净的 SWX_E_META;两入口统一前置拒 */
+                require(pt.size >= 4) { "SWX_E_META" }
+                val metaLen = ((pt[0].toInt() and 0xff) shl 24) or
+                    ((pt[1].toInt() and 0xff) shl 16) or
+                    ((pt[2].toInt() and 0xff) shl 8) or
+                    (pt[3].toInt() and 0xff)
+                /* 协议上限对齐(二十七轮):发送端限 SWX_FILE_META_MAX,
+                 *  接收端同限,防恶意认证对端超大元数据 */
+                require(metaLen in 1..minOf(pt.size - 4, FILE_META_MAX)) { "SWX_E_META" }
+                runCatching {
+                    val mo = JSONObject(String(pt, 4, metaLen, Charsets.UTF_8))
+                    FileMeta(mo.getString("name"), mo.getLong("size"))
+                }.getOrElse { error("SWX_E_META") }
+            } finally {
+                pt.fill(0)
+            }
         } finally {
             WaxNative.freeSession(scratch)
             /* 导出 blob 含会话密钥,用毕即清(二十七轮) */
