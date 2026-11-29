@@ -572,12 +572,12 @@ static int seal_frame(swx_session *s, uint8_t type,
     uint64_t counter = s->send_next;
     int ret;
 
-    /* 计数器耗尽保护(三方审计四轮):UINT64_MAX 是保留值,永不上线。
-     * 若无此检查,MAX-1 发送成功后 send_next 推进到 MAX,下一次发送
-     * 用 MAX 并回绕到 0,破"counter 恒非零递增"约束。到达 MAX = 会话
-     * 终态,如实报状态错误(2^64 帧在现实中不可达,防御的是损坏状态
-     * 与未审计持久层) */
-    if (counter == UINT64_MAX) {
+    /* 计数器耗尽保护(三方审计四轮;三十一轮上限钳位):UINT64_MAX
+     * 之外,(INT64_MAX, UINT64_MAX) 区间在 JNI 转有符号 Long 后
+     * 变负数、持久化后 import 拒收,会话无法恢复——上限统一
+     * SWX_COUNTER_MAX=INT64_MAX(2^63 帧在现实中不可达,防御的
+     * 是恶意对端构造与损坏状态) */
+    if (counter > SWX_COUNTER_MAX) {
         return SWX_E_STATE;
     }
     if (pt_len > SWX_FILE_PIECE_DEFAULT) {
@@ -852,12 +852,12 @@ static int open_data(swx_session *s, uint8_t want_type,
     if (v.type != want_type) {
         return SWX_E_TYPE;
     }
-    /* 保留 counter 拒收(三方审计四轮):UINT64_MAX 永不上线。在 AEAD 与
-     * 状态更新之前拒绝——合法对端永不发送 MAX(发送侧已查),携带 MAX
-     * 的帧只能来自损坏状态或伪造(过不了 AEAD);若放行,认证成功会把
-     * recv_hwm 推到 MAX,该会话从此无法通过 import 恢复(fail-closed
-     * 的 MAX 拒绝与之互锁) */
-    if (v.counter == UINT64_MAX) {
+    /* 保留 counter 拒收(三方审计四轮;三十一轮上限钳位):超过
+     * SWX_COUNTER_MAX=INT64_MAX 的计数器在 AEAD 与状态更新之前
+     * 拒绝——合法对端永不达到(发送侧同限),携带者只能来自恶意
+     * 构造或损坏状态;若放行,认证成功会把 recv_hwm 推到 JNI 有
+     * 符号域之外,持久化后该会话无法通过 import 恢复 */
+    if (v.counter > SWX_COUNTER_MAX) {
         return SWX_E_FORMAT;
     }
     if (v.counter <= s->recv_hwm) {
@@ -1194,7 +1194,12 @@ int swx_file_seal_chunk(swx_file_sealer *se,
         memcpy(pt + 4, se->meta, se->meta_len);
         head = 4 + se->meta_len;
     }
-    memcpy(pt + head, data, data_len);
+    /* 零长拷贝守卫(三方审计三十一轮,UBSan 实证):data==NULL 与
+     *  data_len==0 是空文件的合法输入(参数检查明示允许),但
+     *  memcpy(dst, NULL, 0) 仍是 UB——空块直接跳过 */
+    if (data_len > 0) {
+        memcpy(pt + head, data, data_len);
+    }
     pt_len = head + data_len;
 
     if (se->s->pad_on && se->fed + data_len == se->file_size &&
@@ -1309,12 +1314,15 @@ int swx_session_import(swx_session **out,
          (thresh & 3u) != 0)) {
         return SWX_E_IO;
     }
-    /* 计数器 fail-closed(三方审计三轮):send_next==0 属号段未初始化或
-     * 持久层损坏回滚,静默恢复成 1 会重用旧号(重用号破坏防重放,跳号
-     * 无害但回滚不是跳号);MAX 令下一次递增回绕到 0(counter 永不为 0
-     * 的约束被破);recv_hwm==MAX 同属损坏。三者一律拒,不产生活会话;
-     * 检查在 session_alloc 之前,拒绝路径零分配零泄漏 */
-    if (send_next == 0 || send_next == UINT64_MAX || recv_hwm == UINT64_MAX) {
+    /* 计数器 fail-closed(三方审计三轮;三十一轮上限钳位):
+     *  send_next==0 属号段未初始化或持久层损坏回滚,静默恢复成 1
+     *  会重用旧号(重用号破坏防重放,跳号无害但回滚不是跳号);
+     *  超过 SWX_COUNTER_MAX=INT64_MAX 令 JNI 转有符号 Long 变负
+     *  (持久化后不可恢复,MAX 回绕同属);recv_hwm 同限。一律拒,
+     *  不产生活会话;检查在 session_alloc 之前,拒绝路径零分配
+     *  零泄漏 */
+    if (send_next == 0 || send_next > SWX_COUNTER_MAX ||
+        recv_hwm > SWX_COUNTER_MAX) {
         return SWX_E_IO;
     }
 

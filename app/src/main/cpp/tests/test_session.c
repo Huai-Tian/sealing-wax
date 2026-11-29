@@ -956,21 +956,26 @@ static int test_state_roundtrip(void)
         CHECK(swx_session_import(&bad, blob, blob_len, 1, UINT64_MAX)
               == SWX_E_IO);
         CHECK(bad == NULL);
+        /* 三方审计三十一轮:超 INT64_MAX 的计数器(JNI 有符号域外)
+         * 同属损坏态拒收 */
+        CHECK(swx_session_import(&bad, blob, blob_len, SWX_COUNTER_MAX + 1, 0)
+              == SWX_E_IO);
+        CHECK(bad == NULL);
     }
-    /* runtime counter exhaustion (third-party audit round 4): MAX-1 sends
-     * fine and pushes send_next to the reserved MAX; the next send refuses
-     * (session terminal) instead of wrapping to 0. Receiver-side reserved
-     * MAX rejection is defense-in-depth: a legitimate peer can never emit
-     * it (sender-side check), a forgery fails AEAD anyway, and the import
-     * interlock (MAX hwm unrecoverable) is pinned above. */
+    /* runtime counter exhaustion (third-party audit round 4, round 31
+     * re-pinned to SWX_COUNTER_MAX = INT64_MAX): cap-1... at cap sends
+     * fine and pushes send_next past the cap; the next send refuses
+     * (session terminal) instead of wrapping. Receiver-side cap rejection
+     * is defense-in-depth: a legitimate peer can never exceed it, and the
+     * import interlock (above-cap hwm unrecoverable) is pinned above. */
     {
         swx_session *x = NULL;
-        CHECK(swx_session_import(&x, blob, blob_len, UINT64_MAX - 1, 0)
+        CHECK(swx_session_import(&x, blob, blob_len, SWX_COUNTER_MAX, 0)
               == SWX_OK);
         CHECK(swx_session_seal_text(x, msg1, sizeof msg1, NULL,
                                     (char *) pieces, PIECE_STRIDE, MAX_PIECES,
                                     &np) == SWX_OK);
-        CHECK(x->send_next == UINT64_MAX);
+        CHECK(x->send_next == SWX_COUNTER_MAX + 1);
         CHECK(swx_session_seal_text(x, msg1, sizeof msg1, NULL,
                                     (char *) pieces, PIECE_STRIDE, MAX_PIECES,
                                     &np) == SWX_E_STATE);
@@ -978,7 +983,7 @@ static int test_state_roundtrip(void)
             uint64_t ctr = 0;
             CHECK(swx_session_last_frame(x, NULL, &ctr, NULL, NULL)
                   == SWX_OK);
-            CHECK(ctr == UINT64_MAX - 1);
+            CHECK(ctr == SWX_COUNTER_MAX);
         }
         swx_session_free(x);
     }

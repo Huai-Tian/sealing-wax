@@ -924,9 +924,20 @@ struct spake2_ctx_st *SPAKE2_CTX_new(enum spake2_role_t my_role,
   memset(ctx, 0, sizeof(struct spake2_ctx_st));
   ctx->my_role = my_role;
   ctx->my_name = (uint8_t *) malloc(sizeof(uint8_t) * my_name_len);
+  if (ctx->my_name == NULL) {
+    sodium_free(ctx);
+    return NULL;
+  }
   ctx->my_name_len = my_name_len;
   memcpy(ctx->my_name, my_name, my_name_len);
   ctx->their_name = (uint8_t *) malloc(sizeof(uint8_t) * their_name_len);
+  if (ctx->their_name == NULL) {
+    /* 名称是普通 malloc(守护分配注释),同款释放;已分配的另一半
+     *  一并回收(sodium_free 只能配 sodium_malloc,ctx 用它) */
+    free(ctx->my_name);
+    sodium_free(ctx);
+    return NULL;
+  }
   ctx->their_name_len = their_name_len;
   memcpy(ctx->their_name, their_name, their_name_len);
   return ctx;

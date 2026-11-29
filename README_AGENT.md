@@ -2128,6 +2128,34 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   复跑两次全过。验证:assembleDebug、testDebugUnitTest 24/24、
   CTest 5/5(host 重建,test_frame 4 用例+test_session 21 用例)、
   JniSmoke ALL PASSED(复跑确认)、vectors 逐字节不变
+* 三方审计三十一轮(2026-11,基线 d28abb7,全仓大范围审计含
+  UBSan 实证,七项全部属实并修复):**①计数器跨层范围断层(本轮
+  最重要)**:C 核 uint64 允许至 2^64-2,但 JNI 转 jlong/Kotlin
+  有符号 Long 后 (2^63, 2^64) 区间变负数,持久化后 import 的
+  负数拒查令会话无法恢复(持密钥恶意对端可构造认证有效帧触发
+  拒服务)——SWX_COUNTER_MAX=INT64_MAX 常量入 swx_common.h,
+  发送/接收/导入三处一致钳位(四轮 UINT64_MAX 保留值语义升级
+  为上限钳位);test_session 耗尽边界测试重钉新语义+超限 import
+  拒收用例;wire-spec §6 同步。**②hset_clone 零长 memcpy UB
+  (UBSan 实证,BOS 首词正常路径即触发)**:src->n==0 时
+  memcpy(NULL,NULL,0) 属 UB——n>0 守卫。**③空文件 chunk
+  memcpy UB(UBSan 实证)**:data==NULL/len==0 是参数检查明示
+  允许的合法输入,memcpy(dst,NULL,0) 仍 UB——len>0 守卫。
+  **④SPAKE2_CTX_new 名称 malloc 无失败检查**:分配失败直接
+  memcpy 崩溃且泄漏——双分配各自判空,失败回收已分配资源
+  (名称是普通 malloc,ctx 是 sodium_malloc,分别配对释放)。
+  **⑤sealFile hashCreate 缺口**:hashCreate 在 se 创建后、
+  保护域外,native 分配失败令 se 泄漏(二十九轮 NEW-04 修复
+  的注释与实际不符)——重排为 hash 先建,se 的创建与释放全入
+  hh 保护域。**⑥createHistoryScratch**:flipStateRole 返回含
+  会话密钥不清等 GC+第二次导入失败时已建 peer 句柄泄漏——
+  翻转副本入局部变量 finally 清零,失败释放 peer。**⑦openSaved
+  的 importState 失败**:s 仍是局部对象,stateBlob 只等
+  GC——失败就地清零再重抛(成功路径由 saved 持有、freeConversation
+  时清)。C 核改动=swx_common.h/swx_session.c/swx_disguise.c/
+  spake2.c 四处纯防御(行为不变,counter 语义为边界收紧)。
+  验证:assembleDebug、testDebugUnitTest 24/24、CTest 5/5(host
+  重建)、JniSmoke ALL PASSED、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

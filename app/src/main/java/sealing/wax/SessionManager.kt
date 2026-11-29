@@ -354,7 +354,16 @@ object SessionManager {
             s.stateBlob.fill(0)
             error("计数器状态缺失或损坏")
         }
-        handle = WaxNative.importState(s.stateBlob, c[0], c[1])
+        /* 导入失败亦清(三十一轮审计):importState 抛异常(计数器
+         *  范围非法/状态损坏)时 s 仍是局部对象,其 stateBlob 含
+         *  会话密钥只等 GC——失败就地清零再重抛;成功路径 blob 由
+         *  saved 持有(freeConversation 时清) */
+        handle = try {
+            WaxNative.importState(s.stateBlob, c[0], c[1])
+        } catch (t: Throwable) {
+            s.stateBlob.fill(0)
+            throw t
+        }
         saved = s
         /* 摘要打开即自愈(十七轮 AUDIT-47):打开必解完整信封,顺手以
          *  其为权威回填 summary——改名后断电停在旧摘要(写 envelope 与
@@ -686,9 +695,25 @@ object SessionManager {
 
     private fun createHistoryScratch(): HistoryScratch {
         val s = checkNotNull(saved)
-        /* direction-bound keys: our own frames need the role-flipped mirror */
-        val peer = WaxNative.importState(s.stateBlob, 1, 0)
-        val own = WaxNative.importState(WaxNative.flipStateRole(s.stateBlob), 1, 0)
+        /* direction-bound keys: our own frames need the role-flipped mirror.
+         *  翻转副本用毕即清+失败清理(三十一轮审计):flipStateRole 的
+         *  返回含会话密钥,此前不清等 GC;第二次导入失败时已建的
+         *  peer 句柄也无人释放 */
+        val flipped = WaxNative.flipStateRole(s.stateBlob)
+        val peer = try {
+            WaxNative.importState(s.stateBlob, 1, 0)
+        } catch (t: Throwable) {
+            flipped.fill(0)
+            throw t
+        }
+        val own = try {
+            WaxNative.importState(flipped, 1, 0)
+        } catch (t: Throwable) {
+            flipped.fill(0)
+            WaxNative.freeSession(peer)
+            throw t
+        }
+        flipped.fill(0)
         return HistoryScratch(peer, own)
     }
 
@@ -814,18 +839,11 @@ object SessionManager {
             .put("name", meta.name)
             .put("size", meta.size)
             .toString().toByteArray(Charsets.UTF_8)
-        /* sealer 创建成功后资源即入保护域(二十九轮 NEW-04:此后任何
-         *  失败都释放,hashCreate 失败曾令 se 泄漏);元数据明文(文件名
-         *  +大小)native 已拷贝进 sealer,副本即清(文件名会进加密
-         *  元数据,明文副本不驻留) */
-        val se = try {
-            val s = WaxNative.fileSealBegin(handle, metaJson, meta.size)
-            metaJson.fill(0)
-            s
-        } catch (t: Throwable) {
-            metaJson.fill(0)
-            throw t
-        }
+        /* hash 先建(三十一轮审计:hashCreate 原在 se 之后、保护域外,
+         *  native 分配失败会令 se 泄漏——先建 hh,se 的创建与释放
+         *  全部进入 hh 的保护域);元数据明文(文件名+大小)native
+         *  已拷贝进 sealer,副本即清(文件名会进加密元数据,明文
+         *  副本不驻留) */
         val hh = WaxNative.hashCreate()
         val prefix = ByteArray(4)
         /* hash 上下文在一切路径释放(三方审计十六轮复核修正:十五轮
@@ -833,6 +851,16 @@ object SessionManager {
          * hh 漏放——尺寸不匹配的失败源可反复泄漏 Native 上下文) */
         val hash: ByteArray
         try {
+            /* sealer 创建即入保护域(NEW-04+三十一轮:先建 hh 后建
+             *  se,begin 失败由 hh 的外层 finally 收尾) */
+            val se = try {
+                val s = WaxNative.fileSealBegin(handle, metaJson, meta.size)
+                metaJson.fill(0)
+                s
+            } catch (t: Throwable) {
+                metaJson.fill(0)
+                throw t
+            }
             try {
                 var done = 0L
                 while (!WaxNative.fileSealDone(se)) {

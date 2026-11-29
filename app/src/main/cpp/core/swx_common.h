@@ -48,6 +48,11 @@ extern "C" {
 #define SWX_NONCE_LEN        12    /* pure random per message (CSPRNG) */
 #define SWX_FINGERPRINT_LEN  16    /* logical-message id (groups chunks) */
 #define SWX_COUNTER_LEN      8     /* per-direction lifetime monotonic */
+/* 计数器上限(三方审计三十一轮):C 核 uint64 允许至 2^64-2,但 JNI
+ * 转 jlong/Kotlin 有符号 Long 后 (2^63, 2^64) 区间变负数,持久化
+ * 后 import 的负数拒查(fail-closed)会令会话无法恢复——上限统一
+ * 钳到 INT64_MAX,发送/接收双侧一致拒绝,消除跨层范围断层 */
+#define SWX_COUNTER_MAX      UINT64_C(0x7FFFFFFFFFFFFFFF)
 #define SWX_CHUNK_LEN        4     /* chunk index / total chunks */
 #define SWX_TAG_LEN          16    /* Poly1305 tag */
 

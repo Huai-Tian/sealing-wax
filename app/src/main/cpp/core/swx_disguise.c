@@ -921,8 +921,13 @@ static int hset_clone(dsg_hset *dst, const dsg_hset *src)
         dst->hi = b;
         dst->cap = nc;
     }
-    memcpy(dst->lo, src->lo, src->n * sizeof *src->lo);
-    memcpy(dst->hi, src->hi, src->n * sizeof *src->hi);
+    /* 零长拷贝守卫(三方审计三十一轮,UBSan 实证):src->n==0 时
+     *  lo/hi 可为 NULL,memcpy(NULL,NULL,0) 仍是 UB——BOS 首词
+     *  上下文的正常编码路径即可触发,构造极端输入非必要 */
+    if (src->n > 0) {
+        memcpy(dst->lo, src->lo, src->n * sizeof *src->lo);
+        memcpy(dst->hi, src->hi, src->n * sizeof *src->hi);
+    }
     dst->n = src->n;
     return SWX_OK;
 }
