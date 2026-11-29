@@ -1943,6 +1943,27 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   合法内置包照常通过,test_disguise 重跑全过)。验证:assembleDebug、
   testDebugUnitTest 24/24、CTest 5/5(host 重建)、JniSmoke
   ALL PASSED、vectors 逐字节不变
+* 三方审计二十五轮(2026-11,基线 4bac332,全仓扩展审计):**SWX-
+  AUDIT-14(零长词条)**:偏移检查 a>b 允许相邻相等(零长词),空串
+  天然"最小"有序校验拦不住;空词进词典统计模型错乱,纯空词模型
+  可令编码循环凑不满目标字符数无界运行(CPU 打转)——改 a>=b
+  拒零长词(含偏移一致性)。**SWX-AUDIT-15(inspectSwx hash 泄
+  漏)**:finally 块是空的(注释"稍后释放"),hashFinal/hashFree
+  在 try 外,读取失败时 native 散列上下文永泄(同文件 sealFile
+  早有双层 finally 正确范例,独它漏);replyFingerprint 同款裸
+  奔(输入固定 64B 风险低)——两处统一 finalize 入 try/free 入
+  finally。**SWX-AUDIT-16(负尺寸)**:FileMeta 构造无 size>=0
+  校验,持密钥恶意对端造负数尺寸→接收侧负写入量→导入异常终止
+  ——init require 统一拒(peekSwxMeta/decryptSwx 两解析点全
+  覆盖)。**SPAKE2 静态标量复用**:维持十五轮入册的既定设计声明
+  (wire-spec §5"泄露即冒充"明示边界、§8 种子不从暗号派生裁决、
+  "尚未完成独立安全证明"标注),审计方要求的独立论证维持原
+  标注状态,无动作。**langKey 注释勘误**:原例误称 zh-v2 与
+  zh-simplified 同键(实际后者整名作键),注释改与代码行为一致。
+  C 核改动=swx_disguise.c 一行收紧(加载校验,不改编码输出)。
+  JniSmoke 首跑 1 例偶发失败,复跑两次全过(临时构建环境抖动)。
+  验证:assembleDebug、testDebugUnitTest 24/24、CTest 5/5(host
+  重建)、JniSmoke ALL PASSED(复跑确认)、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

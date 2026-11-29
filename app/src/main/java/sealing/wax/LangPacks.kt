@@ -116,8 +116,10 @@ object LangPacks {
         return list.firstOrNull { it.id == selectedId }
     }
 
-    /** 语种键:id 按命名约定去掉版本尾("-v数字")——将来 "zh-v2" 与
-     *  "zh-simplified" 同键 "zh";无版本尾的包整名作键。 */
+    /** 语种键:id 去掉版本尾("-v数字")作键——"zh-v2" 与 "zh"
+     *  同键(同语种最新版进出站选择);无版本尾的包整名作键,
+     *  "zh-simplified" 键即 "zh-simplified"(三方审计二十五轮
+     *  注释勘误:原例误称两者同键,与代码行为不符)。 */
     private fun langKey(id: String): String = id.replace(Regex("-v\\d+$"), "")
 
     /** 出站候选(设置屏列表):同语种键只取 id 最大(最新)版;旧版仍全程

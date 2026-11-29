@@ -180,11 +180,14 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
         p->cgrp = p->buf + off;
     }
 
-    /* 词长/偏移一致性: 偏移单调且与词长(字节)吻合 */
+    /* 词长/偏移一致性: 偏移严格单调且与词长(字节)吻合。a>=b 拒
+     *  零长词条(三方审计二十五轮:零长词空串天然"最小",有序校验
+     *  拦不住,空词进词典统计模型错乱,纯空词模型可令编码循环凑
+     *  不满目标字符数无界运行) */
     for (i = 0; i < p->V; i++) {
         uint32_t a = rd32(p->woff + 4u * i);
         uint32_t b = rd32(p->woff + 4u * i + 4);
-        if (a > b || rd8(p->wl + i) != b - a) {
+        if (a >= b || rd8(p->wl + i) != b - a) {
             goto bad;
         }
     }

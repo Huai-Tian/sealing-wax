@@ -49,7 +49,15 @@ sealed interface OpenResult {
     data class Failure(val message: String, val code: String? = null) : OpenResult
 }
 
-data class FileMeta(val name: String, val size: Long)
+/** 文件元数据(首片加密载荷内,经 AEAD 认证)。size 非负是容器
+ *  合约前提(三方审计二十五轮):持密钥的恶意对端构造负数尺寸,
+ *  接收侧 remaining=负 → 负写入量 → 导入异常终止;构造点统一
+ *  拒(peekSwxMeta/decryptSwx 两处解析全覆盖)。 */
+data class FileMeta(val name: String, val size: Long) {
+    init {
+        require(size >= 0) { "SWX_E_META" }
+    }
+}
 
 /**
  * Runtime hub: one live conversation (saved or unsaved), the pairing state
@@ -232,13 +240,16 @@ object SessionManager {
 
     /** 回复码载荷指纹(BLAKE2b-256 取前 16B,与 inspectSwx 同款流式
      *  散列):台账键。对 undress 出的 64B 载荷计算,同一码在任何
-     *  伪装外衣下指纹恒同(外衣是层皮,载荷是体)。 */
+     *  伪装外衣下指纹恒同(外衣是层皮,载荷是体)。hash 释放统一
+     *  异常安全(二十五轮,输入固定 64B 风险低,纪律一致)。 */
     private fun replyFingerprint(wire: ByteArray): ByteArray {
         val hh = WaxNative.hashCreate()
-        WaxNative.hashUpdate(hh, wire, 0, wire.size)
-        val digest = WaxNative.hashFinal(hh)
-        WaxNative.hashFree(hh)
-        return digest.copyOf(16)
+        return try {
+            WaxNative.hashUpdate(hh, wire, 0, wire.size)
+            WaxNative.hashFinal(hh).copyOf(16)
+        } finally {
+            WaxNative.hashFree(hh)
+        }
     }
 
     fun sas(): String = WaxNative.sas(handle)
@@ -824,7 +835,11 @@ object SessionManager {
         return entry
     }
 
-    /** Pass 1 (§7): BLAKE2b over the whole .swx — no key needed. */
+    /** Pass 1 (§7): BLAKE2b over the whole .swx — no key needed.
+     *  hash 上下文异常安全(三方审计二十五轮):finalize 入 try,
+     *  free 入 finally——此前 finally 是空块(注释"稍后释放"),
+     *  读取失败时 native 上下文永泄,与 sealFile 的双层 finally
+     *  纪律不一致。 */
     fun inspectSwx(input: InputStream): ByteArray {
         val hh = WaxNative.hashCreate()
         try {
@@ -834,12 +849,10 @@ object SessionManager {
                 if (n < 0) break
                 if (n > 0) WaxNative.hashUpdate(hh, buf, 0, n)
             }
+            return WaxNative.hashFinal(hh)
         } finally {
-            /* digest below; free after final */
+            WaxNative.hashFree(hh)
         }
-        val digest = WaxNative.hashFinal(hh)
-        WaxNative.hashFree(hh)
-        return digest
     }
 
     /**
