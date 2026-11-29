@@ -810,13 +810,18 @@ static int open_data(swx_session *s, uint8_t want_type,
     uint8_t ks[SWX_MASK_LEN];
     uint8_t aad[SWX_AAD_LEN];
     unsigned long long m_len = 0;
-    uint8_t dir = (s->role == SWX_ROLE_INVITER) ? SWX_DIR_RESPONDER
-                                                : SWX_DIR_INVITER;
+    uint8_t dir;
     int ret;
 
-    if (s == NULL || wire == NULL || pt_len == NULL || hdr == NULL) {
+    /* 参数检查先行(三方审计二十九轮 NEW-01):dir 计算曾在此处
+     *  直接解引用 s->role,NULL 句柄先崩(SIGSEGV)而非 SWX_E_ARG;
+     *  pt_out 是 AEAD 解密目标,同样纳入检查 */
+    if (s == NULL || wire == NULL || pt_len == NULL || hdr == NULL ||
+        pt_out == NULL) {
         return SWX_E_ARG;
     }
+    dir = (s->role == SWX_ROLE_INVITER) ? SWX_DIR_RESPONDER
+                                        : SWX_DIR_INVITER;
     if (s->state != SWX_ST_ESTABLISHED) {
         return SWX_E_STATE;
     }
@@ -883,6 +888,10 @@ static int open_data(swx_session *s, uint8_t want_type,
      * exemption carry a lower counter than the hwm already reached —
      * they must never pull it back (a regressed hwm would let replays
      * of higher-counter pieces slip past the gate). */
+    /* 高水位推进点(三方审计二十九轮 NEW-02 语义明示):认证成功
+     *  即消费——此后的一切失败(含调用方 pt_cap 不足的 SWX_E_LEN)
+     *  都不回滚,重试同帧必 E_REPLAY;调用方必须按最大容量
+     *  (SWX_TEXT_MAX_PT)提供缓冲,该语义由 host 回归测试钉死 */
     if (v.counter > s->recv_hwm) {
         s->recv_hwm = v.counter;
     }
@@ -934,6 +943,8 @@ int swx_session_open_text(swx_session *s,
             return SWX_E_FORMAT;
         }
         if (pt_cap < len) {
+            /* E_LEN=消息已消费(NEW-02 语义):认证已过、高水位已
+             *  推进,重试同帧必 E_REPLAY;缓冲不足不是可重试错误 */
             sodium_memzero(scratch, sizeof scratch);
             return SWX_E_LEN;
         }

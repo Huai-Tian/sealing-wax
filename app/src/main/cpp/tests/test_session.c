@@ -1660,6 +1660,82 @@ static int test_public_reply_replay_evidence(void)
     return 0;
 }
 
+/* 三方审计二十九轮 NEW-01:空句柄参数防御——open_data 曾先解引用
+ * s->role 后检查 NULL(NULL 句柄直接 SIGSEGV 而非 SWX_E_ARG,
+ * 审计独立程序复现退出码 -11);参数检查前置后此处钉死回归 */
+static int test_open_arg_null_safety(void)
+{
+    uint8_t pt[8];
+    size_t pt_len = 0;
+
+    CHECK(swx_session_open_text(NULL, NULL, 0, NULL, pt, sizeof pt, &pt_len)
+          == SWX_E_ARG);
+    CHECK(swx_session_open_file_frame(NULL, NULL, 0, NULL, pt, sizeof pt,
+                                      &pt_len) == SWX_E_ARG);
+    return 0;
+}
+
+/* 三方审计二十九轮 NEW-02:E_LEN=消息已消费——认证成功即推进接收
+ * 高水位,其后调用方缓冲不足返回 E_LEN 不回滚状态,重试同帧必
+ * REPLAY;这是既定语义(调用方必须按最大容量提供缓冲),单片与
+ * 多片两组钉死,缓冲不足不是可重试错误 */
+static int test_elen_means_consumed_single(void)
+{
+    swx_session *a = NULL, *b = NULL;
+    static const uint8_t msg[] = "hello";
+    char piece[PIECE_STRIDE];
+    uint8_t out[1];    /* 故意不足(hello 明文 6B) */
+    uint8_t big[256];
+    uint32_t np = 0;
+    size_t out_len = 0;
+
+    CHECK(pair(&a, &b) == 0);
+    CHECK(swx_session_seal_text(b, msg, sizeof msg - 1, NULL,
+                                piece, PIECE_STRIDE, MAX_PIECES, &np) == SWX_OK);
+    CHECK(np == 1);
+    /* 小缓冲:E_LEN,消息已消费 */
+    CHECK(open_b64(a, piece, out, sizeof out, &out_len) == SWX_E_LEN);
+    /* 同帧足量重试:REPLAY——认证即消费语义 */
+    CHECK(open_b64(a, piece, big, sizeof big, &out_len) == SWX_E_REPLAY);
+    swx_session_free(a);
+    swx_session_free(b);
+    return 0;
+}
+
+static int test_elen_means_consumed_multi(void)
+{
+    swx_session *a = NULL, *b = NULL;
+    uint8_t pt[2 * SWX_MAX_PT_PIECE + 100];
+    char pieces[MAX_PIECES][PIECE_STRIDE];
+    uint8_t out[1];
+    uint8_t big[SWX_TEXT_MAX_PT];
+    uint32_t np = 0, i;
+    size_t out_len = 0;
+
+    for (size_t j = 0; j < sizeof pt; j++) {
+        pt[j] = (uint8_t) (j * 7 + 3);
+    }
+    CHECK(pair(&a, &b) == 0);
+    CHECK(swx_session_seal_text(b, pt, sizeof pt, NULL,
+                                (char *) pieces, PIECE_STRIDE, MAX_PIECES,
+                                &np) == SWX_OK);
+    CHECK(np == 3);
+    /* 前两片足量喂入:PARTIAL */
+    for (i = 0; i + 1 < np; i++) {
+        CHECK(open_b64(a, pieces[i], big, sizeof big, &out_len)
+              == SWX_E_PARTIAL);
+    }
+    /* 末片小缓冲:E_LEN(r->used 检查在推进点之后,同语义) */
+    CHECK(open_b64(a, pieces[np - 1], out, sizeof out, &out_len)
+          == SWX_E_LEN);
+    /* 末片足量重试:REPLAY */
+    CHECK(open_b64(a, pieces[np - 1], big, sizeof big, &out_len)
+          == SWX_E_REPLAY);
+    swx_session_free(a);
+    swx_session_free(b);
+    return 0;
+}
+
 int main(void)
 {
     int r = 0;
@@ -1681,6 +1757,9 @@ int main(void)
     r |= test_file_padding_and_edges();
     r |= test_hash();
     r |= test_memory_discipline();
+    r |= test_open_arg_null_safety();
+    r |= test_elen_means_consumed_single();
+    r |= test_elen_means_consumed_multi();
     if (failures == 0) {
         printf("test_session: all passed\n");
     } else {

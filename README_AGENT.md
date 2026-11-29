@@ -2081,6 +2081,35 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   事务提交点(对齐 AUDIT-50 派生缓存原则)。C 核零改动。验证:
   assembleDebug、testDebugUnitTest 24/24、CTest 5/5、JniSmoke
   ALL PASSED、vectors 逐字节不变
+* 三方审计二十九轮(2026-11,基线含二十八轮修复;审计方首次实际
+  编译运行 CTest 5/5):前两轮修复全部确认,二十七轮两将来项清账
+  确认,二十八轮①(账本已修)与②(伪安全不改)两项审计自我
+  纠正与入册口径一致。新发现四项全部属实并修复。**NEW-01(空
+  句柄崩溃,审计独立程序复现 SIGSEGV)**:open_data 的 dir 计算
+  在 NULL 检查之前,空句柄先崩而非 SWX_E_ARG——参数检查前置
+  (dir 移到检查后),pt_out 纳入检查;test_session 新增空句柄
+  回归。**NEW-02(E_LEN 语义明示)**:认证成功即推进高水位,
+  其后缓冲不足返回 E_LEN 不回滚,重试同帧必 E_REPLAY(审计
+  复现:小缓冲 E_LEN→足量重试 E_REPLAY)——既有设计语义定稿
+  (调用方必须按最大容量提供缓冲,JNI 层恒定 SWX_TEXT_MAX_PT
+  不受影响),不改为回滚:回滚等于"未消费消息也可不消费",
+  防重放语义更弱;推进点/检查点双处注释明示"认证即消费",
+  test_session 新增单片+多片两组钉死(小缓冲 E_LEN→同帧重试
+  REPLAY)。**NEW-03(异常路径清理未闭环)**:sealText 的 pt
+  清零在循环后(JNI 异常跳过)→循环入 try/finally;
+  peekSwxMeta/decryptSwx 的 importState 在保护域外(导入失败
+  blob 残留)→try/catch 就地清;decryptSwx 每帧 pt 校验/输出
+  失败残留→帧体入 try/finally;sealFile 的 metaJson 创建失败
+  残留→fileSealBegin 包 try/catch 双路清,块 buf 失败残留→
+  块体入 try/finally。**NEW-04(hashCreate 失败泄漏 sealer)**:
+  se 在 hashCreate 之前创建,hashCreate 抛异常时无人释放——
+  sealer 创建后即入保护域(NEW-03 的包装顺带收口)。**saveLiveAs
+  失败清理**:写盘抛异常时局部 s 的 stateBlob 无人持有只等
+  GC→失败就地清零再重抛(成功路径由 saved 持有、freeConversation
+  时清)。C 核改动=swx_session.c 参数检查前置(NEW-01)+注释
+  (NEW-02),test_session 18→21 项。验证:assembleDebug、
+  testDebugUnitTest 24/24、CTest 5/5(host 重建,test_session
+  三新用例全过)、JniSmoke ALL PASSED、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

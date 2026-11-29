@@ -465,8 +465,16 @@ object SessionManager {
          * 落盘之间存在崩溃窗口——重开会从 c[0] 重来,重号违反 §4"绝不
          * 重号"。预支段把该窗口封死;退出流的 syncNow 随后会以实际值
          * 覆写(≥ next-unused,同样安全) */
-        Persistence.writeCounters(context, s.id, c[0] + PREPAY, c[1])
-        Persistence.saveSession(context, s)
+        try {
+            Persistence.writeCounters(context, s.id, c[0] + PREPAY, c[1])
+            Persistence.saveSession(context, s)
+        } catch (t: Throwable) {
+            /* 保存失败的局部密钥副本清理(二十九轮审计):s 无人持有,
+             *  stateBlob 含会话密钥,只等 GC——失败就地清零再重抛;
+             *  成功路径 blob 由 saved 持有(freeConversation 时清) */
+            s.stateBlob.fill(0)
+            throw t
+        }
         liveLedger.clear()    /* 保存成功才清空(二十七轮账本事务) */
         prepaidEnd = c[0] + PREPAY
         saved = s
@@ -547,30 +555,33 @@ object SessionManager {
         var pieces: List<String> = emptyList()
         var rerolls = 0
         lastSealBlockedLimited = false
-        while (true) {
-            pieces = if (pack != null) {
-                WaxNative.sealTextDisguised(
-                    handle, pt, pack.handle,
-                    if (paddingEnabled) paddingThreshold else 0,
-                    disguisePtCap(paddingEnabled, paddingThreshold),
-                ).toList()
-            } else {
-                WaxNative.sealText(handle, pt).toList()
+        try {
+            while (true) {
+                pieces = if (pack != null) {
+                    WaxNative.sealTextDisguised(
+                        handle, pt, pack.handle,
+                        if (paddingEnabled) paddingThreshold else 0,
+                        disguisePtCap(paddingEnabled, paddingThreshold),
+                    ).toList()
+                } else {
+                    WaxNative.sealText(handle, pt).toList()
+                }
+                /* base64 片不含中文屏蔽词,天然不触发;伪装片做子串检查 */
+                if (pack == null || !LangPacks.hitsBlocked(pieces.joinToString(""))) {
+                    break
+                }
+                rerolls++
+                if (rerolls >= REROLL_MAX) {
+                    lastSealBlockedLimited = true
+                    break
+                }
             }
-            /* base64 片不含中文屏蔽词,天然不触发;伪装片做子串检查 */
-            if (pack == null || !LangPacks.hitsBlocked(pieces.joinToString(""))) {
-                break
-            }
-            rerolls++
-            if (rerolls >= REROLL_MAX) {
-                lastSealBlockedLimited = true
-                break
-            }
+        } finally {
+            /* 待发送明文字节用毕即清(清账批+二十九轮 NEW-03:循环内
+             *  JNI 抛异常曾跳过清理);窗口收窄到 text 的不可变 String
+             *  副本(§12 JVM 层既有边界) */
+            pt.fill(0)
         }
-        /* 待发送明文字节用毕即清(清账批):重掷循环全部结束后无人
-         *  再引用,主动清把窗口收窄到 text 的不可变 String 副本
-         *  (§12 JVM 层既有边界) */
-        pt.fill(0)
         val fp = WaxNative.lastFp(handle)
         val ts = System.currentTimeMillis()
         messages.add(UiMessage(DIR_SENT, text, ts, pieces))
@@ -803,10 +814,18 @@ object SessionManager {
             .put("name", meta.name)
             .put("size", meta.size)
             .toString().toByteArray(Charsets.UTF_8)
-        val se = WaxNative.fileSealBegin(handle, metaJson, meta.size)
-        /* 元数据明文(文件名+大小)native 已拷贝进 sealer,副本即清
-         *  (清账批;文件名会进加密元数据,明文副本不驻留) */
-        metaJson.fill(0)
+        /* sealer 创建成功后资源即入保护域(二十九轮 NEW-04:此后任何
+         *  失败都释放,hashCreate 失败曾令 se 泄漏);元数据明文(文件名
+         *  +大小)native 已拷贝进 sealer,副本即清(文件名会进加密
+         *  元数据,明文副本不驻留) */
+        val se = try {
+            val s = WaxNative.fileSealBegin(handle, metaJson, meta.size)
+            metaJson.fill(0)
+            s
+        } catch (t: Throwable) {
+            metaJson.fill(0)
+            throw t
+        }
         val hh = WaxNative.hashCreate()
         val prefix = ByteArray(4)
         /* hash 上下文在一切路径释放(三方审计十六轮复核修正:十五轮
@@ -818,21 +837,26 @@ object SessionManager {
                 var done = 0L
                 while (!WaxNative.fileSealDone(se)) {
                     val room = WaxNative.fileChunkRoom(se)
+                    /* 文件块明文异常路径亦清(二十九轮 NEW-03:读取/
+                     *  加密/写入失败曾令本块残留等 GC) */
                     val buf = ByteArray(room)
-                    readFully(input, buf, room)
-                    val frame = WaxNative.fileSealChunk(se, buf)
-                    val len = frame.size
-                    prefix[0] = (len ushr 24).toByte()
-                    prefix[1] = (len ushr 16).toByte()
-                    prefix[2] = (len ushr 8).toByte()
-                    prefix[3] = len.toByte()
-                    out.write(prefix)
-                    out.write(frame)
-                    WaxNative.hashUpdate(hh, prefix, 0, 4)
-                    WaxNative.hashUpdate(hh, frame, 0, len)
-                    buf.fill(0)    /* 文件块明文用毕即清(清账批) */
-                    done += room
-                    onProgress(done)
+                    try {
+                        readFully(input, buf, room)
+                        val frame = WaxNative.fileSealChunk(se, buf)
+                        val len = frame.size
+                        prefix[0] = (len ushr 24).toByte()
+                        prefix[1] = (len ushr 16).toByte()
+                        prefix[2] = (len ushr 8).toByte()
+                        prefix[3] = len.toByte()
+                        out.write(prefix)
+                        out.write(frame)
+                        WaxNative.hashUpdate(hh, prefix, 0, 4)
+                        WaxNative.hashUpdate(hh, frame, 0, len)
+                        done += room
+                        onProgress(done)
+                    } finally {
+                        buf.fill(0)
+                    }
                 }
                 /* 发送端合约(三方审计十五轮 SWX-AUDIT-30):声明的 size
                  * 与实际输入流严格一致——读完声明长度后流必须恰 EOF,
@@ -888,7 +912,14 @@ object SessionManager {
         require(handle != 0L) { "没有活跃会话" }
         val frame = SwxReader(input).nextFrame() ?: error("SWX_E_EMPTY")
         val blob = WaxNative.exportState(handle)
-        val scratch = WaxNative.importState(blob, 1, 0)
+        /* 导入失败亦清 blob(二十九轮 NEW-03:importState 曾在
+         *  finally 保护域之外,抛异常时密钥副本残留) */
+        val scratch = try {
+            WaxNative.importState(blob, 1, 0)
+        } catch (t: Throwable) {
+            blob.fill(0)
+            throw t
+        }
         val meta = try {
             val pt = WaxNative.openFileFrame(scratch, frame)
             /* 首片前置长度检查(三方审计二十六轮 AUDIT-17):恶意认证
@@ -948,7 +979,13 @@ object SessionManager {
     ): UiMessage? {
         require(handle != 0L) { "没有活跃会话" }
         val blob = WaxNative.exportState(handle)
-        val scratch = WaxNative.importState(blob, 1, 0)
+        /* 导入失败亦清 blob(二十九轮 NEW-03,与 peekSwxMeta 同款) */
+        val scratch = try {
+            WaxNative.importState(blob, 1, 0)
+        } catch (t: Throwable) {
+            blob.fill(0)
+            throw t
+        }
         val reader = SwxReader(input)
         var meta: FileMeta? = null
         var remaining = 0L
@@ -961,57 +998,63 @@ object SessionManager {
             while (true) {
                 val frame = reader.nextFrame() ?: break
                 val pt = WaxNative.openFileFrame(scratch, frame)
-                val info = WaxNative.lastFrame(scratch)
-                if (total < 0) {
-                    total = info[2]
-                    require(total >= 1) { "SWX_E_ORDER" }
-                } else if (info[2] != total) {
-                    error("SWX_E_ORDER")
-                }
-                if (info[1] != expectedIdx) error("SWX_E_ORDER")
-                if (meta == null) {
-                    /* 首片前置长度检查(二十六轮 AUDIT-17,与
-                     *  peekSwxMeta 统一):不足 4B 先拒再读 */
-                    require(pt.size >= 4) { "SWX_E_META" }
-                    val metaLen = ((pt[0].toInt() and 0xff) shl 24) or
-                        ((pt[1].toInt() and 0xff) shl 16) or
-                        ((pt[2].toInt() and 0xff) shl 8) or
-                        (pt[3].toInt() and 0xff)
-                    /* 协议上限对齐(二十七轮):与 peekSwxMeta 同限 */
-                    require(metaLen in 1..minOf(pt.size - 4, FILE_META_MAX)) { "SWX_E_META" }
-                    val m = runCatching {
-                        val mo = JSONObject(String(pt, 4, metaLen, Charsets.UTF_8))
-                        FileMeta(mo.getString("name"), mo.getLong("size"))
-                    }.getOrElse { error("SWX_E_META") }
-                    val start = 4 + metaLen
-                    remaining = m.size
-                    /* 合约②:真实数据边界后的余量必须是合法填充(仅末片,
-                     * AUDIT-43)——超出即拒曾拒掉合法填充容器 */
-                    val avail = minOf((pt.size - start).toLong(), remaining)
-                    out.write(pt, start, avail.toInt())
-                    if ((pt.size - start).toLong() > remaining) {
-                        padFrameMustBeLast(info[1], total)    /* 填充仅容末片(AUDIT-48) */
-                        checkFilePad(pt, start + remaining.toInt())
-                    }
-                    remaining -= avail
-                    written += avail
-                    meta = m
-                    counter = info[0]
-                    fp = WaxNative.lastFp(scratch)
-                } else {
-                    /* 合约①:fingerprint 全帧一致——跨文件拼接防线 */
-                    if (!WaxNative.lastFp(scratch).contentEquals(fp)) {
+                /* 每帧明文异常路径亦清(二十九轮 NEW-03):校验/输出
+                 *  失败曾令本帧明文残留等 GC */
+                try {
+                    val info = WaxNative.lastFrame(scratch)
+                    if (total < 0) {
+                        total = info[2]
+                        require(total >= 1) { "SWX_E_ORDER" }
+                    } else if (info[2] != total) {
                         error("SWX_E_ORDER")
                     }
-                    /* 合约②:真实数据后的余量必须是合法填充(仅末片) */
-                    val take = minOf(pt.size.toLong(), remaining)
-                    out.write(pt, 0, take.toInt())
-                    if (pt.size.toLong() > remaining) {
-                        padFrameMustBeLast(info[1], total)    /* 填充仅容末片(AUDIT-48) */
-                        checkFilePad(pt, remaining.toInt())
+                    if (info[1] != expectedIdx) error("SWX_E_ORDER")
+                    if (meta == null) {
+                        /* 首片前置长度检查(二十六轮 AUDIT-17,与
+                         *  peekSwxMeta 统一):不足 4B 先拒再读 */
+                        require(pt.size >= 4) { "SWX_E_META" }
+                        val metaLen = ((pt[0].toInt() and 0xff) shl 24) or
+                            ((pt[1].toInt() and 0xff) shl 16) or
+                            ((pt[2].toInt() and 0xff) shl 8) or
+                            (pt[3].toInt() and 0xff)
+                        /* 协议上限对齐(二十七轮):与 peekSwxMeta 同限 */
+                        require(metaLen in 1..minOf(pt.size - 4, FILE_META_MAX)) { "SWX_E_META" }
+                        val m = runCatching {
+                            val mo = JSONObject(String(pt, 4, metaLen, Charsets.UTF_8))
+                            FileMeta(mo.getString("name"), mo.getLong("size"))
+                        }.getOrElse { error("SWX_E_META") }
+                        val start = 4 + metaLen
+                        remaining = m.size
+                        /* 合约②:真实数据边界后的余量必须是合法填充(仅末片,
+                         * AUDIT-43)——超出即拒曾拒掉合法填充容器 */
+                        val avail = minOf((pt.size - start).toLong(), remaining)
+                        out.write(pt, start, avail.toInt())
+                        if ((pt.size - start).toLong() > remaining) {
+                            padFrameMustBeLast(info[1], total)    /* 填充仅容末片(AUDIT-48) */
+                            checkFilePad(pt, start + remaining.toInt())
+                        }
+                        remaining -= avail
+                        written += avail
+                        meta = m
+                        counter = info[0]
+                        fp = WaxNative.lastFp(scratch)
+                    } else {
+                        /* 合约①:fingerprint 全帧一致——跨文件拼接防线 */
+                        if (!WaxNative.lastFp(scratch).contentEquals(fp)) {
+                            error("SWX_E_ORDER")
+                        }
+                        /* 合约②:真实数据后的余量必须是合法填充(仅末片) */
+                        val take = minOf(pt.size.toLong(), remaining)
+                        out.write(pt, 0, take.toInt())
+                        if (pt.size.toLong() > remaining) {
+                            padFrameMustBeLast(info[1], total)    /* 填充仅容末片(AUDIT-48) */
+                            checkFilePad(pt, remaining.toInt())
+                        }
+                        remaining -= take
+                        written += take
                     }
-                    remaining -= take
-                    written += take
+                } finally {
+                    pt.fill(0)
                 }
                 expectedIdx++
                 onProgress(written)
