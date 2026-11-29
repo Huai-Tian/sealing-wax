@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +51,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import sealing.wax.R
 import sealing.wax.LangPacks
 import sealing.wax.SessionManager
@@ -68,6 +71,7 @@ fun NewSessionScreen(
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var secret by remember { mutableStateOf("") }
     var invite by remember { mutableStateOf<String?>(null) }
     var reply by remember { mutableStateOf("") }
@@ -89,7 +93,11 @@ fun NewSessionScreen(
             error = context.getString(R.string.pair_reply_bad_format)
             return@LaunchedEffect
         }
-        runCatching { SessionManager.completeInvite(t) }
+        runCatching {
+            withContext(SessionManager.sessionDispatcher) {
+                SessionManager.completeInvite(t)
+            }
+        }
             .onSuccess { onPaired() }
             .onFailure { e ->
                 error = when (e.message) {
@@ -108,7 +116,11 @@ fun NewSessionScreen(
                 title = { Text(stringResource(R.string.pair_new_title)) },
                 navigationIcon = {
                     IconButton(onClick = {
-                        SessionManager.abortPairing()
+                        /* 会话串行调度器(AUDIT-37 完整版):配对操作与
+                         * 文件任务/后台同步同队列互斥 */
+                        scope.launch(SessionManager.sessionDispatcher) {
+                            SessionManager.abortPairing()
+                        }
                         onBack()
                     }) {
                         Icon(
@@ -184,12 +196,15 @@ fun NewSessionScreen(
                                 )
                             }
                         } else {
-                            try {
-                                invite = SessionManager.startInvite(secret.toByteArray(Charsets.UTF_8))
-                            } catch (e: IllegalStateException) {
-                                error = SessionManager.stableError(
-                                    context.getString(R.string.pair_invite_gen_fail), e,
-                                )
+                            /* 会话串行调度器(AUDIT-37 完整版) */
+                            scope.launch(SessionManager.sessionDispatcher) {
+                                try {
+                                    invite = SessionManager.startInvite(secret.toByteArray(Charsets.UTF_8))
+                                } catch (e: IllegalStateException) {
+                                    error = SessionManager.stableError(
+                                        context.getString(R.string.pair_invite_gen_fail), e,
+                                    )
+                                }
                             }
                         }
                     },
@@ -249,6 +264,7 @@ fun JoinSessionScreen(
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var invite by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf("") }
     var reply by remember { mutableStateOf<String?>(null) }
@@ -258,7 +274,9 @@ fun JoinSessionScreen(
      * 错误暗号派生的会话,回到第一阶段——邀请码与暗号保留,改暗号后
      * 重生成回复码即第九批既有协议路径(同一邀请码+新回复码,§4) */
     fun goBackToForm() {
-        SessionManager.abortPairing()
+        scope.launch(SessionManager.sessionDispatcher) {
+            SessionManager.abortPairing()
+        }
         error = null
         reply = null
     }
@@ -277,7 +295,9 @@ fun JoinSessionScreen(
                         if (reply != null) {
                             goBackToForm()
                         } else {
-                            SessionManager.abortPairing()
+                            scope.launch(SessionManager.sessionDispatcher) {
+                                SessionManager.abortPairing()
+                            }
                             onBack()
                         }
                     }) {
@@ -324,19 +344,22 @@ fun JoinSessionScreen(
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Button(
                     onClick = {
-                        try {
-                            reply = SessionManager.startJoin(
-                                invite,
-                                secret.toByteArray(Charsets.UTF_8),
-                            )
-                        } catch (e: IllegalStateException) {
-                            error = when (e.message) {
-                                "SWX_E_FORMAT" -> context.getString(R.string.pair_invite_bad_format)
-                                "SWX_E_CRYPTO" -> context.getString(R.string.pair_invite_crypto)
-                                "SWX_E_STATE" -> context.getString(R.string.pair_state_error_join)
-                                else -> SessionManager.stableError(
-                                    context.getString(R.string.pair_fail_join), e,
+                        /* 会话串行调度器(AUDIT-37 完整版) */
+                        scope.launch(SessionManager.sessionDispatcher) {
+                            try {
+                                reply = SessionManager.startJoin(
+                                    invite,
+                                    secret.toByteArray(Charsets.UTF_8),
                                 )
+                            } catch (e: IllegalStateException) {
+                                error = when (e.message) {
+                                    "SWX_E_FORMAT" -> context.getString(R.string.pair_invite_bad_format)
+                                    "SWX_E_CRYPTO" -> context.getString(R.string.pair_invite_crypto)
+                                    "SWX_E_STATE" -> context.getString(R.string.pair_state_error_join)
+                                    else -> SessionManager.stableError(
+                                        context.getString(R.string.pair_fail_join), e,
+                                    )
+                                }
                             }
                         }
                     },

@@ -1737,6 +1737,46 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   为互操作证据)。C 核改动=spake2 中间量补清(行为不变,
   vectors 逐字节不变)。验证:assembleDebug、testDebugUnitTest
   18/18、CTest 5/5、JniSmoke、vectors 逐字节不变
+* 审计遗留清账批次(2026-11,十六轮后,所有者指令"先把审计出来
+  的问题做完"):三项审计遗留将来项一次清完(A=37 完整互斥专项、
+  B=34 摘要信封、C=35 明文暂存根治)。**A 会话操作完整互斥
+  (AUDIT-37 下轮专项落地)**:聊天三操作(sealText 逐片剪贴板/
+  openPasted/setPadding)、退出链(doExit/保存对话框/退出对话框)、
+  配对屏全动作(abortPairing/startInvite/completeInvite/startJoin/
+  goBackToForm,PairingScreen 补协程域)、公共门 LaunchedEffect
+  (armPublicSession/completeInvite,PublicSessionScreen)与
+  MainActivity 的 onOpenSession lambda(free 与排队 syncNow 的 UAF
+  面最重要)全部收敛进 sessionDispatcher(limitedParallelism(1));
+  聊天×文件×配对×生命周期四方互斥,主线程串行假设在全部会话操作
+  面成立,十五轮裂缝四的串行残余关闭。**B 摘要信封(AUDIT-34 列
+  将来项,收窄首页密钥暴露面)**:SessionSummary(id/name/created/
+  lastUsed/kind)独立小信封 summary(同 Tink 格式,AAD 绑 id 不绑
+  文件名,同 id 内两文件明文不同 AEAD 已天然防混挂);listSessions/
+  listPublicSessions 只解摘要,快路径命中即返回,密钥信封零触碰;
+  legacy 无摘要/坏/漂移回退解完整信封(以之为权威)并机会性回填,
+  迁移零格式变更,升级后首次列表即写摘要,此后首页不再触碰密钥;
+  saveSession/savePublicSession 同步写摘要防漂移;writeEnvelope/
+  readEnvelope 文件名参数化(envelope/summary 两用);删除随目录
+  deleteRecursively 天然覆盖;HomeScreen 列表载荷与七个回调签名改
+  SessionSummary(rename/delete 弹窗按 kind 分发)。**C 明文暂存
+  根治(AUDIT-35 将来项,所有者裁决混合式+自适应阈值)**:核验与
+  交付分离。小文件(声明尺寸≤阈值=堆的四分之一夹 16..128MiB,
+  OOM 是 Error 现有 catch 接不住会直接崩故留余量)单遍解密进
+  MemSink 定长内存池(预分配恰为声明尺寸,容器合约要求数据量与
+  size 严格一致故定长即够,不经 toByteArray 复制,内存峰值=文件
+  本身),核验全过从内存发布,且比明文暂存时代更快(明文从盘上
+  两趟变一趟);大文件先核后写两遍(核验遍明文经 DiscardSink 即
+  扔,交付遍直写用户目标,两遍同读 pass 1 私有快照,三读同源
+  不变;核验遍记账出气泡,交付遍同 hash 去重返回 null);明文在
+  应用目录零落盘,暂存时代"两次启动间扣押可读残留"残余消灭;
+  核验失败用户目标零触碰(AUDIT-08 语义保留);交付中途 IO 错
+  半截处理姿态与原复制失败一致(REC-02 尽力删);swxout*.tmp 不再
+  产生,clearDecryptStaging 保留收老版本升级残留。裁决过程:取消
+  暂存/加密暂存/维持现状三路利弊分析,所有者循"流式加解密、残留
+  一小点甚至没有"直觉定混合式,阈值嫌 32MB 小改自适应。**文书**:
+  wire-spec §12 ③ JVM 层改写(首页暴露面收窄+文件交付快路入册)。
+  C 核零改动。验证:assembleDebug、testDebugUnitTest 18/18、
+  CTest 5/5、JniSmoke ALL PASSED、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

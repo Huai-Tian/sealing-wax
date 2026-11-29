@@ -137,6 +137,7 @@ fun ChatScreen(
     var busy by remember { mutableStateOf<String?>(null) }
     var pendingSwx by remember { mutableStateOf<File?>(null) }
     var swxHash by remember { mutableStateOf<ByteArray?>(null) }
+    var swxSize by remember { mutableStateOf<Long?>(null) }
     var limitNotified by remember { mutableStateOf(false) }
 
     val sas = SessionManager.sas
@@ -155,7 +156,11 @@ fun ChatScreen(
         if (input.isBlank()) return@LaunchedEffect
         delay(150)    /* 防抖:打字停顿后才试解;每次 input 变化重启本协程 */
         val r = try {
-            SessionManager.openPasted(input)
+            /* 会话串行调度器(AUDIT-37 完整版):粘贴解密与文件任务/
+             * 后台同步同队列互斥 */
+            withContext(SessionManager.sessionDispatcher) {
+                SessionManager.openPasted(input)
+            }
         } catch (e: IllegalStateException) {
             return@LaunchedEffect    /* 无活跃会话等边缘,静默 */
         }
@@ -243,35 +248,55 @@ fun ChatScreen(
         }
     }
 
-    /* 收文件 pass 2:SAF 目标 → 两阶段交付(三方审计五轮 SWX-AUDIT-08):
-     * 明文先解进应用私有临时文件,分片/顺序/总长全部核验通过后才复制
-     * 到用户目标——失败只删临时件,SAF 目标从未被触碰,不会留下"看似
-     * 解密成功"的半成品。输入读 pass 1 的私有快照(09:三读同源)。 */
+    /* 收文件 pass 2:核验与交付分离(三方审计十五轮 SWX-AUDIT-35
+     *  根治,所有者裁决混合式方案):容器合约的结论(片序/总量/末片
+     *  填充/指纹)只有整读完才成立,直写用户目标会在核验失败时留下
+     *  半截明文,故核验必须先于交付——小文件(声明尺寸≤自适应阈值,
+     *  堆的四分之一夹 16..128MiB)单遍解密进定长内存池,核验全过即
+     *  从内存发布;大文件先核后写两遍(核验遍明文即扔,交付遍直写
+     *  目标)。明文在应用目录零落盘;核验失败用户目标零触碰(五轮
+     *  AUDIT-08 语义保留);交付中途 IO 错的半截处理姿态与原复制失败
+     *  一致(REC-02 尽力删目标)。两遍都读 pass 1 的私有快照(09:三
+     *  读同源不变)。核验遍记账并出气泡,交付遍同 hash 去重返回 null
+     *  (重复解密不产生新历史,账本层既有裁决)。 */
     val pickTarget = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
         val src = pendingSwx
         val hash = swxHash
-        if (uri != null && src != null && hash != null) scope.launch {
-            val staging = File.createTempFile("swxout", ".tmp", context.cacheDir)
+        val size = swxSize
+        if (uri != null && src != null && hash != null && size != null) scope.launch {
             try {
                 busy = context.getString(R.string.busy_decrypting)
                 val bubble = withContext(SessionManager.sessionDispatcher) {
-                    val b = src.inputStream().use { i ->
-                        staging.outputStream().use { o ->
-                            SessionManager.decryptSwx(i, o, hash)
+                    if (size <= SessionManager.memFastLimit) {
+                        /* 小文件快路:单遍解密进内存,核验全过即发布 */
+                        val sink = SessionManager.MemSink(size.toInt())
+                        val b = src.inputStream().use { i ->
+                            SessionManager.decryptSwx(i, sink, hash)
                         }
+                        context.contentResolver.openOutputStream(uri)!!.use { o ->
+                            o.write(sink.buf, 0, sink.pos)
+                        }
+                        b
+                    } else {
+                        /* 大文件:先核后写两遍。核验遍明文即扔(丢弃池);
+                         * 交付遍直写用户目标 */
+                        val b = src.inputStream().use { i ->
+                            SessionManager.decryptSwx(i, SessionManager.DiscardSink, hash)
+                        }
+                        context.contentResolver.openOutputStream(uri)!!.use { o ->
+                            src.inputStream().use { i ->
+                                SessionManager.decryptSwx(i, o, hash)
+                            }
+                        }
+                        b
                     }
-                    /* 核验已过,才发布到用户目标 */
-                    context.contentResolver.openOutputStream(uri)!!.use { o ->
-                        staging.inputStream().use { i -> i.copyTo(o, 1 shl 16) }
-                    }
-                    b
                 }
-                /* 重复解密(重导入)不产生新历史:hash 去重在账本层裁决 */
                 bubble?.let { SessionManager.messages.add(it) }
                 pendingSwx = null
                 swxHash = null
+                swxSize = null
                 busy = null
                 Toast.makeText(
                     context, context.getString(R.string.decrypted_exported), Toast.LENGTH_SHORT,
@@ -279,7 +304,7 @@ fun ChatScreen(
             } catch (e: Exception) {
                 busy = null
                 /* 发布失败清理目标(SWX-REC-02):CreateDocument 已在目标位
-                 * 置造出文件,解密或复制任一失败都删掉,不给用户留下空/
+                 * 置造出文件,解密或交付任一失败都删掉,不给用户留下空/
                  * 半成品;SAF delete 对自建文档有效,失败静默(尽力而为) */
                 runCatching { context.contentResolver.delete(uri, null, null) }
                 Toast.makeText(
@@ -288,15 +313,15 @@ fun ChatScreen(
                     Toast.LENGTH_LONG,
                 ).show()
             } finally {
-                staging.delete()
                 src.delete()
             }
         } else {
             /* 取消目标选择(SWX-REC-03):立即清理私有快照,不留滞留件;
-             * hash 状态一并复位 */
+             * hash/尺寸状态一并复位 */
             src?.delete()
             pendingSwx = null
             swxHash = null
+            swxSize = null
         }
     }
 
@@ -328,6 +353,7 @@ fun ChatScreen(
                 val meta = withContext(SessionManager.sessionDispatcher) {
                     snap.inputStream().use { SessionManager.peekSwxMeta(it) }
                 }
+                swxSize = meta.size
                 busy = null
                 pickTarget.launch(meta.name)
             } catch (e: Exception) {
@@ -335,6 +361,7 @@ fun ChatScreen(
                 snap?.delete()
                 pendingSwx = null
                 swxHash = null
+                swxSize = null
                 Toast.makeText(
                     context,
                     SessionManager.stableError(context.getString(R.string.err_read_failed), e),
@@ -346,8 +373,12 @@ fun ChatScreen(
 
     fun doExit() {
         if (isSaved) {
-            SessionManager.exitConversation(context)
-            onExit()
+            /* 退出走会话串行调度器(AUDIT-37 完整版):exitConversation
+             * 内含 syncNow,与文件任务/后台同步同队列互斥 */
+            scope.launch(SessionManager.sessionDispatcher) {
+                SessionManager.exitConversation(context)
+                withContext(Dispatchers.Main) { onExit() }
+            }
         } else {
             saveDialog = true
         }
@@ -451,12 +482,16 @@ fun ChatScreen(
                                     onDismissRequest = { padOpen = false },
                                 ) {
                                     OverflowMenuItem(stringResource(R.string.padding_off)) {
-                                        SessionManager.setPadding(false, SessionManager.paddingThreshold)
+                                        scope.launch(SessionManager.sessionDispatcher) {
+                                            SessionManager.setPadding(false, SessionManager.paddingThreshold)
+                                        }
                                         padOpen = false
                                     }
                                     PAD_THRESHOLDS.forEach { t ->
                                         OverflowMenuItem(t.toString()) {
-                                            SessionManager.setPadding(true, t)
+                                            scope.launch(SessionManager.sessionDispatcher) {
+                                                SessionManager.setPadding(true, t)
+                                            }
                                             padOpen = false
                                         }
                                     }
@@ -556,32 +591,35 @@ fun ChatScreen(
                         } else {
                             Button(
                                 onClick = {
-                                    val pieces = SessionManager.sealText(input)
-                                    /* 屏蔽词重掷上限:如实提示(消息照发,伪装不中断) */
-                                    if (SessionManager.lastSealBlockedLimited) {
-                                        Toast.makeText(
-                                            context,
-                                            context.getString(R.string.blocked_reroll_limited),
-                                            Toast.LENGTH_LONG,
-                                        ).show()
-                                    }
-                                    if (pieces.size == 1) {
-                                        clipboard.setText(AnnotatedString(pieces[0]))
-                                        Toast.makeText(
-                                            context,
-                                            context.getString(R.string.sealed_toast_one),
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    } else {
-                                        /* 逐片入剪贴板(所有者指示,2026-11,全面替换
-                                         * 一次全复制——正常分片与混淆分片统一):
-                                         * 先复制定位标记,再逐片写入——剪贴板历史
-                                         * 依次积累,聊天软件里从剪贴板历史逐条粘贴
-                                         * 发送(每片 ≤4000 字符,落在 IM 单条限制内,
-                                         * 根治超长消息被截断)。标记仅供发送者在
-                                         * 剪贴板历史中定位分片起点,属本地内容;
-                                         * 片间 100ms 间隔稳住剪贴板监听时序 */
-                                        scope.launch {
+                                    /* 加密走会话串行调度器(审计遗留专项 AUDIT-37
+                                     * 完整版):聊天操作与文件任务/后台同步收敛
+                                     * 同一单线程队列,互斥从调度结构上成立 */
+                                    scope.launch(SessionManager.sessionDispatcher) {
+                                        val pieces = SessionManager.sealText(input)
+                                        /* 屏蔽词重掷上限:如实提示(消息照发,伪装不中断) */
+                                        if (SessionManager.lastSealBlockedLimited) {
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.blocked_reroll_limited),
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                        if (pieces.size == 1) {
+                                            clipboard.setText(AnnotatedString(pieces[0]))
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.sealed_toast_one),
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        } else {
+                                            /* 逐片入剪贴板(所有者指示,2026-11,全面替换
+                                             * 一次全复制——正常分片与混淆分片统一):
+                                             * 先复制定位标记,再逐片写入——剪贴板历史
+                                             * 依次积累,聊天软件里从剪贴板历史逐条粘贴
+                                             * 发送(每片 ≤4000 字符,落在 IM 单条限制内,
+                                             * 根治超长消息被截断)。标记仅供发送者在
+                                             * 剪贴板历史中定位分片起点,属本地内容;
+                                             * 片间 100ms 间隔稳住剪贴板监听时序 */
                                             clipboard.setText(
                                                 AnnotatedString(
                                                     context.getString(R.string.file_pieces_marker),
@@ -591,15 +629,15 @@ fun ChatScreen(
                                                 delay(100)
                                                 clipboard.setText(AnnotatedString(p))
                                             }
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.sealed_toast_many, pieces.size),
+                                                Toast.LENGTH_LONG,
+                                            ).show()
                                         }
-                                        Toast.makeText(
-                                            context,
-                                            context.getString(R.string.sealed_toast_many, pieces.size),
-                                            Toast.LENGTH_LONG,
-                                        ).show()
+                                        input = ""
+                                        panelOpen = false
                                     }
-                                    input = ""
-                                    panelOpen = false
                                 },
                                 modifier = Modifier.weight(0.2f),
                                 contentPadding = PaddingValues(0.dp),
@@ -718,12 +756,17 @@ fun ChatScreen(
                     onClick = {
                         val finalName =
                             name.ifBlank { context.getString(R.string.unnamed_session) }
-                        SessionManager.saveLiveAs(finalName, context)
-                        saveNowOpen = false
-                        onLiveSaved?.invoke(finalName)
-                        Toast.makeText(
-                            context, context.getString(R.string.saved_toast), Toast.LENGTH_SHORT,
-                        ).show()
+                        /* 会话串行调度器(AUDIT-37 完整版) */
+                        scope.launch(SessionManager.sessionDispatcher) {
+                            SessionManager.saveLiveAs(finalName, context)
+                            withContext(Dispatchers.Main) {
+                                saveNowOpen = false
+                                onLiveSaved?.invoke(finalName)
+                            }
+                            Toast.makeText(
+                                context, context.getString(R.string.saved_toast), Toast.LENGTH_SHORT,
+                            ).show()
+                        }
                     },
                 ) { Text(stringResource(R.string.save_btn)) }
             },
@@ -755,23 +798,34 @@ fun ChatScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        SessionManager.saveLiveAs(
-                            name.ifBlank { context.getString(R.string.unnamed_session) }, context,
-                        )
-                        SessionManager.exitConversation(context)
-                        saveDialog = false
-                        Toast.makeText(
-                            context, context.getString(R.string.saved_toast), Toast.LENGTH_SHORT,
-                        ).show()
-                        onExit()
+                        /* 会话串行调度器(AUDIT-37 完整版):保存+退出
+                         * 同队列顺序执行 */
+                        scope.launch(SessionManager.sessionDispatcher) {
+                            SessionManager.saveLiveAs(
+                                name.ifBlank { context.getString(R.string.unnamed_session) }, context,
+                            )
+                            SessionManager.exitConversation(context)
+                            withContext(Dispatchers.Main) {
+                                saveDialog = false
+                                onExit()
+                            }
+                            Toast.makeText(
+                                context, context.getString(R.string.saved_toast), Toast.LENGTH_SHORT,
+                            ).show()
+                        }
                     },
                 ) { Text(stringResource(R.string.save_btn)) }
             },
             dismissButton = {
                 TextButton(onClick = {
-                    SessionManager.exitConversation(context)
-                    saveDialog = false
-                    onExit()
+                    /* 会话串行调度器(AUDIT-37 完整版) */
+                    scope.launch(SessionManager.sessionDispatcher) {
+                        SessionManager.exitConversation(context)
+                        withContext(Dispatchers.Main) {
+                            saveDialog = false
+                            onExit()
+                        }
+                    }
                 }) { Text(stringResource(R.string.discard_btn)) }
             },
         )

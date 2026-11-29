@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.withContext
 import sealing.wax.R
 import sealing.wax.LangPacks
 import sealing.wax.SessionManager
@@ -73,7 +74,12 @@ fun PublicSessionScreen(
     var renameOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(id) {
-        runCatching { SessionManager.armPublicSession(context, id) }
+        /* 会话串行调度器(AUDIT-37 完整版):武装与配对操作同队列 */
+        runCatching {
+            withContext(SessionManager.sessionDispatcher) {
+                SessionManager.armPublicSession(context, id)
+            }
+        }
             .onSuccess { code = it }
             .onFailure {
                 loadError = context.getString(R.string.home_load_failed)
@@ -90,7 +96,11 @@ fun PublicSessionScreen(
             error = context.getString(R.string.pair_reply_bad_format)
             return@LaunchedEffect
         }
-        runCatching { SessionManager.completeInvite(t) }
+        runCatching {
+            withContext(SessionManager.sessionDispatcher) {
+                SessionManager.completeInvite(t)
+            }
+        }
             .onSuccess { onClientPaired() }
             .onFailure { e ->
                 error = when (e.message) {

@@ -60,13 +60,17 @@ object Persistence {
     private fun sessionDir(context: Context, id: String): File =
         File(sessionsRoot(context), id)
 
-    /** Stable ordered listing; unreadable directories are skipped. */
-    fun listSessions(context: Context): List<SavedSession> =
+    /** Stable ordered listing; unreadable directories are skipped.
+     *  摘要信封(三方审计十六轮后续 B 项,收窄 AUDIT-34 首页密钥
+     *  暴露面):列表只解 summary 小信封(~100B 明文,无密钥材料),
+     *  legacy 无 summary 时回退解完整信封并机会性回填——迁移零
+     *  格式变更,升级后首次列表即写摘要,此后首页不再触碰密钥。 */
+    fun listSessions(context: Context): List<SessionSummary> =
         sessionsRoot(context).listFiles { f -> f.isDirectory }
             ?.sortedBy { it.name }
             ?.mapNotNull { dir ->
                 runCatching {
-                    SavedSession.fromJson(dir.name, readEnvelope(context, dir.name))
+                    readSummary(context, dir.name, isPublic = false)
                 }.getOrNull()
             }
             .orEmpty()
@@ -83,19 +87,18 @@ object Persistence {
 
     fun saveSession(context: Context, s: SavedSession) {
         writeEnvelope(context, s.id, s.toJson().toString().toByteArray(Charsets.UTF_8))
+        writeSummary(context, s.id, summaryOf(s))
     }
 
     /* ---- 公共会话 (§5/§15): same envelope layout, kind-discriminated.
      *  chat envelopes lack "kind" on old saves and default to "chat". */
 
-    fun listPublicSessions(context: Context): List<PublicSession> =
+    fun listPublicSessions(context: Context): List<SessionSummary> =
         sessionsRoot(context).listFiles { f -> f.isDirectory }
             ?.sortedBy { it.name }
             ?.mapNotNull { dir ->
                 runCatching {
-                    val o = readEnvelope(context, dir.name)
-                    if (o.optString("kind", "chat") != "public") null
-                    else PublicSession.fromJson(dir.name, o)
+                    readSummary(context, dir.name, isPublic = true)
                 }.getOrNull()
             }
             .orEmpty()
@@ -109,6 +112,56 @@ object Persistence {
 
     fun savePublicSession(context: Context, p: PublicSession) {
         writeEnvelope(context, p.id, p.toJson().toString().toByteArray(Charsets.UTF_8))
+        writeSummary(context, p.id, summaryOf(p))
+    }
+
+    /** 摘要提取:写完整信封时同步写摘要,防两者漂移。 */
+    private fun summaryOf(s: SavedSession) = SessionSummary(
+        id = s.id, name = s.name, createdMs = s.createdMs,
+        lastUsedMs = s.lastUsedMs, kind = SessionSummary.SUMMARY_CHAT,
+    )
+
+    private fun summaryOf(p: PublicSession) = SessionSummary(
+        id = p.id, name = p.name, createdMs = p.createdMs,
+        lastUsedMs = p.lastUsedMs, kind = SessionSummary.SUMMARY_PUBLIC,
+    )
+
+    /** 摘要读取:优先 summary 信封(无密钥,首页安全),命中即返回
+     *  ——完整信封不触碰。summary 缺失/坏/漂移才解完整信封(解密
+     *  一次)并以信封为权威回填。kind 校验防 chat/public 目录错位。 */
+    private fun readSummary(context: Context, id: String, isPublic: Boolean): SessionSummary {
+        val sf = File(sessionDir(context, id), "summary")
+        val cached: SessionSummary? = if (sf.exists()) {
+            runCatching {
+                SessionSummary.fromJson(id, readEnvelope(context, id, "summary"))
+            }.getOrNull()
+        } else null
+        if (cached != null && cached.kind == if (isPublic) {
+                SessionSummary.SUMMARY_PUBLIC
+            } else {
+                SessionSummary.SUMMARY_CHAT
+        }
+        ) {
+            return cached    /* 快路径:密钥信封零触碰 */
+        }
+        /* legacy 回退/漂移兜底:解完整信封,以之为权威 */
+        val o = readEnvelope(context, id)
+        val kindMatches = o.optString("kind", "chat") == if (isPublic) "public" else "chat"
+        if (!kindMatches) error("kind mismatch")
+        val cur = SessionSummary(
+            id = id,
+            name = o.getString("name"),
+            createdMs = o.getLong("created"),
+            lastUsedMs = o.optLong("lastUsed", o.getLong("created")),
+            kind = if (isPublic) SessionSummary.SUMMARY_PUBLIC else SessionSummary.SUMMARY_CHAT,
+        )
+        writeSummary(context, id, cur)
+        return cur
+    }
+
+    /** 写摘要信封(原子,同 writeEnvelope 屏障语义;数据可靠性级别)。 */
+    private fun writeSummary(context: Context, id: String, s: SessionSummary) {
+        writeEnvelope(context, id, "summary", s.toJson().toString().toByteArray(Charsets.UTF_8))
     }
 
     /** 删除会话/公共门(十二轮 AUDIT-23 先斩信封):第一步删 envelope,
@@ -160,25 +213,35 @@ object Persistence {
      *  与台账 AUDIT-16 首建屏障同构;失败同样尽力而为(丢失后果=
      *  对象整体消失,九轮 AUDIT-17 已论证无重放路径)。 */
     private fun writeEnvelope(context: Context, id: String, plaintext: ByteArray) {
+        writeEnvelope(context, id, "envelope", plaintext)
+    }
+
+    /** 文件名参数化:同一信封格式写 envelope(完整对象)与 summary
+     *  (列表摘要,B 项收窄首页暴露面)两用;AAD 绑定 id 不绑文件名
+     *  (同 id 内两文件明文不同,AEAD 已天然防混挂)。 */
+    private fun writeEnvelope(context: Context, id: String, name: String, plaintext: ByteArray) {
         val dir = sessionDir(context, id)
         val freshDir = !dir.exists()    /* 新建目录:信封落盘后补父目录 fsync */
         dir.apply { mkdirs() }
         val sealed = aead(context).encrypt(plaintext, id.toByteArray(Charsets.UTF_8))
-        val tmp = File(dir, "envelope.tmp")
+        val tmp = File(dir, "$name.tmp")
         java.io.FileOutputStream(tmp).use { o ->
             o.write(sealed)
             o.fd.sync()
         }
-        if (!tmp.renameTo(File(dir, "envelope"))) {
+        if (!tmp.renameTo(File(dir, name))) {
             tmp.delete()
-            error("envelope rename failed")
+            error("$name rename failed")
         }
         fsyncDir(dir)
         if (freshDir) fsyncDir(sessionsRoot(context))
     }
 
-    private fun readEnvelope(context: Context, id: String): JSONObject {
-        val sealed = File(sessionDir(context, id), "envelope").readBytes()
+    private fun readEnvelope(context: Context, id: String): JSONObject =
+        readEnvelope(context, id, "envelope")
+
+    private fun readEnvelope(context: Context, id: String, name: String): JSONObject {
+        val sealed = File(sessionDir(context, id), name).readBytes()
         val plain = aead(context).decrypt(sealed, id.toByteArray(Charsets.UTF_8))
         return JSONObject(String(plain, Charsets.UTF_8))
     }

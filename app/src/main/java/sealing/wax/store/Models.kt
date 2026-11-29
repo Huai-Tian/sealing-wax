@@ -131,6 +131,40 @@ data class SavedSession(
 internal fun b64(b: ByteArray): String = Base64.getEncoder().encodeToString(b)
 internal fun unb64(s: String): ByteArray = Base64.getDecoder().decode(s)
 
+/** 列表摘要(三方审计十六轮后续 B 项,收窄 AUDIT-34 首页密钥
+ *  暴露面):首页只需 id/name/lastUsedMs——摘要信封(summary)与
+ *  完整信封(envelope)分家,listSessions/listPublicSessions 只解
+ *  摘要,会话密钥 blob(state/gateSecret/gateSeed)只在用户真正
+ *  打开某一对象时解密一次。明文 JSON 极小(~100B)。 */
+data class SessionSummary(
+    val id: String,
+    val name: String,
+    val createdMs: Long,
+    var lastUsedMs: Long,
+    val kind: Int,    /* 0=chat,1=public;删除/改名弹窗分发用 */
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("v", 1)
+        put("kind", if (kind == SUMMARY_PUBLIC) "public" else "chat")
+        put("name", name)
+        put("created", createdMs)
+        put("lastUsed", lastUsedMs)
+    }
+
+    companion object {
+        const val SUMMARY_CHAT = 0
+        const val SUMMARY_PUBLIC = 1
+
+        fun fromJson(id: String, o: JSONObject): SessionSummary = SessionSummary(
+            id = id,
+            name = o.getString("name"),
+            createdMs = o.getLong("created"),
+            lastUsedMs = o.optLong("lastUsed", o.getLong("created")),
+            kind = if (o.optString("kind", "chat") == "public") SUMMARY_PUBLIC else SUMMARY_CHAT,
+        )
+    }
+}
+
 /** 公共会话种子长度,与核心层 SWX_GATE_SEED_LEN 一致(swx_session.h)。 */
 const val GATE_SEED_LEN = 64
 

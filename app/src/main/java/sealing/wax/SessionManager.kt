@@ -695,12 +695,12 @@ object SessionManager {
         shareDir(context).listFiles()?.forEach { it.delete() }
     }
 
-    /** 解密暂存残留清扫(三方审计十五轮 SWX-AUDIT-35):两阶段交付
-     *  的明文暂存 swxout*.tmp 在 cacheDir 根,finally 不保证断电/被杀
-     *  时执行;启动时兜底清理(正常路径 finally 已删,这里只收崩溃
-     *  与断电残留)。残余如实入册:两次启动之间设备被扣押可读残留
-     *  明文,落在"解锁态设备被掌控"既定边界(§14)内;取消明文暂存
-     *  或加密暂存是格式级工程,列将来项。不写任何日志(反持久化)。 */
+    /** 解密暂存残留清扫(三方审计十五轮 SWX-AUDIT-35;十六轮后续
+     *  C 项根治后仅收旧残留):明文暂存已由"核验与交付分离"根治
+     *  (小文件内存快路/大文件先核后写,见 decryptSwx 后的交付快路
+     *  组件),新代码不再产生 swxout*.tmp;保留本清扫是为回收老版本
+     *  升级前残留在盘上的明文暂存(升级即清,此后无源)。不写任何
+     *  日志(反持久化)。 */
     fun clearDecryptStaging(context: Context = ctx()) {
         context.cacheDir.listFiles { f ->
             f.isFile && f.name.startsWith("swxout") && f.name.endsWith(".tmp")
@@ -957,6 +957,49 @@ object SessionManager {
         require(pt[padStart] == 0x80.toByte()) { "SWX_E_META" }
         for (i in padStart + 1 until pt.size) {
             require(pt[i] == 0.toByte()) { "SWX_E_META" }
+        }
+    }
+
+    /* ---- 解密交付快路(三方审计十五轮 AUDIT-35 根治,十六轮后续
+     *  C 项,所有者裁决:混合式+自适应阈值) ---- */
+
+    /** 内存快路阈值的安全夹区间:下限 16MiB 保证低端机(堆 64MB)也
+     *  有可用的快路;上限 128MiB 防旗舰大堆上缓冲过大带来的 GC 复
+     *  制压力。 */
+    private const val MEM_FAST_MIN = 16_777_216L
+    private const val MEM_FAST_MAX = 134_217_728L
+
+    /** 声明尺寸≤阈值的收件走单遍解密进内存(比明文暂存时代还快:那时
+     *  明文要在盘上写两趟);超阈值走先核后写两遍。取堆的四分之一并
+     *  夹安全区间:OOM 是 Error 非 Exception,现有 catch 接不住会直接
+     *  崩,低端堆必须留足余量(进程内算一次)。JVM 层明文驻留是 §12
+     *  既有现状(聊天消息明文常驻内存),快路只是同层一个短命缓冲,
+     *  如实入册。 */
+    internal val memFastLimit: Long by lazy {
+        (Runtime.getRuntime().maxMemory() / 4L).coerceIn(MEM_FAST_MIN, MEM_FAST_MAX)
+    }
+
+    /** 大文件核验遍的明文去处:解出来即扔。decryptSwx 的容器合约
+     *  核验(片序/总量/末片填充/指纹)与解密同遍完成,扔掉明文不损
+     *  失任何核验结论;明文不落盘、不驻内存。 */
+    internal object DiscardSink : OutputStream() {
+        override fun write(b: Int) {}
+        override fun write(b: ByteArray, off: Int, len: Int) {}
+    }
+
+    /** 小文件快路的定长内存池:预分配正好等于声明尺寸(容器合约要
+     *  求数据量与 size 严格一致,多出的只能是末片填充,故定长即够),
+     *  不经 ByteArrayOutputStream 的 toByteArray 复制,内存峰值=文件
+     *  本身大小。核验全过后由调用方一次性发布到用户目标。 */
+    internal class MemSink(size: Int) : OutputStream() {
+        val buf = ByteArray(size)
+        var pos = 0
+        override fun write(b: Int) {
+            buf[pos++] = b.toByte()
+        }
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            b.copyInto(buf, pos, off, off + len)
+            pos += len
         }
     }
 

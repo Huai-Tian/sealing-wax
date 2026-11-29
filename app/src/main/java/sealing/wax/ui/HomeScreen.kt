@@ -62,17 +62,20 @@ import androidx.compose.ui.unit.dp
 import sealing.wax.R
 import sealing.wax.store.PublicSession
 import sealing.wax.store.SavedSession
+import sealing.wax.store.SessionSummary
 import java.text.DateFormat
 import java.util.Date
 
 /** 会话列表三态:加载中/就绪/读不出来。空列表只在 Ready 里有语义
  *  ——"还在加载"与"解不开信封"绝不伪装成"没有会话"
- *  (真机反馈 2026-11:静默空表曾把加载失败当成了空数据)。 */
+ *  (真机反馈 2026-11:静默空表曾把加载失败当成了空数据)。
+ *  列表载荷是摘要(十六轮后续 B 项):首页不持有密钥材料,
+ *  onRename/onDelete 以 SessionSummary 分发(所需仅 id/kind)。 */
 sealed interface SessionListState {
     data object Loading : SessionListState
     data class Ready(
-        val sessions: List<SavedSession>,
-        val publics: List<PublicSession>,
+        val sessions: List<SessionSummary>,
+        val publics: List<SessionSummary>,
     ) : SessionListState
     data object Failed : SessionListState
 }
@@ -86,19 +89,20 @@ fun HomeScreen(
     onNewSession: () -> Unit,
     onJoinSession: () -> Unit,
     onOpenSession: (String) -> Unit,
-    onRenameSession: (SavedSession, String) -> Unit,
-    onDeleteSession: (SavedSession) -> Unit,
-    onOpenPublic: (PublicSession) -> Unit,
-    onRenamePublic: (PublicSession, String) -> Unit,
-    onDeletePublic: (PublicSession) -> Unit,
+    onRenameSession: (SessionSummary, String) -> Unit,
+    onDeleteSession: (SessionSummary) -> Unit,
+    onOpenPublic: (SessionSummary) -> Unit,
+    onRenamePublic: (SessionSummary, String) -> Unit,
+    onDeletePublic: (SessionSummary) -> Unit,
     onOpenSource: () -> Unit,
     onSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     var fabExpanded by remember { mutableStateOf(false) }
-    /* 两种卡片(普通会话/公共会话)共用改名与删除弹窗,目标按类型分发 */
-    var renameTarget by remember { mutableStateOf<Any?>(null) }
-    var deleteTarget by remember { mutableStateOf<Any?>(null) }
+    /* 两种卡片(普通会话/公共会话)共用改名与删除弹窗,目标按类型分发;
+     * 摘要化(十六轮后续 B 项)后目标统一为 SessionSummary */
+    var renameTarget by remember { mutableStateOf<SessionSummary?>(null) }
+    var deleteTarget by remember { mutableStateOf<SessionSummary?>(null) }
     var aboutOpen by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -334,18 +338,14 @@ fun HomeScreen(
     }
 
     renameTarget?.let { t ->
-        val initial = when (t) {
-            is SavedSession -> t.name
-            is PublicSession -> t.name
-            else -> ""
-        }
         RenameSessionDialog(
-            initialName = initial,
+            initialName = t.name,
             onDismiss = { renameTarget = null },
             onConfirm = { name ->
-                when (t) {
-                    is SavedSession -> onRenameSession(t, name)
-                    is PublicSession -> onRenamePublic(t, name)
+                if (t.kind == SessionSummary.SUMMARY_PUBLIC) {
+                    onRenamePublic(t, name)
+                } else {
+                    onRenameSession(t, name)
                 }
                 renameTarget = null
             },
@@ -355,7 +355,7 @@ fun HomeScreen(
     deleteTarget?.let { t ->
         /* 删除语义随种类不同:普通会话=房塌(旧密文永远解不开);
          * 公共会话=门拆(已建会话不受影响,简介旧码永久失效) */
-        val isPublic = t is PublicSession
+        val isPublic = t.kind == SessionSummary.SUMMARY_PUBLIC
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = {
@@ -376,9 +376,10 @@ fun HomeScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    when (t) {
-                        is SavedSession -> onDeleteSession(t)
-                        is PublicSession -> onDeletePublic(t)
+                    if (t.kind == SessionSummary.SUMMARY_PUBLIC) {
+                        onDeletePublic(t)
+                    } else {
+                        onDeleteSession(t)
                     }
                     deleteTarget = null
                     Toast.makeText(

@@ -110,9 +110,9 @@ class MainActivity : ComponentActivity() {
         SessionManager.appContext = applicationContext
         /* 上次遗留的分享暂存清掉;密文缓存不该比会话活得更久 */
         SessionManager.clearShareStaging()
-        /* 解密暂存残留清扫(十五轮 AUDIT-35):两阶段交付的明文暂存
-         *  断电/被杀时 finally 不保证执行,启动兜底回收 cacheDir 根
-         *  的 swxout*.tmp */
+        /* 解密暂存残留清扫(十五轮 AUDIT-35;十六轮后续 C 项根治后仅收
+         *  旧残留):收件已改核验与交付分离,新代码不再产生明文暂存,
+         *  这里只回收老版本升级前留在盘上的 swxout*.tmp */
         SessionManager.clearDecryptStaging()
         /* 启动孤儿清扫(十三轮审计建议C,十四轮 AUDIT-24 收口):无信封
          *  的 session 目录(崩溃残留/删除清理失败残留)不可见且不会再
@@ -239,8 +239,17 @@ private fun App() {
                 onNewSession = { dest = Dest.NewSession },
                 onJoinSession = { dest = Dest.JoinSession },
                 onOpenSession = { id ->
+                    /* 会话串行调度器(AUDIT-37 完整版):openSaved 的
+                     * freeConversation/importState 必须与排队中的
+                     * syncNow 同队列顺序执行——并发释放/使用 handle
+                     * 是 native UAF 面 */
                     scope.launch {
-                        runCatching { SessionManager.openSaved(context, id) }
+                        val opened = runCatching {
+                            withContext(SessionManager.sessionDispatcher) {
+                                SessionManager.openSaved(context, id)
+                            }
+                        }
+                        opened
                             .onSuccess {
                                 chatTitle = SessionManager.saved?.name
                                     ?: context.getString(R.string.chat_default_title)
@@ -334,7 +343,9 @@ private fun App() {
 
         Dest.NewSession -> {
             BackHandler {
-                SessionManager.abortPairing()
+                scope.launch(SessionManager.sessionDispatcher) {
+                    SessionManager.abortPairing()
+                }
                 goHome()
             }
             NewSessionScreen(
@@ -342,7 +353,9 @@ private fun App() {
                 onPaired = {
                     /* PAKE finished and the confirm verified: straight to chat;
                      * SAS rides the top bar (§5: 无确认页) */
-                    SessionManager.beginConversation()
+                    scope.launch(SessionManager.sessionDispatcher) {
+                        SessionManager.beginConversation()
+                    }
                     chatTitle = context.getString(R.string.unnamed_session)
                     chatSaved = false
                     dest = Dest.Chat
@@ -355,13 +368,17 @@ private fun App() {
 
         Dest.JoinSession -> {
             BackHandler {
-                SessionManager.abortPairing()
+                scope.launch(SessionManager.sessionDispatcher) {
+                    SessionManager.abortPairing()
+                }
                 goHome()
             }
             JoinSessionScreen(
                 onBack = { goHome() },
                 onJoined = {
-                    SessionManager.beginConversation()
+                    scope.launch(SessionManager.sessionDispatcher) {
+                        SessionManager.beginConversation()
+                    }
                     chatTitle = context.getString(R.string.unnamed_session)
                     chatSaved = false
                     dest = Dest.Chat
@@ -378,20 +395,26 @@ private fun App() {
             /* 返回 = 焚毁武装(§5):ctx 即焚,对象长存,下次打开再武装。
              * 系统返回与顶栏箭头同语义 */
             BackHandler {
-                SessionManager.abortPairing()
+                scope.launch(SessionManager.sessionDispatcher) {
+                    SessionManager.abortPairing()
+                }
                 goHome()
             }
             PublicSessionScreen(
                 id = pub.id,
                 name = pub.name,
                 onBack = {
-                    SessionManager.abortPairing()
+                    scope.launch(SessionManager.sessionDispatcher) {
+                        SessionManager.abortPairing()
+                    }
                     goHome()
                 },
                 /* 粘贴即配对成功:armed ctx 毕业为普通客户会话,直接进对话
                  * (SAS 顶栏常驻;退出保存命名走全体会话共同法律) */
                 onClientPaired = {
-                    SessionManager.beginConversation()
+                    scope.launch(SessionManager.sessionDispatcher) {
+                        SessionManager.beginConversation()
+                    }
                     chatTitle = context.getString(R.string.unnamed_session)
                     chatSaved = false
                     dest = Dest.Chat
