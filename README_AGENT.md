@@ -1964,6 +1964,17 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   JniSmoke 首跑 1 例偶发失败,复跑两次全过(临时构建环境抖动)。
   验证:assembleDebug、testDebugUnitTest 24/24、CTest 5/5(host
   重建)、JniSmoke ALL PASSED(复跑确认)、vectors 逐字节不变
+* 三方审计二十六轮(2026-11,基线 1c4c3fb):复核 14/15/16 全部
+  确认修复(14 含编码路径回归检查、15 两处统一获肯定、16 构造点
+  全覆盖核实),文件交付链(快照/容器核验/小文件内存池/大文件
+  两遍/失败清理)静态复核通过,无高危发现。**SWX-AUDIT-17(首片
+  前置长度检查)**:peekSwxMeta/decryptSwx 均先读 pt[0..3] 再
+  require(metaLen in 1..pt.size-4),持密钥恶意对端构造解密后
+  不足 4B 的首帧时先数组越界而非干净 SWX_E_META(外层 catch
+  兜底不崩溃,错误分类不严谨)——两入口统一前置 require(pt.size
+  >= 4) 先拒再读。C 核零改动。验证:assembleDebug、
+  testDebugUnitTest 24/24、CTest 5/5、JniSmoke ALL PASSED、
+  vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

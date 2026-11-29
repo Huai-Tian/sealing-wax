@@ -867,6 +867,10 @@ object SessionManager {
         val scratch = WaxNative.importState(blob, 1, 0)
         val meta = try {
             val pt = WaxNative.openFileFrame(scratch, frame)
+            /* 首片前置长度检查(三方审计二十六轮 AUDIT-17):恶意认证
+             *  对端可构造解密后不足 4B 的首帧,先读 pt[0..3] 会数组
+             *  越界而非干净的 SWX_E_META;两入口统一前置拒 */
+            require(pt.size >= 4) { "SWX_E_META" }
             val metaLen = ((pt[0].toInt() and 0xff) shl 24) or
                 ((pt[1].toInt() and 0xff) shl 16) or
                 ((pt[2].toInt() and 0xff) shl 8) or
@@ -938,6 +942,9 @@ object SessionManager {
                 }
                 if (info[1] != expectedIdx) error("SWX_E_ORDER")
                 if (meta == null) {
+                    /* 首片前置长度检查(二十六轮 AUDIT-17,与
+                     *  peekSwxMeta 统一):不足 4B 先拒再读 */
+                    require(pt.size >= 4) { "SWX_E_META" }
                     val metaLen = ((pt[0].toInt() and 0xff) shl 24) or
                         ((pt[1].toInt() and 0xff) shl 16) or
                         ((pt[2].toInt() and 0xff) shl 8) or
