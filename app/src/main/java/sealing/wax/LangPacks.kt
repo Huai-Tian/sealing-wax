@@ -220,8 +220,12 @@ object LangPacks {
     }
 
     /** 伪装码文本 → wire bytes;非伪装形态(base64)原样解出。
-     *  候选包逐个试(全串校验即硬判据),全部失败返回 null = E_FORMAT。 */
+     *  候选包逐个试(全串校验即硬判据),全部失败返回 null = E_FORMAT。
+     *  输入长度守卫(三方审计三十三轮):合法码上界远低于此(base64
+     *  邀请 44 字符/回复 88,伪装外衣含盐与充盈亦仅百余字符),超长
+     *  输入先于解码拒收,防恶意超长粘贴进入解码流程。 */
     fun undressPair(context: Context, text: String, expectLen: Int): ByteArray? {
+        if (text.length > 1024) return null
         if (isBase64(text)) {
             return runCatching {
                 Base64.decode(text, Base64.NO_WRAP)

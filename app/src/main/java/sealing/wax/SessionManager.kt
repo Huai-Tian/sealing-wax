@@ -93,11 +93,14 @@ object SessionManager {
     private const val PAIR_MSG_LEN = 32
     private const val PAIR_REPLY_LEN = 64
 
-    /* 伪装出站(§16.8)的分片明文目标: T×H/8−66(H = 构表实测 5.88 bit/字,
-     *  2026-11 深审计修复轮重测: 句过程烘焙模型)。T = 长度混淆阈值(线上
+    /* 伪装出站(§16.8)的分片明文目标: T×H/8−86(H = 构表实测 5.88 bit/字,
+     *  2026-11 深审计修复轮重测: 句过程烘焙模型)。86 = 帧固定开销 66 +
+     *  伪装流自身 20(盐 8 + 数据片流头 4 + 终止余量 PIN_SLACK 8,三十三
+     *  轮审计修正:此前漏计 20,JNI 冒烟实测偶发 piece fill 4038 > 4000,
+     *  非确定性命中正是充盈尾巴的随机盐抖动)。T = 长度混淆阈值(线上
      *  密文片字符长);关闭混淆时 0 = 默认分片。 */
     private fun disguisePtCap(paddingOn: Boolean, threshold: Int): Int =
-        if (paddingOn) (threshold * 588 / 800 - 66).coerceAtLeast(1) else 0
+        if (paddingOn) (threshold * 588 / 800 - 86).coerceAtLeast(1) else 0
 
     private fun b64e(b: ByteArray): String =
         android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP)
@@ -414,12 +417,15 @@ object SessionManager {
         Persistence.writeCounters(ctx(), s.id, prepaidEnd, c[1])
     }
 
-    /** §4 sync moments: entering background / leaving the conversation. */
+    /** §4 sync moments: entering background / leaving the conversation.
+     *  发送侧写预支上界(三十三轮,同 openPasted 接收路径):写实际
+     *  c[0] 曾把磁盘预支段降回实际,恢复后发送中途崩溃=已耗计数器
+     *  重号;prepaidEnd 恒 ≥ 实际值且保住崩溃窗口 */
     fun syncNow(context: Context = ctx()) {
         if (handle == 0L) return
         val s = saved ?: return
         val c = WaxNative.counters(handle)
-        Persistence.writeCounters(context, s.id, c[0], c[1])
+        Persistence.writeCounters(context, s.id, prepaidEnd, c[1])
         if (dirty) {
             Persistence.saveSession(context, s)
             dirty = false
@@ -477,8 +483,8 @@ object SessionManager {
          * 落盘预支号段而非当前值(对齐 openSaved 语义,第九批):中途保存
          * 后会话继续,若只写 c[0],首条消息的 counter 消耗与 ensurePrepaid
          * 落盘之间存在崩溃窗口——重开会从 c[0] 重来,重号违反 §4"绝不
-         * 重号"。预支段把该窗口封死;退出流的 syncNow 随后会以实际值
-         * 覆写(≥ next-unused,同样安全) */
+         * 重号"。预支段把该窗口封死;syncNow/接收路径同写 prepaidEnd
+         * (三十三轮:写实际值会把窗口重新打开) */
         try {
             Persistence.writeCounters(context, s.id, c[0] + PREPAY, c[1])
             Persistence.saveSession(context, s)
@@ -671,7 +677,13 @@ object SessionManager {
                  * 重放被拒,安全优先于可用 */
                 saved?.let {
                     val c = WaxNative.counters(handle)
-                    Persistence.writeCounters(ctx(), it.id, c[0], c[1])
+                    /* 发送侧写预支上界(三方审计三十三轮):此前写 c[0]
+                     *  实际值,把磁盘预支段降回实际——随后发送中途崩溃
+                     *  (native 已耗号、ensurePrepaid 未落盘)则重开从实际值
+                     *  恢复,已耗计数器被重号(§4 核心不变量破)。prepaidEnd
+                     *  ≥ c[0]+1 恒成立(saved 会话),写它同时保住预支段;
+                     *  接收侧照写实际 hwm(AUDIT-38 交付顺序不变) */
+                    Persistence.writeCounters(ctx(), it.id, prepaidEnd, c[1])
                     it.history.add(HistoryEntry(DIR_RECEIVED, ts, WaxNative.lastFp(handle), all))
                     it.lastUsedMs = ts
                     dirty = true
@@ -813,6 +825,12 @@ object SessionManager {
         }?.forEach { it.delete() }
     }
 
+    /** 收件容器尺寸上限(三方审计三十三轮):用户主动选择的提供器
+     *  文件可无限输出(本地资源消耗面,非远程触发);上限取宽松的
+     *  1GiB——不限制正常 IM 文件(8MiB/片,64 片已属大文件),超限
+     *  中止并删快照,防 cacheDir 无界增长耗尽存储。 */
+    private const val IMPORT_MAX_BYTES = 1L shl 30
+
     /** 收件输入快照(三方审计五轮 SWX-AUDIT-09):SAF 提供器对同一 URI
      *  的多次打开可能返回不同内容(云桥接/同步竞态),hash/元数据/解密
      *  三次读取必须同源——首次打开即整流复制进应用私有快照,后续
@@ -821,7 +839,21 @@ object SessionManager {
     fun snapshotSwx(context: Context, input: InputStream): File {
         val f = File.createTempFile("swxin", ".tmp", context.cacheDir)
         try {
-            f.outputStream().use { o -> input.use { i -> i.copyTo(o, 1 shl 16) } }
+            f.outputStream().use { o ->
+                input.use { i ->
+                    var total = 0L
+                    val buf = ByteArray(1 shl 16)
+                    while (true) {
+                        val n = i.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > IMPORT_MAX_BYTES) {
+                            error("SWX_E_LEN")    /* 超限中止(三十三轮) */
+                        }
+                        o.write(buf, 0, n)
+                    }
+                }
+            }
         } catch (e: Exception) {
             f.delete()
             throw e
