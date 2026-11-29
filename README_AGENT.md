@@ -1809,6 +1809,30 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   decryptSwx 两处填充调用点前置强制,测试 18→21(恰末帧/非末帧/
   越末帧)。C 核零改动。验证:assembleDebug、testDebugUnitTest
   21/21、CTest 5/5、JniSmoke ALL PASSED、vectors 逐字节不变
+* 三方审计十八轮(2026-11,基线 ea27e8a,全仓复查):十七轮复核
+  44/45/48 确认成立,47 机制认可(数据修复成立,立即一致如实披露)。
+  新发现两项,全部属实并修复。**AUDIT-49(P1,46 的兼容路径缺口)**:
+  旧格式 AAD 回退(新封条失败回退只绑 id 的旧封条)的迁移路径会把
+  "搬到摘要位的完整信封密文"重新封装成合法新摘要——fromJson 只取
+  name/created/lastUsed/kind,完整信封字段全够,首页零触碰完整信封
+  却把整份会话 JSON(含状态/历史/台账)封进摘要文件;新格式域分离
+  只在正常写入路径成立,迁移路径违反同一用途约束。所有者裁决:
+  **无旧用户,不做旧格式兼容**,回退与迁移重写整体删除——
+  readEnvelope 单试新封条,旧封条密文在任何位置都解不开,跨用途搬
+  家从根上无路;升级前保存的会话解不开即从列表消失,如实入册
+  (兼容逻辑净删,代码比十七轮更简)。**AUDIT-50(P2,47 的附带
+  缺口)**:openSaved 的 backfillSummary 直调 writeSummary,磁盘
+  满/IO 错会中断打开流程后半段(padding 恢复/预支计数器/历史装载
+  没跑,handle 已导入的半开态)——摘要本是可从完整信封重新生成的
+  派生缓存,回填改尽力而为(内部 runCatching,失败保留原摘要,
+  下次打开或保存自然重试);readSummary 兜底回填同样尽力而为
+  (写失败列表照常返回权威数据,下次列表再试,不再让会话从首页
+  消失)。审计建议的六个旧格式测试随不兼容裁决不再适用;新格式
+  envelope/summary 互换测试依赖 Tink/Keystore 无法 JVM 直测,
+  域分离由单试 AAD 结构保证(互换必 GeneralSecurityException,
+  runCatching 跳过),结构覆盖说明。C 核零改动。验证:assembleDebug、
+  testDebugUnitTest 21/21、CTest 5/5、JniSmoke ALL PASSED、
+  vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

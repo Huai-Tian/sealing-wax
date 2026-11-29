@@ -63,8 +63,9 @@ object Persistence {
     /** Stable ordered listing; unreadable directories are skipped.
      *  摘要信封(三方审计十六轮后续 B 项,收窄 AUDIT-34 首页密钥
      *  暴露面):列表只解 summary 小信封(~100B 明文,无密钥材料),
-     *  legacy 无 summary 时回退解完整信封并机会性回填——迁移零
-     *  格式变更,升级后首次列表即写摘要,此后首页不再触碰密钥。 */
+     *  无 summary 文件时回退解完整信封并回填。升级前保存的会话
+     *  (旧封条,只绑 id)不设兼容(十八轮 AUDIT-49+所有者裁决:
+     *  无旧用户),解不开即从列表消失,无迁移。 */
     fun listSessions(context: Context): List<SessionSummary> =
         sessionsRoot(context).listFiles { f -> f.isDirectory }
             ?.sortedBy { it.name }
@@ -129,16 +130,14 @@ object Persistence {
     /** 摘要读取:优先 summary 信封(无密钥,首页安全),命中即返回,
      *  完整信封不触碰。summary 缺失/坏/漂移才解完整信封(解密一次)
      *  并以信封为权威回填。kind 校验防 chat/public 目录错位。
-     *  旧封条迁移(十七轮 AUDIT-46):读到只绑 id 的旧格式(信封或
-     *  摘要)顺手以新封条回写原字节(内容不变仅换 AAD),两文件全部
-     *  换新后密文搬家攻击面关闭;迁移尽力而为,失败下次列表再试。 */
+     *  域分离收口(十八轮 AUDIT-49):AAD 只认 id||0x00||用途名,
+     *  旧封条(只绑 id)密文在摘要位解不开即拒,无迁移路径——升级
+     *  前保存的会话解不开,从列表消失(所有者裁决无旧用户,不兼容)。 */
     private fun readSummary(context: Context, id: String, isPublic: Boolean): SessionSummary {
         val sf = File(sessionDir(context, id), "summary")
         val cached: SessionSummary? = if (sf.exists()) {
             runCatching {
-                val (plain, legacy) = decryptEnvelope(context, id, "summary")
-                if (legacy) runCatching { writeEnvelope(context, id, "summary", plain) }
-                SessionSummary.fromJson(id, JSONObject(String(plain, Charsets.UTF_8)))
+                SessionSummary.fromJson(id, readEnvelope(context, id, "summary"))
             }.getOrNull()
         } else null
         if (cached != null && cached.kind == if (isPublic) {
@@ -149,10 +148,8 @@ object Persistence {
         ) {
             return cached    /* 快路径:密钥信封零触碰 */
         }
-        /* legacy 回退/漂移兜底:解完整信封,以之为权威 */
-        val (envPlain, envLegacy) = decryptEnvelope(context, id, "envelope")
-        if (envLegacy) runCatching { writeEnvelope(context, id, "envelope", envPlain) }
-        val o = JSONObject(String(envPlain, Charsets.UTF_8))
+        /* 无摘要/漂移兜底:解完整信封,以之为权威 */
+        val o = readEnvelope(context, id)
         val kindMatches = o.optString("kind", "chat") == if (isPublic) "public" else "chat"
         if (!kindMatches) error("kind mismatch")
         val cur = SessionSummary(
@@ -162,19 +159,23 @@ object Persistence {
             lastUsedMs = o.optLong("lastUsed", o.getLong("created")),
             kind = if (isPublic) SessionSummary.SUMMARY_PUBLIC else SessionSummary.SUMMARY_CHAT,
         )
-        writeSummary(context, id, cur)
+        /* 回填尽力而为(十八轮 AUDIT-50):写失败保留原状,列表照常
+         *  返回权威数据,下次列表再试 */
+        runCatching { writeSummary(context, id, cur) }
         return cur
     }
 
-    /** 摘要回填(十七轮 AUDIT-47 打开即自愈,internal 供 SessionManager
-     *  调):打开会话必解完整信封,顺手以其为权威刷新 summary,改名后
-     *  断电停在旧摘要(写 envelope 与写 summary 之间)的漂移至此修复。 */
+    /** 摘要回填(十七轮 AUDIT-47 打开即自愈;十八轮 AUDIT-50 尽力而
+     *  为):打开会话必解完整信封,顺手以其为权威刷新 summary。摘要
+     *  是可从完整信封重新生成的派生缓存,写入失败(磁盘满/IO 错)
+     *  不得阻断会话打开——内部吞异常,失败保留原摘要,下次打开或
+     *  保存(saveSession 同步写摘要)时自然重试。 */
     internal fun backfillSummary(context: Context, s: SavedSession) {
-        writeSummary(context, s.id, summaryOf(s))
+        runCatching { writeSummary(context, s.id, summaryOf(s)) }
     }
 
     internal fun backfillSummary(context: Context, p: PublicSession) {
-        writeSummary(context, p.id, summaryOf(p))
+        runCatching { writeSummary(context, p.id, summaryOf(p)) }
     }
 
     /** 写摘要信封(原子,同 writeEnvelope 屏障语义;数据可靠性级别)。 */
@@ -260,19 +261,16 @@ object Persistence {
     private fun readEnvelope(context: Context, id: String): JSONObject =
         readEnvelope(context, id, "envelope")
 
-    private fun readEnvelope(context: Context, id: String, name: String): JSONObject =
-        JSONObject(String(decryptEnvelope(context, id, name).first, Charsets.UTF_8))
-
-    /** 解密信封,并报告是否走了 legacy 回退(十七轮 AUDIT-46 迁移判据):
-     *  先试新封条(id 拼 NUL 拼用途),失败回退旧封条(只绑 id,升级
-     *  前的既有格式)。两试都失败则异常上抛,语义与迁移前一致。 */
-    private fun decryptEnvelope(context: Context, id: String, name: String): Pair<ByteArray, Boolean> {
+    private fun readEnvelope(context: Context, id: String, name: String): JSONObject {
         val sealed = File(sessionDir(context, id), name).readBytes()
-        return try {
-            aead(context).decrypt(sealed, aadFor(id, name)) to false
-        } catch (e: java.security.GeneralSecurityException) {
-            aead(context).decrypt(sealed, id.toByteArray(Charsets.UTF_8)) to true
-        }
+        /* 只认新封条(十七轮 AUDIT-46 域分离;十八轮 AUDIT-49 收口,
+         *  所有者裁决无旧用户不设兼容):曾留"新封条失败回退旧封条"
+         *  的迁移路径,但迁移会把搬到摘要位的完整信封密文重新封装
+         *  成合法摘要(fromJson 只取 name/created/lastUsed/kind,完整
+         *  信封字段全够,审计构造实锤)——回退删除后旧封条密文在任何
+         *  位置都解不开,跨用途搬家从根上无路。 */
+        val plain = aead(context).decrypt(sealed, aadFor(id, name))
+        return JSONObject(String(plain, Charsets.UTF_8))
     }
 
     /** AAD 域分隔(十七轮 AUDIT-46):id || 0x00 || 用途名;0x00 分隔

@@ -317,8 +317,9 @@ object SessionManager {
         /* 摘要打开即自愈(十七轮 AUDIT-47):打开必解完整信封,顺手以
          *  其为权威回填 summary——改名后断电停在旧摘要(写 envelope 与
          *  写 summary 之间)的漂移至此修复,残余=断电后到首次打开之间
-         *  首页显示旧名(安全方向错误,入册);公共门侧 armPublicSession
-         *  本就更新 lastUsed 并保存,同款自愈已在 */
+         *  首页显示旧名(安全方向错误,入册);回填尽力而为(十八轮
+         *  AUDIT-50),写失败不阻断打开,下次打开/保存自然重试;公共门
+         *  侧 armPublicSession 本就更新 lastUsed 并保存,同款自愈已在 */
         Persistence.backfillSummary(context, s)
         sas = s.sas.ifBlank { null }    /* §6: persisted identity fingerprint */
         /* 恢复长度混淆要两端同置(2026-11 真机反馈修复):native 侧经
