@@ -71,6 +71,16 @@ object SessionManager {
      *  操作 suspend 化,列为下轮专项,残余入册。 */
     internal val sessionDispatcher = Dispatchers.IO.limitedParallelism(1)
 
+    /** 进程级会话作用域(三方审计十六轮 onStop 生命周期修正):
+     *  onStop 的同步若挂在 Activity lifecycleScope,旋转/重建销毁
+     *  Activity 即取消排队中的 syncNow,dirty 历史/账本/改名/填充
+     *  设置丢失落盘时机;本作用域进程存活期不取消,同步任务必然
+     *  执行(或随进程死亡一起消失=与崩溃同级残余)。 */
+    internal val sessionScope =
+        kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + sessionDispatcher
+        )
+
     /* 配对码族载荷长度(§4: 无头 SPAKE2 份额;邀请 32B / 回复 64B) */
     private const val PAIR_MSG_LEN = 32
     private const val PAIR_REPLY_LEN = 64
@@ -117,6 +127,13 @@ object SessionManager {
 
     /** Pieces of a not-yet-complete inbound message (memory only). */
     private val pendingPieces = mutableListOf<String>()
+
+    /** 待重组消息的 fingerprint(三方审计十六轮 AUDIT-40:字段化,
+     *  跨 openPasted 调用存活):逐片分次粘贴时,指纹比较不能只在
+     *  单次调用内(局部变量每次归零)——A0 与 B0 分两次粘贴,B0
+     *  到来须弃 A 的待组片,否则 B 的历史分片表会卷入 A 的旧
+     *  token。与 native 重组器"新指纹弃旧"同生命周期。 */
+    private var pendingFp: ByteArray? = null
 
     /** In-memory transcript of the live conversation (both directions). */
     val messages = androidx.compose.runtime.mutableStateListOf<UiMessage>()
@@ -421,6 +438,7 @@ object SessionManager {
         paddingEnabled = false
         paddingThreshold = 1000
         pendingPieces.clear()
+        pendingFp = null    /* 与 pendingPieces 同生命周期(AUDIT-40) */
         messages.clear()
         liveLedger.clear()
     }
@@ -536,7 +554,6 @@ object SessionManager {
         require(handle != 0L) { "没有活跃会话" }
         val tokens = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return OpenResult.Failure(str(R.string.clipboard_empty))
-        var seenFp: ByteArray? = null
         for (t in tokens) {
             val pt = try {
                 openToken(handle, t)
@@ -544,32 +561,38 @@ object SessionManager {
                 return OpenResult.Failure(friendlyError(e.message, saved != null), e.message)
             }
             val fpNow = runCatching { WaxNative.lastFp(handle) }.getOrNull()
-            if (seenFp != null && fpNow != null && !fpNow.contentEquals(seenFp)) {
-                pendingPieces.clear()    /* 新逻辑消息:弃旧未完成片(AUDIT-40) */
+            if (pendingFp != null && fpNow != null &&
+                !fpNow.contentEquals(pendingFp)
+            ) {
+                pendingPieces.clear()    /* 新逻辑消息:弃旧未完成片(AUDIT-40,跨调用) */
             }
-            if (fpNow != null) seenFp = fpNow
+            if (fpNow != null) pendingFp = fpNow
             pendingPieces.add(t)
             if (pendingPieces.size > MAX_PENDING_PIECES) {
                 pendingPieces.clear()
+                pendingFp = null
                 return OpenResult.Failure(str(R.string.pieces_pending))
             }
             if (pt != null) {
                 val msg = String(pt, Charsets.UTF_8)
                 val ts = System.currentTimeMillis()
                 val all = pendingPieces.toList()
-                messages.add(UiMessage(DIR_RECEIVED, msg, ts, all))
+                /* 交付顺序(三方审计十六轮 AUDIT-38 复核修正):完整
+                 * 解密 → 高水位落盘 → 历史入册 → 加入 messages 交付
+                 * UI——十五轮实现把 messages.add 放在 writeCounters
+                 * 之前,落盘失败/异常时明文已进可观察 UI 状态,窗口
+                 * 未真正关死;先落盘后交付失败=消息本次不显示但
+                 * 重放被拒,安全优先于可用 */
                 saved?.let {
-                    /* 高水位先落盘再入历史(十五轮 SWX-AUDIT-38):消息
-                     * 已完整解密、高水位已推进,此刻不落盘则崩溃后旧
-                     * 密文可跨重启重放(此前只靠 onStop 兜底,交付后崩溃
-                     * 即开窗);发送侧由预支段兜底,接收侧自此对齐 */
                     val c = WaxNative.counters(handle)
                     Persistence.writeCounters(ctx(), it.id, c[0], c[1])
                     it.history.add(HistoryEntry(DIR_RECEIVED, ts, WaxNative.lastFp(handle), all))
                     it.lastUsedMs = ts
                     dirty = true
                 }
+                messages.add(UiMessage(DIR_RECEIVED, msg, ts, all))
                 pendingPieces.clear()
+                pendingFp = null
                 return OpenResult.Complete(msg)
             }
         }
@@ -718,39 +741,46 @@ object SessionManager {
         val se = WaxNative.fileSealBegin(handle, metaJson, meta.size)
         val hh = WaxNative.hashCreate()
         val prefix = ByteArray(4)
+        /* hash 上下文在一切路径释放(三方审计十六轮复核修正:十五轮
+         * 的新增 EOF 检查抛异常时,原结构只 finally 释放 fileSeal,
+         * hh 漏放——尺寸不匹配的失败源可反复泄漏 Native 上下文) */
+        val hash: ByteArray
         try {
-            var done = 0L
-            while (!WaxNative.fileSealDone(se)) {
-                val room = WaxNative.fileChunkRoom(se)
-                val buf = ByteArray(room)
-                readFully(input, buf, room)
-                val frame = WaxNative.fileSealChunk(se, buf)
-                val len = frame.size
-                prefix[0] = (len ushr 24).toByte()
-                prefix[1] = (len ushr 16).toByte()
-                prefix[2] = (len ushr 8).toByte()
-                prefix[3] = len.toByte()
-                out.write(prefix)
-                out.write(frame)
-                WaxNative.hashUpdate(hh, prefix, 0, 4)
-                WaxNative.hashUpdate(hh, frame, 0, len)
-                done += room
-                onProgress(done)
+            try {
+                var done = 0L
+                while (!WaxNative.fileSealDone(se)) {
+                    val room = WaxNative.fileChunkRoom(se)
+                    val buf = ByteArray(room)
+                    readFully(input, buf, room)
+                    val frame = WaxNative.fileSealChunk(se, buf)
+                    val len = frame.size
+                    prefix[0] = (len ushr 24).toByte()
+                    prefix[1] = (len ushr 16).toByte()
+                    prefix[2] = (len ushr 8).toByte()
+                    prefix[3] = len.toByte()
+                    out.write(prefix)
+                    out.write(frame)
+                    WaxNative.hashUpdate(hh, prefix, 0, 4)
+                    WaxNative.hashUpdate(hh, frame, 0, len)
+                    done += room
+                    onProgress(done)
+                }
+                /* 发送端合约(三方审计十五轮 SWX-AUDIT-30):声明的 size
+                 * 与实际输入流严格一致——读完声明长度后流必须恰 EOF,
+                 * 残留字节即拒绝(DocumentProvider 报告尺寸小于实际流长
+                 * 时,此前会把前半段当完整文件静默发出,多余数据丢弃);
+                 * 与接收端 decryptSwx 合约②构成双向一致性 */
+                if (input.read() != -1) {
+                    error("SWX_E_META")
+                }
+                out.flush()
+            } finally {
+                WaxNative.fileSealFree(se)
             }
-            /* 发送端合约(三方审计十五轮 SWX-AUDIT-30):声明的 size
-             * 与实际输入流严格一致——读完声明长度后流必须恰 EOF,
-             * 残留字节即拒绝(DocumentProvider 报告尺寸小于实际流长
-             * 时,此前会把前半段当完整文件静默发出,多余数据丢弃);
-             * 与接收端 decryptSwx 合约②构成双向一致性 */
-            if (input.read() != -1) {
-                error("SWX_E_META")
-            }
-            out.flush()
+            hash = WaxNative.hashFinal(hh)
         } finally {
-            WaxNative.fileSealFree(se)
+            WaxNative.hashFree(hh)
         }
-        val hash = WaxNative.hashFinal(hh)
-        WaxNative.hashFree(hh)
         val fp = WaxNative.lastFp(handle)
         val counter = WaxNative.lastFrame(handle)[0]
         val entry = LedgerEntry(meta.name, hash, fp, meta.size, DIR_SENT, counter,
@@ -818,15 +848,18 @@ object SessionManager {
      * null on a re-import (history already has it). Plaintext exists only
      * in the stream.
      *
-     * 容器合约(三方审计十五轮,SWX-AUDIT-25/33):接收端按"信任最小
-     * 化"强制三项容器级不变量——①fingerprint 全帧一致(首帧记录,
-     * 后续每帧比对,不一致拒整个容器:否则同会话两个文件的密文帧
-     * 可拼接成混合文件,单帧 AEAD 有效不等于容器组合关系可信);
-     * ②数据量与声明 size 严格一致(超出即拒,不再静默截断丢弃:
-     * 发送方构造超长密文可让截断后的文件被当成功结果接受);
-     * ③片序/总数字段自洽(既有 expectedIdx/total 检查)。文件
-     * 通道无长度混淆填充(与文本信道不同),明文片=纯文件字节,
-     * "超出即拒"无歧义。
+     * 容器合约(三方审计十五轮,SWX-AUDIT-25/33;十六轮 AUDIT-43
+     * 填充兼容修正):接收端按"信任最小化"强制容器级不变量——
+     * ①fingerprint 全帧一致(首帧记录,后续每帧比对,不一致拒整个
+     * 容器:否则同会话两个文件的密文帧可拼接成混合文件,单帧 AEAD
+     * 有效不等于容器组合关系可信);②数据量与声明 size 严格一致,
+     * **但末片允许 §9 文件填充**[真实数据][0x80][0x00⁺](发送端
+     * sodium_memzero 后写 0x80 补零,仅含文件末字节的片填充)——
+     * 填充起点=meta.size 边界(文件是任意二进制,真实数据可含
+     * 0x00,不能从尾部倒找标记),标记/全零校验失败即拒;十五轮
+     * 的"超出即拒"未虑及填充曾拒绝合法容器(AUDIT-43 跨层回归:
+     * Kotlin 单看更严、Native 单看合规、合在一起不兼容);③片序/
+     * 总数字段自洽(既有 expectedIdx/total 检查)。
      */
     fun decryptSwx(
         input: InputStream,
@@ -869,11 +902,13 @@ object SessionManager {
                     }.getOrElse { error("SWX_E_META") }
                     val start = 4 + metaLen
                     remaining = m.size
-                    /* 合约②:超声明即拒——A0 截断接收曾是静默接受 */
-                    val avail = (pt.size - start).toLong()
-                    require(avail <= remaining) { "SWX_E_META" }
-                    /* write(buf, off, LEN):len 是长度,不是结束偏移 */
+                    /* 合约②:真实数据边界后的余量必须是合法填充(仅末片,
+                     * AUDIT-43)——超出即拒曾拒掉合法填充容器 */
+                    val avail = minOf((pt.size - start).toLong(), remaining)
                     out.write(pt, start, avail.toInt())
+                    if ((pt.size - start).toLong() > remaining) {
+                        checkFilePad(pt, start + remaining.toInt())
+                    }
                     remaining -= avail
                     written += avail
                     meta = m
@@ -884,11 +919,14 @@ object SessionManager {
                     if (!WaxNative.lastFp(scratch).contentEquals(fp)) {
                         error("SWX_E_ORDER")
                     }
-                    /* 合约②:后续帧超出声明余量即拒 */
-                    require(pt.size.toLong() <= remaining) { "SWX_E_META" }
-                    out.write(pt, 0, pt.size)
-                    remaining -= pt.size
-                    written += pt.size
+                    /* 合约②:真实数据后的余量必须是合法填充(仅末片) */
+                    val take = minOf(pt.size.toLong(), remaining)
+                    out.write(pt, 0, take.toInt())
+                    if (pt.size.toLong() > remaining) {
+                        checkFilePad(pt, remaining.toInt())
+                    }
+                    remaining -= take
+                    written += take
                 }
                 expectedIdx++
                 onProgress(written)
@@ -905,6 +943,21 @@ object SessionManager {
                                 System.currentTimeMillis())
         recordLedger(entry)
         return fileUi(entry)
+    }
+
+    /** 文件末片填充校验(三方审计十六轮 AUDIT-43,internal 供 JVM
+     *  单测直调):发送端把含文件末字节的片补齐到 8MiB 桶,形态
+     *  [真实数据][0x80][0x00⁺](§9;缓冲 sodium_memzero 后写标记,
+     *  余位保证为零)。[padStart]=真实数据结束位置(=meta.size 边
+     *  累计),文件是任意二进制、真实数据可含 0x00,故填充起点由
+     *  size 推算而非从尾部倒找。标记缺失或填充区非零=容器非法,
+     *  拒(十五轮"超出即拒"未虑及此格式曾误拒合法容器)。 */
+    internal fun checkFilePad(pt: ByteArray, padStart: Int) {
+        require(padStart < pt.size) { "SWX_E_META" }    /* 无填充却超长=非法 */
+        require(pt[padStart] == 0x80.toByte()) { "SWX_E_META" }
+        for (i in padStart + 1 until pt.size) {
+            require(pt[i] == 0.toByte()) { "SWX_E_META" }
+        }
     }
 
     /* ---- helpers ---- */

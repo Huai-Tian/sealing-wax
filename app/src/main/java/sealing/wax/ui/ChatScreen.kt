@@ -202,12 +202,20 @@ fun ChatScreen(
                  * cache/share;展示名走加密元数据,暂存文件名与应用
                  * 文件名解耦,FileProvider 分享照常 */
                 val outFile = File.createTempFile("send-", ".swx", SessionManager.shareDir(context))
-                val sentEntry = withContext(SessionManager.sessionDispatcher) {
-                    resolver.openInputStream(uri)!!.use { i ->
-                        outFile.outputStream().use { o ->
-                            SessionManager.sealFile(i, FileMeta(name, size), o)
+                val sentEntry = try {
+                    withContext(SessionManager.sessionDispatcher) {
+                        resolver.openInputStream(uri)!!.use { i ->
+                            outFile.outputStream().use { o ->
+                                SessionManager.sealFile(i, FileMeta(name, size), o)
+                            }
                         }
                     }
+                } catch (e: Exception) {
+                    /* 封缄失败即删半成品 .swx(三方审计十六轮 AUDIT-36
+                     * 伴随建议):尺寸不符/IO 错的残留暂存不该等下次启动
+                     * 的 share 清扫 */
+                    outFile.delete()
+                    throw e
                 }
                 /* [文件] 气泡(§7,收发对称):封缄完成即记录——一个 .swx 一条,
                  * 与内部分帧数无关;分享被取消也保留(counter 已消耗,如实) */

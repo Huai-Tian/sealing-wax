@@ -1698,6 +1698,45 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   C 核改动=open_text 单片分支/spake_burn/spake2 三处(均为行为
   修复非协议变更,vectors 逐字节不变)。验证:assembleDebug、
   testDebugUnitTest 14/14、CTest 5/5、JniSmoke、vectors 逐字节不变
+* 三方审计十六轮(2026-11,基线 d12a25a,复核十五轮四裂缝修复+
+  新一条 SWX-AUDIT-43 高优先级回归)。十五轮复核:28/29/31/32/33/
+  36/39/41 修复确认成立;27 部分修复(指定数组已清,sha512 上下文
+  与 EC 中间量未清,本轮补清);34 未修改为文档承认(保持总账,
+  摘要信封列将来项);26/42 维持"已披露的非标准密码学设计取舍,
+  尚未完成独立安全证明"标注。**AUDIT-43(本轮核心,跨层回归)**:
+  十五轮的"超出即拒"与 §9 文件末片填充冲突——发送端开启填充时
+  末片明文=[真实数据][0x80][0x00⁺] 补齐 8MiB 桶(缓冲 memzero 后
+  写标记),接收端 require(pt.size≤remaining) 拒绝合法容器;JniSmoke
+  的 native 层往返全绿掩盖了 Kotlin 层断裂(测试盲区:decryptSwx
+  依赖 native 无法 JVM 直测)。修复=末片填充感知校验(checkFilePad
+  提取为 internal):真实数据边界后的余量必须恰为合法填充,起点
+  由 meta.size 推算(二进制文件真实数据可含 0x00,不能从尾部倒找
+  标记),标记缺失/填充区非零/非末片超长一律拒,静默截断不回潮;
+  十五轮 decryptSwx 注释"文件信道无填充"的错误断言一并修正。
+  **AUDIT-38 复核修正**:十五轮实现 messages.add 在 writeCounters
+  之前——落盘失败/异常时明文已进可观察 UI 状态,窗口未真正关死;
+  重排为完整解密→高水位落盘→历史入册→加入 messages 交付 UI
+  (先落盘后交付失败=消息本次不显示但重放被拒,安全优先于可用)。
+  **AUDIT-36 伴随资源缺口**:sealFile 的 hash 上下文在十五轮新增
+  EOF 检查的异常路径泄漏(hashFree 仅在成功路径)——双层 finally
+  结构修正(EOF 异常亦释放 hh);ChatScreen 封缄失败即删半成品
+  .swx 暂存。**onStop 生命周期修正**:十五轮挂在 Activity
+  lifecycleScope,旋转/重建销毁 Activity 即取消排队中的 syncNow,
+  dirty 历史/账本/改名/填充设置丢失落盘时机——改挂 SessionManager
+  进程级 sessionScope(SupervisorJob+串行调度器,进程存活期不取消,
+  与进程死亡=崩溃同级残余)。**AUDIT-40 复核修正**:十五轮的
+  seenFp 是 openPasted 局部变量,逐片分次粘贴(每片一次调用)时
+  跨调用失效——升为 SessionManager 字段 pendingFp(与
+  pendingPieces 同生命周期,freeConversation 一并清)。**AUDIT-37
+  维持部分修复**:串行调度器覆盖文件任务+syncNow,聊天操作
+  (sealText/openPasted/setPadding)不在其内(模态等待框降低竞争
+  概率但非线程安全保证),完整互斥需会话操作 suspend 化列下轮专项。
+  测试 14→18(checkFilePad 四态:合法填充/标记缺失/填充非零/
+  无填充超长;Kotlin 层填充路径依赖 native 仍无法端到端 JVM 测试,
+  以提取函数+结构覆盖说明,JniSmoke 的 native 层 padded 往返
+  为互操作证据)。C 核改动=spake2 中间量补清(行为不变,
+  vectors 逐字节不变)。验证:assembleDebug、testDebugUnitTest
+  18/18、CTest 5/5、JniSmoke、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

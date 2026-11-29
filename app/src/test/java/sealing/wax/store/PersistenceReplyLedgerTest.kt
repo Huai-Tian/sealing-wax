@@ -17,6 +17,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import sealing.wax.SessionManager
 
 /** 门级回复码台账(三方审计六轮 SWX-AUDIT-11)的行为测试
  *  (七轮审计测试建议清单落地,八轮 SWX-AUDIT-15 补业务组合层):
@@ -255,5 +256,46 @@ class PersistenceReplyLedgerTest {
         assertTrue(File(live, "envelope").exists())
         assertFalse(orphan1.exists())
         assertFalse(orphan2.exists())
+    }
+
+    @Test
+    fun filePadValidMarkerAndZerosAccepted() {
+        /* SWX-AUDIT-43:合法末片填充 [真实数据][0x80][0x00⁺] 通过 */
+        val pt = ByteArray(64)
+        System.arraycopy("real file bytes".toByteArray(), 0, pt, 0, 14)
+        pt[14] = 0x80.toByte()    /* 填充起点=meta.size 边界 */
+        SessionManager.checkFilePad(pt, 14)
+        /* 真实数据含 0x00 亦合法(二进制文件)——起点由 size 推算,
+         * 填充区([起点+1, 末] 之外)保持全零 */
+        val bin = ByteArray(16)
+        bin[0] = 0x11
+        bin[1] = 0x00    /* 真实数据含 NUL 合法 */
+        bin[2] = 0x22
+        bin[3] = 0x00
+        bin[4] = 0x80.toByte()
+        SessionManager.checkFilePad(bin, 4)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun filePadMissingMarkerRejected() {
+        val pt = ByteArray(32)
+        System.arraycopy("data".toByteArray(), 0, pt, 0, 4)
+        /* padStart 处是 0x00 而非 0x80 */
+        SessionManager.checkFilePad(pt, 4)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun filePadNonzeroTailRejected() {
+        val pt = ByteArray(32)
+        System.arraycopy("data".toByteArray(), 0, pt, 0, 4)
+        pt[4] = 0x80.toByte()
+        pt[20] = 0x01.toByte()    /* 填充区出现非零字节 */
+        SessionManager.checkFilePad(pt, 4)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun filePadNoPaddingRejected() {
+        /* padStart==pt.size(无填充却超长声明)=非法 */
+        SessionManager.checkFilePad(ByteArray(8), 8)
     }
 }

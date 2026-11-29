@@ -1057,12 +1057,17 @@ static int spake2_generate_msg(struct spake2_ctx_st *ctx, uint8_t *out,
   *out_len = sizeof(ctx->my_msg);
   ctx->state = spake2_state_msg_generated;
 
-  /* 火漆 integration(三方审计十五轮 SWX-AUDIT-27):栈上密钥材料
-   * 用毕即清——private_tmp(标量材料)、password_tmp(暗号散列)、
-   * password_scalar(暗号标量)都已复制进 ctx,栈副本是取证残留面 */
+  /* 火漆 integration(三方审计十五轮 SWX-AUDIT-27 + 十六轮清点
+   * 补全):栈上密钥材料用毕即清——private_tmp(标量材料)、
+   * password_tmp(暗号散列)、password_scalar(暗号标量)都已复制
+   * 进 ctx;sha(累计暗号散列的 SHA-512 状态)、P(标量基点)、
+   * mask(暗号盲化点)同属配对期敏感中间量,一并清零 */
   sodium_memzero(private_tmp, sizeof(private_tmp));
   sodium_memzero(password_tmp, sizeof(password_tmp));
   sodium_memzero(&password_scalar, sizeof(password_scalar));
+  sodium_memzero(&sha, sizeof(sha));
+  sodium_memzero(&P, sizeof(P));
+  sodium_memzero(&mask, sizeof(mask));
 
   return 1;
 }
@@ -1176,11 +1181,19 @@ int SPAKE2_process_msg(struct spake2_ctx_st *ctx, uint8_t *out_key, size_t *out_
   *out_key_len = to_copy;
   ctx->state = spake2_state_key_generated;
 
-  /* 火漆 integration(三方审计十五轮 SWX-AUDIT-27):栈上密钥材料
-   * 用毕即清——dh_shared_encoded(DH 共享点编码)与 key(原始共享
-   * 密钥)的栈副本是取证残留面;调用方对 out_key 的清理职责不变 */
+  /* 火漆 integration(三方审计十五轮 SWX-AUDIT-27 + 十六轮清点
+   * 补全):栈上密钥材料用毕即清——dh_shared_encoded(DH 共享点
+   * 编码)与 key(原始共享密钥);sha(累计配对转录的 SHA-512 状态,
+   * 含 password_hash 分量)、Qstar/peers_mask/Q_ext/dh_shared(由
+   * 暗号标量与私标量派生的 EC 中间量)同属配对期敏感材料,一并
+   * 清零。调用方对 out_key 的清理职责不变 */
   sodium_memzero(dh_shared_encoded, sizeof(dh_shared_encoded));
   sodium_memzero(key, sizeof(key));
+  sodium_memzero(&sha, sizeof(sha));
+  sodium_memzero(&Qstar, sizeof(Qstar));
+  sodium_memzero(&peers_mask, sizeof(peers_mask));
+  sodium_memzero(&Q_ext, sizeof(Q_ext));
+  sodium_memzero(&dh_shared, sizeof(dh_shared));
 
   return 1;
 }

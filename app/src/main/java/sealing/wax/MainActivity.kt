@@ -43,7 +43,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -144,8 +143,11 @@ class MainActivity : ComponentActivity() {
          * 直调与 Dispatchers.IO 上的文件任务并发触碰同一 handle;
          * 异步化丢一次同步的安全前提由每消息先落盘高水位(38)+循环
          * 预支(36)兜底,进程被杀则回到未同步残余(预支段覆盖发送
-         * 侧,接收侧已即时落盘) */
-        lifecycleScope.launch(SessionManager.sessionDispatcher) {
+         * 侧,接收侧已即时落盘)。十六轮生命周期修正:挂进程级
+         * sessionScope 而非 Activity lifecycleScope——旋转/重建销毁
+         * Activity 不得取消排队中的同步,否则 dirty 历史/账本/改名/
+         * 填充设置丢失落盘时机 */
+        SessionManager.sessionScope.launch {
             SessionManager.syncNow(applicationContext)
         }
     }
