@@ -229,9 +229,14 @@ object Persistence {
 
     /** 台账记账(业务组合层,internal 供 JVM 单测直调):写盘失败时
      *  指纹进内存兜底,进程存活期间重放照拦(AUDIT-14 增补),残余
-     *  已入设计文档。 */
-    internal fun recordReplyAt(dir: File, fp: ByteArray) {
-        if (!recordReplyLedger(dir, fp)) {
+     *  已入设计文档。[syncDir] 注入目录同步实现(九轮 AUDIT-18):
+     *  生产默认 fsyncDir,测试模拟失败路径。 */
+    internal fun recordReplyAt(
+        dir: File,
+        fp: ByteArray,
+        syncDir: (File) -> Boolean = ::fsyncDir,
+    ) {
+        if (!recordReplyLedger(dir, fp, syncDir)) {
             memLedger.computeIfAbsent(dir.path) {
                 java.util.Collections.synchronizedSet(mutableSetOf())
             }.add(java.nio.ByteBuffer.wrap(fp))
@@ -267,9 +272,15 @@ object Persistence {
      *  走查时发现的缺陷);裁掉的半行=写了一半没写上的记录,与写
      *  失败残余同级。新建文件在内容 sync 后对父目录补 fsync(八轮
      *  SWX-AUDIT-16):fd.sync 只落内容不落目录项,断电可丢文件名,
-     *  "无记录"降级恰给首码重放窗口;仅新建时做,追加不重复。返回
-     *  是否落盘成功(失败不抛:调用方走内存兜底,照常配对)。 */
-    internal fun recordReplyLedger(dir: File, fp: ByteArray): Boolean {
+     *  "无记录"降级恰给首码重放窗口;仅新建时做,追加不重复。
+     *  [syncDir] 注入目录同步实现(九轮 AUDIT-18):生产默认
+     *  fsyncDir,测试模拟失败路径。返回是否落盘成功(失败不抛:
+     *  调用方走内存兜底,照常配对)。 */
+    internal fun recordReplyLedger(
+        dir: File,
+        fp: ByteArray,
+        syncDir: (File) -> Boolean = ::fsyncDir,
+    ): Boolean {
         val f = File(dir, "replies")
         val fresh = !f.exists()    /* 新建文件:记账后需补父目录 fsync */
         val wrote = runCatching {
@@ -287,7 +298,7 @@ object Persistence {
         if (!wrote) return false
         /* 目录项持久化失败按写失败降级:内存兜底接管;盘上其实已
          *  写成功时,查询内存+盘两路都能命中,无重复伤害 */
-        if (fresh && !fsyncDir(dir)) return false
+        if (fresh && !syncDir(dir)) return false
         return true
     }
 }

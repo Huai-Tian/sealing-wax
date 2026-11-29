@@ -1502,6 +1502,25 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   Os.fsync 在纯 JVM 单测退化为 no-op(真机不受影响),首建路径
   断言不误判写失败。C 核零改动。验证:assembleDebug、
   testDebugUnitTest 9/9、CTest 5/5、JniSmoke、vectors 逐字节不变
+* 三方审计九轮(2026-11,基线 f0b4507,复核八轮两处置获确认,新两条
+  SWX-AUDIT-17/18):①AUDIT-17 目录持久化链层级核实——fsyncDir
+  (门目录)只保目录内部条目(replies/counters 文件名),门目录
+  自身与 sessions/ 的目录项确无屏障;逐层推演后果:断电丢中间层
+  = 对象整体消失(信封与台账同目录同生死,会话列表按信封枚举即
+  不可见),等同删门/未建成,旧码对重建新门(新 UUID 新种子)
+  confirm 必败,不存在"台账空而门健在"的重放路径,与"清数据
+  重装"残余同级——核实结论关闭,入册 wire-spec,不加扩大加固
+  (审计明示"确认之后没有问题就应该关闭,而不是继续扩大问题
+  范围")。相邻观察顺手入册:writeEnvelope 零屏障(无 fd.sync、
+  无 rename 后目录 fsync),断电可丢刚保存的信封,属数据可靠性
+  (可用性)而非安全,留待独立批次,不混入审计轮。②AUDIT-18
+  目录 fsync 失败路径测试——recordReplyLedger/recordReplyAt 加
+  syncDir 默认参数注入点(生产默认 fsyncDir,零行为变化,不引
+  框架不加全局可变状态),新增 dirFsyncFailureDegradesToMemFallback
+  用例:首建+目录同步失败按写失败返回 false、盘上其实已写上
+  (文件层查询命中)、组合层内存兜底接管(两路查询皆命中)、他人
+  码不受影响,用例 9→10。C 核零改动。验证:assembleDebug、
+  testDebugUnitTest 10/10、CTest 5/5、JniSmoke、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

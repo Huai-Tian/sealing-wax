@@ -144,4 +144,19 @@ class PersistenceReplyLedgerTest {
         }
         assertFalse(Persistence.replySeenLedger(d, fp(n + 1)))
     }
+
+    @Test
+    fun dirFsyncFailureDegradesToMemFallback() {
+        /* SWX-AUDIT-18:首建台账目录 fsync 失败(注入假实现)——
+         * ①文件层按写失败返回 false;②盘上其实已写成功(文件层
+         * 查询命中);③组合层内存兜底接管(两路查询皆命中) */
+        val d = dir()
+        val fail = { _: File -> false }
+        assertFalse(Persistence.recordReplyLedger(d, fp(1), fail))
+        assertTrue(Persistence.replySeenLedger(d, fp(1)))    /* 盘上其实写上了 */
+        Persistence.recordReplyAt(d, fp(2), fail)             /* 组合层:失败进内存 */
+        assertTrue(Persistence.replySeenAt(d, fp(1)))         /* 盘上真记录 */
+        assertTrue(Persistence.replySeenAt(d, fp(2)))         /* 内存兜底记录 */
+        assertFalse(Persistence.replySeenAt(d, fp(3)))        /* 他人不受影响 */
+    }
 }
