@@ -77,6 +77,12 @@ object LangPacks {
             if (handle == 0L) continue
             val id = runCatching { WaxNative.packName(handle) }.getOrNull() ?: continue
             if (id.isBlank() || out.any { it.id == id }) continue   /* 同名包:内置优先 */
+            /* 流头路由位唯一(wire-spec §13.1 收录纪律):包 ID u16 定义,
+             * 线上流头只携带低 8 位;两包低 8 位相撞 = 流头校验无法区分
+             * 模型,收端错包解码只能靠贪心切分失败兜底。撞位包不收录
+             * (内置源先于导入源枚举,故导入包让位)。 */
+            val wire = WaxNative.packId(handle)
+            if (out.any { WaxNative.packId(it.handle) == wire }) continue
             out.add(Pack(id, handle))
         }
         selectedId = AppPrefs.readDisguise(context) ?: AppPrefs.DISGUISE_OFF

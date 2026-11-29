@@ -285,9 +285,10 @@ for i, w in enumerate(vocab_words):
     word_off[i + 1] = word_off[i] + len(w.encode('utf-8'))
 
 MAGIC = b'SWXP'
-PACK_ID = 0x07A1   # 中文(简体)包流头标识(12 位有效;语种名不带版本尾——
-                   # 未发布无历史包袱,名字即语种;将来模型迭代时按包 ID 纪律
-                   # 并列新包,见 README_AGENT §16.4)
+PACK_ID = 0x07A1   # 中文(简体)包 ID(u16;线上流头携带低 8 位 0xA1 路由位,
+                   # 收录断言低 8 位唯一,见 wire-spec §13.2 与 README_AGENT §16.4;
+                   # 语种名不带版本尾——未发布无历史包袱,名字即语种;将来模型
+                   # 迭代时按包 ID 纪律并列新包)
 body = bytearray()
 body += MAGIC
 body += struct.pack('<BBH', 2, 0, PACK_ID)      # ver, flags, 包 ID

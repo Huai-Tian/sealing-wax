@@ -380,6 +380,8 @@ void swx_pack_free(swx_pack *p)
     free(p);
 }
 
+/* 流头路由位 = 包 id 低 8 位(包内 id 为 u16,高 8 位不上线;
+ * 收录断言低 8 位唯一,见 wire-spec §13.2) */
 uint8_t swx_pack_id(const swx_pack *p)
 {
     return p == NULL ? 0 : (uint8_t) (p->id & 0xFF);
