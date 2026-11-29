@@ -889,6 +889,20 @@ static int test_state_roundtrip(void)
         CHECK(swx_session_import(&bad, blob, blob_len - 1, 1, 0) == SWX_E_IO);
         CHECK(swx_session_import(&bad, blob, blob_len + 1, 1, 0) == SWX_E_IO);
     }
+    /* fail-closed counters (2026-11 third-party audit): 0 = uninitialized
+     * or rolled-back segment, UINT64_MAX = increment would wrap — both are
+     * rejected, never silently restarted from 1 */
+    {
+        swx_session *bad = NULL;
+        CHECK(swx_session_import(&bad, blob, blob_len, 0, 0) == SWX_E_IO);
+        CHECK(bad == NULL);
+        CHECK(swx_session_import(&bad, blob, blob_len, UINT64_MAX, 0)
+              == SWX_E_IO);
+        CHECK(bad == NULL);
+        CHECK(swx_session_import(&bad, blob, blob_len, 1, UINT64_MAX)
+              == SWX_E_IO);
+        CHECK(bad == NULL);
+    }
     /* unknown suite -> explicit rejection, never wrong plaintext */
     {
         swx_session *bad = NULL;
@@ -1159,6 +1173,20 @@ static int test_file_padding_and_edges(void)
           == SWX_E_ARG);
     CHECK(swx_file_seal_begin(&se, a, meta, sizeof meta, 10,
                               SWX_FILE_PIECE_DEFAULT + 1, fp) == SWX_E_ARG);
+    /* file size domain (2026-11 third-party audit): the -1 wraparound that a
+     * signed jlong conversion can deliver must be rejected, not turned into
+     * an early-complete tiny-chunk-count sealer. Boundary is exact: the
+     * meta prefix (4 + meta_len) shares the chunk budget, so the largest
+     * acceptable file is the chunk domain minus the prefix. */
+    CHECK(swx_file_seal_begin(&se, a, meta, sizeof meta, UINT64_MAX, 0, fp)
+          == SWX_E_ARG);
+    CHECK(swx_file_seal_begin(&se, a, meta, sizeof meta,
+                              (uint64_t) UINT32_MAX * SWX_FILE_PIECE_DEFAULT
+                              - 4 - sizeof meta + 1, 0, fp) == SWX_E_ARG);
+    CHECK(swx_file_seal_begin(&se, a, meta, sizeof meta,
+                              (uint64_t) UINT32_MAX * SWX_FILE_PIECE_DEFAULT
+                              - 4 - sizeof meta, 0, fp) == SWX_OK);
+    swx_file_seal_free(se);
 
     /* fingerprint is stable across chunks and visible via last_frame */
     {

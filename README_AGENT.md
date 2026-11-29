@@ -1346,6 +1346,24 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   约束;pieces 区 i<pieces_cap;固定布局 memcpy 均在常量界内。
   wax_jni.cpp——上轮已审(pieces+i×stride 受 np≤256 约束,cap 均有
   C 层兜底)。此后新增不可信长度消费必须沿用整数偏移+前置验证纪律
+* 三方审计三轮(2026-11,审计基线 e090aa0,重心转向会话密钥生命周期/
+  重放防护/文件完整性):核心面静态检查全部通过——消息密钥 HKDF 绑定
+  方向+counter、AAD 绑定类型/套件/counter/指纹/片序(改串分片不可行)、
+  open_data 认证失败不推进 recv_hwm、乱序豁免限同指纹进行中消息
+  (have[idx] 拒重)、SPAKE2 角色绑定与 confirm 静态通过。两新发现
+  核实属实并修:①JNI fileSealBegin 的 jlong 有符号转换未拒负数
+  (Android 文件提供器对未知大小返回 -1 可回绕成 UINT64_MAX,总长回绕
+  令分片数算小、seal_done 提前真,产出不完整 .swx):三层纵深——
+  Kotlin require(size>=0) 已有、JNI 层 file_size<0 与 import 计数器
+  负数拒绝、C 层 file_seal_begin 总长域检查(单项与 4+meta+size 均
+  钳 UINT32_MAX×chunk_size,分片数恒落 uint32 域);②import 计数器
+  fail-closed:send_next==0(号段未初始化/持久层损坏回滚)旧版静默
+  恢复成 1 会重用旧号,MAX 令递增回绕——三者(含 recv_hwm==MAX)
+  一律 E_IO 拒绝不产生活会话,检查移至 session_alloc 前零泄漏;
+  swx_session.h 契约注释同步。测试:fail-closed 三用例 + 文件尺寸
+  边界三用例(含 -1 回绕拒、边界值精确含 meta 前缀)入 test_session;
+  CTest 5/5、JniSmoke、vectors 逐字节不变、assembleDebug 过。三方
+  清单剩余项(.swx 导入状态机/文件名处理/公共会话边界等)待其下轮
 
 ### 16.12 边界(§14 增补来源)
 

@@ -12,6 +12,7 @@
 #include "swx_session_internal.h"
 
 #include <sodium.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "spake2.h"
@@ -1012,6 +1013,19 @@ int swx_file_seal_begin(swx_file_sealer **se, swx_session *s,
         (uint64_t) meta_len + 4 + SWX_TAG_LEN >= chunk_size) {
         return SWX_E_ARG;
     }
+    /* 文件总长域检查(三方审计三轮):file_size 经 JNI 的 jlong 有符号转
+     * 换可携带负数回绕值(-1 → UINT64_MAX),4+meta+size 加法再回绕令
+     * total_chunks 算出极小值,seal_done 提前为真,产出不完整 .swx。
+     * 先单项钳 file_size(防左式加法自身回绕),再钳总长——上界
+     * UINT32_MAX×chunk_size 同时保证分片数落在 uint32 域内(远小于
+     * UINT64_MAX,加法安全);Kotlin 层 require(size>=0) 是第一道,
+     * 此为第三道纵深 */
+    if (file_size > (uint64_t) UINT32_MAX * chunk_size) {
+        return SWX_E_ARG;
+    }
+    if ((uint64_t) meta_len + 4 + file_size > (uint64_t) UINT32_MAX * chunk_size) {
+        return SWX_E_ARG;
+    }
 
     e = (swx_file_sealer *) sodium_malloc(sizeof *e);
     if (e == NULL) {
@@ -1219,6 +1233,14 @@ int swx_session_import(swx_session **out,
          (thresh & 3u) != 0)) {
         return SWX_E_IO;
     }
+    /* 计数器 fail-closed(三方审计三轮):send_next==0 属号段未初始化或
+     * 持久层损坏回滚,静默恢复成 1 会重用旧号(重用号破坏防重放,跳号
+     * 无害但回滚不是跳号);MAX 令下一次递增回绕到 0(counter 永不为 0
+     * 的约束被破);recv_hwm==MAX 同属损坏。三者一律拒,不产生活会话;
+     * 检查在 session_alloc 之前,拒绝路径零分配零泄漏 */
+    if (send_next == 0 || send_next == UINT64_MAX || recv_hwm == UINT64_MAX) {
+        return SWX_E_IO;
+    }
 
     if ((ret = session_alloc(&s)) != SWX_OK) {
         return ret;
@@ -1230,7 +1252,7 @@ int swx_session_import(swx_session **out,
     s->pad_threshold = thresh;
     memcpy(s->session_key, in + 12, 32);
     s->sas[0] = '\0';    /* prk is gone; SAS exists only at pairing time */
-    s->send_next = send_next == 0 ? 1 : send_next;    /* 0 is never used */
+    s->send_next = send_next;
     s->recv_hwm = recv_hwm;
     *out = s;
     return SWX_OK;

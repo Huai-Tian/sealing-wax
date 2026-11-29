@@ -433,9 +433,15 @@ Java_sealing_wax_bridge_WaxNative_importState(JNIEnv *env, jclass,
     if (buf == NULL) {
         return 0;
     }
+    /* jlong 有符号转 uint64 前先拒负数(三方审计三轮):-1 会回绕成
+     * UINT64_MAX,即号段回滚/损坏,属 fail-closed 拒绝面 */
+    if (send_next < 0 || recv_hwm < 0) {
+        env->ReleaseByteArrayElements(blob, buf, JNI_ABORT);
+        throw_swx(env, SWX_E_ARG);
+        return 0;
+    }
     ret = swx_session_import(&s, (const uint8_t *) buf, (size_t) len,
-                             (uint64_t) send_next, (uint64_t) recv_hwm);
-    env->ReleaseByteArrayElements(blob, buf, JNI_ABORT);
+                             (uint64_t) send_next, (uint64_t) recv_hwm);    env->ReleaseByteArrayElements(blob, buf, JNI_ABORT);
     if (ret != SWX_OK) {
         throw_swx(env, ret);
         return 0;
@@ -485,6 +491,15 @@ Java_sealing_wax_bridge_WaxNative_fileSealBegin(JNIEnv *env, jclass, jlong h,
     int ret;
 
     if (meta_buf == NULL) {
+        return 0;
+    }
+    /* jlong 有符号转 uint64 前先拒负数(三方审计三轮):Android 文件
+     * 提供器可能对未知大小返回 -1(OpenableColumns.SIZE 或 descriptor
+     * length),直接转换回绕成 UINT64_MAX 令 C 层溢出(Kotlin 层
+     * require(size>=0) 是第一道,此处第二道,C 层域检查第三道) */
+    if (file_size < 0) {
+        env->ReleaseByteArrayElements(meta, meta_buf, JNI_ABORT);
+        throw_swx(env, SWX_E_ARG);
         return 0;
     }
     ret = swx_file_seal_begin(&se, (swx_session *) (intptr_t) h,

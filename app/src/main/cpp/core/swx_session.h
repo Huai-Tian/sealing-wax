@@ -206,7 +206,10 @@ int swx_session_export(const swx_session *s,
 
 /* Restores an established session; counters come from the caller (send_next
  * may legitimately jump forward — skipping numbers is harmless, reusing
- * them is not). Corrupted blobs yield SWX_E_IO, never a live session. */
+ * them is not). Fail-closed counters (2026-11 third-party audit): send_next
+ * of 0 (uninitialized/rolled-back counter segment) or UINT64_MAX, or
+ * recv_hwm of UINT64_MAX, are rejected with SWX_E_IO — never silently
+ * restarted from 1. Corrupted blobs yield SWX_E_IO, never a live session. */
 int swx_session_import(swx_session **out,
                        const uint8_t *in, size_t in_len,
                        uint64_t send_next, uint64_t recv_hwm);
