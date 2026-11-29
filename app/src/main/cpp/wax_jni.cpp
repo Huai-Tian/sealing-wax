@@ -414,10 +414,16 @@ Java_sealing_wax_bridge_WaxNative_exportState(JNIEnv *env, jclass, jlong h)
     int ret = swx_session_export((const swx_session *) (intptr_t) h,
                                  blob, sizeof blob, &len);
     if (ret != SWX_OK) {
+        /* 栈上密钥副本:异常路径亦清(三方审计二十七轮) */
+        sodium_memzero(blob, sizeof blob);
         throw_swx(env, ret);
         return NULL;
     }
-    return to_bytes(env, blob, len);
+    jbyteArray out = to_bytes(env, blob, len);
+    /* 栈上密钥副本复制到 Java 后即清(二十七轮):blob 含会话密钥,
+     *  返回后栈帧复用前不清则残留至被覆盖 */
+    sodium_memzero(blob, sizeof blob);
+    return out;
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -474,6 +480,9 @@ Java_sealing_wax_bridge_WaxNative_flipStateRole(JNIEnv *env, jclass,
     } else {
         out = to_bytes(env, copy, (size_t) len);
     }
+    /* 含密钥的堆副本释放前清零(三方审计二十七轮):普通 free 不擦
+     *  内容,堆块复用前密钥残留 */
+    sodium_memzero(copy, (size_t) (len > 0 ? len : 1));
     free(copy);
     return out;
 }

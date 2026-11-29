@@ -348,8 +348,12 @@ object SessionManager {
          * 计数器拒绝打开——静默初始化成 [1,0] 会把防重放高水位清零,
          * 旧密文重放全过 AEAD;保存顺序已倒置(计数器先于信封落盘),
          * "信封存在而计数器缺失"只可能是损坏态 */
-        val c = Persistence.readCounters(context, id)
-            ?: error("计数器状态缺失或损坏")
+        val c = Persistence.readCounters(context, id) ?: run {
+            /* 信封已解开=stateBlob 持密钥,fail-closed 拒开前先清
+             *  (二十七轮,对齐 freeConversation 纪律) */
+            s.stateBlob.fill(0)
+            error("计数器状态缺失或损坏")
+        }
         handle = WaxNative.importState(s.stateBlob, c[0], c[1])
         saved = s
         /* 摘要打开即自愈(十七轮 AUDIT-47):打开必解完整信封,顺手以
@@ -448,7 +452,10 @@ object SessionManager {
             }
         }
         s.ledger.addAll(liveLedger)
-        liveLedger.clear()
+        /* 账本事务(三方审计二十七轮):清空移到保存成功后——此前
+         *  clear() 在计数器/信封写入之前,写失败后重试保存=文件
+         *  气泡被跳过(fileHash!=null 不进 history)+账本已空=
+         *  保存出缺失文件账本的会话;移后则失败重试账本原样可再存 */
         /* 事务式保存(三方审计五轮 SWX-AUDIT-07):计数器先于信封落盘——
          * 崩溃在两写之间只可能留下"有计数器无信封"的孤儿目录(会话
          * 列表按信封枚举,不可见,无害);反向顺序会留下"信封在而计数
@@ -460,6 +467,7 @@ object SessionManager {
          * 覆写(≥ next-unused,同样安全) */
         Persistence.writeCounters(context, s.id, c[0] + PREPAY, c[1])
         Persistence.saveSession(context, s)
+        liveLedger.clear()    /* 保存成功才清空(二十七轮账本事务) */
         prepaidEnd = c[0] + PREPAY
         saved = s
         dirty = false
@@ -471,6 +479,9 @@ object SessionManager {
             WaxNative.freeSession(handle)
         }
         handle = 0
+        /* 保存态密钥副本用毕即清(三方审计二十七轮):stateBlob 含会话
+         *  密钥,只丢引用等 GC 与 renameSession 的 finally 纪律不一致 */
+        saved?.stateBlob?.fill(0)
         saved = null
         prepaidEnd = 0
         dirty = false
@@ -741,14 +752,16 @@ object SessionManager {
     }
 
     /** 解密暂存残留清扫(三方审计十五轮 SWX-AUDIT-35;十六轮后续
-     *  C 项根治后仅收旧残留):明文暂存已由"核验与交付分离"根治
-     *  (小文件内存快路/大文件先核后写,见 decryptSwx 后的交付快路
-     *  组件),新代码不再产生 swxout*.tmp;保留本清扫是为回收老版本
-     *  升级前残留在盘上的明文暂存(升级即清,此后无源)。不写任何
-     *  日志(反持久化)。 */
+     *  C 项根治后仅收旧残留;二十七轮扩展收件快照):明文暂存已由
+     *  "核验与交付分离"根治,新代码不再产生 swxout*.tmp(保留清扫
+     *  收老版本升级残留);swxin*.tmp 是收件第一步复制的密文快照
+     *  (二十七轮补清扫:进程被杀/重启后残留,是密文非明文泄漏,
+     *  但长期保留用户导入的密文与大小元数据、积占缓存,启动收
+     *  之)。不写任何日志(反持久化)。 */
     fun clearDecryptStaging(context: Context = ctx()) {
         context.cacheDir.listFiles { f ->
-            f.isFile && f.name.startsWith("swxout") && f.name.endsWith(".tmp")
+            f.isFile && f.name.endsWith(".tmp") &&
+                (f.name.startsWith("swxout") || f.name.startsWith("swxin"))
         }?.forEach { it.delete() }
     }
 
@@ -875,13 +888,17 @@ object SessionManager {
                 ((pt[1].toInt() and 0xff) shl 16) or
                 ((pt[2].toInt() and 0xff) shl 8) or
                 (pt[3].toInt() and 0xff)
-            require(metaLen in 1..pt.size - 4) { "SWX_E_META" }
+            /* 协议上限对齐(二十七轮):发送端限 SWX_FILE_META_MAX,
+             *  接收端同限,防恶意认证对端超大元数据 */
+            require(metaLen in 1..minOf(pt.size - 4, FILE_META_MAX)) { "SWX_E_META" }
             runCatching {
                 val mo = JSONObject(String(pt, 4, metaLen, Charsets.UTF_8))
                 FileMeta(mo.getString("name"), mo.getLong("size"))
             }.getOrElse { error("SWX_E_META") }
         } finally {
             WaxNative.freeSession(scratch)
+            /* 导出 blob 含会话密钥,用毕即清(二十七轮) */
+            blob.fill(0)
         }
         return meta
     }
@@ -949,7 +966,8 @@ object SessionManager {
                         ((pt[1].toInt() and 0xff) shl 16) or
                         ((pt[2].toInt() and 0xff) shl 8) or
                         (pt[3].toInt() and 0xff)
-                    require(metaLen in 1..pt.size - 4) { "SWX_E_META" }
+                    /* 协议上限对齐(二十七轮):与 peekSwxMeta 同限 */
+                    require(metaLen in 1..minOf(pt.size - 4, FILE_META_MAX)) { "SWX_E_META" }
                     val m = runCatching {
                         val mo = JSONObject(String(pt, 4, metaLen, Charsets.UTF_8))
                         FileMeta(mo.getString("name"), mo.getLong("size"))
@@ -988,18 +1006,28 @@ object SessionManager {
                 onProgress(written)
             }
             out.flush()
+            /* 尾部记账并入 try(二十七轮):finally 的 blob 清零覆盖
+             *  全部退出路径(记账失败亦清),return 经 finally 照常 */
+            val m = meta ?: error("SWX_E_EMPTY")
+            require(expectedIdx == total) { "SWX_E_TRUNCATED" }
+            require(remaining == 0L) { "SWX_E_TRUNCATED" }
+            if (fileSeen(hash)) return null    /* re-import: export again, no new entry */
+            val entry = LedgerEntry(m.name, hash, fp, m.size, DIR_RECEIVED, counter,
+                                    System.currentTimeMillis())
+            recordLedger(entry)
+            return fileUi(entry)
         } finally {
             WaxNative.freeSession(scratch)
+            /* 导出 blob 含会话密钥,用毕即清(二十七轮) */
+            blob.fill(0)
         }
-        val m = meta ?: error("SWX_E_EMPTY")
-        require(expectedIdx == total) { "SWX_E_TRUNCATED" }
-        require(remaining == 0L) { "SWX_E_TRUNCATED" }
-        if (fileSeen(hash)) return null    /* re-import: export again, no new entry */
-        val entry = LedgerEntry(m.name, hash, fp, m.size, DIR_RECEIVED, counter,
-                                System.currentTimeMillis())
-        recordLedger(entry)
-        return fileUi(entry)
     }
+
+    /** 文件元数据长度上限(对齐 swx_common.h SWX_FILE_META_MAX,三方
+     *  审计二十七轮):发送端 C 层拒绝超限,接收端两入口此前只查
+     *  pt.size 边界,持密钥恶意对端可造超大元数据(异常大 JSON 与
+     *  文件名传给系统创建界面);两端同限。 */
+    internal const val FILE_META_MAX = 4096
 
     /** 文件末片填充校验(三方审计十六轮 AUDIT-43,internal 供 JVM
      *  单测直调):发送端把含文件末字节的片补齐到 8MiB 桶,形态

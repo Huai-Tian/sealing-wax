@@ -2012,6 +2012,35 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   走 compose 状态无 Toast。C 核零改动。验证:assembleDebug、
   testDebugUnitTest 24/24、CTest 5/5、JniSmoke ALL PASSED、
   vectors 逐字节不变
+* 三方审计二十七轮(2026-11,基线 feb85da,公共会话/持久化/JNI 状态
+  导出专项,九项分级处置,所有者裁决按分级方案):**本轮实修六项**。
+  ①**saveLiveAs 账本事务(本轮最重要,数据完整性)**:liveLedger.
+  clear() 原在计数器/信封写入之前,写失败后重试保存=文件气泡被
+  跳过+账本已空=保存出缺失文件账本的会话——clear 移到保存成功
+  后,失败重试账本原样可再存。②**接收端元数据 4096 上限**:发送
+  端 C 层限 SWX_FILE_META_MAX,接收端两入口只查 pt.size 边界,
+  持密钥对端可造超大元数据——FILE_META_MAX 常量对齐,两入口
+  minOf(pt.size-4, 4096) 同限。③**freeConversation 清 stateBlob**
+  (只丢引用等 GC,与 renameSession 纪律不一致)+openSaved 计数器
+  fail-closed 拒开前先清。④**exportState JNI 栈副本双路清零**
+  (成功复制后+异常路径均 sodium_memzero,blob 含会话密钥)。
+  ⑤**flipStateRole 堆副本释放前清零**(普通 free 不擦内容)+
+  peekSwxMeta/decryptSwx 的导出 blob finally fill(0)(decryptSwx
+  尾部记账并入 try 令清零覆盖全部退出路径)。⑥**swxin*.tmp 收件
+  快照启动清扫**(密文非明文泄漏,但残留用户导入密文与大小元数据,
+  clearDecryptStaging 扩展覆盖)。**入册两项**:种子单独泄露的
+  离线暗号验证推论(T=xP+wM,种子→xP+邀请码公开 T=候选暗号离线
+  验证,严于原"种子+暗号同泄"口径,公共门暗号应高熵,入 wire-spec
+  §2 代价段);SPAKE2 固定标量维持"需独立证明"入册(审计自查
+  修正:RFC 9588 离线字典条件不适用单一暗号模型,结论与既有
+  入册一致)。**列将来项两项(所有者裁决单列)**:native 明文
+  缓冲统一清零(open_text scratch/openText/openFrame/openFileFrame
+  的 pt,多路径大扫除);Kotlin 明文 ByteArray 多处清理(sealText/
+  openPasted/decryptHistoryEntry/decryptSwx/配对暗号 toByteArray,
+  与 §12 既有边界重叠度高,密钥副本优先已本轮清完,明文批次
+  单独做)。C 核改动=wax_jni.cpp 两处清零(行为不变)。验证:
+  assembleDebug、testDebugUnitTest 24/24、CTest 5/5(host 重建)、
+  JniSmoke ALL PASSED、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

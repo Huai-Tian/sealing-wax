@@ -110,9 +110,8 @@ class MainActivity : ComponentActivity() {
         SessionManager.appContext = applicationContext
         /* 上次遗留的分享暂存清掉;密文缓存不该比会话活得更久 */
         SessionManager.clearShareStaging()
-        /* 解密暂存残留清扫(十五轮 AUDIT-35;十六轮后续 C 项根治后仅收
-         *  旧残留):收件已改核验与交付分离,新代码不再产生明文暂存,
-         *  这里只回收老版本升级前留在盘上的 swxout*.tmp */
+        /* 解密暂存与收件快照残留清扫(十五轮 AUDIT-35;十六轮 C 项
+         *  根治后收旧残留;二十七轮扩展 swxin*.tmp 收件密文快照) */
         SessionManager.clearDecryptStaging()
         /* 启动孤儿清扫(十三轮审计建议C,十四轮 AUDIT-24 收口):无信封
          *  的 session 目录(崩溃残留/删除清理失败残留)不可见且不会再
