@@ -763,16 +763,19 @@ fun ChatScreen(
                     onClick = {
                         val finalName =
                             name.ifBlank { context.getString(R.string.unnamed_session) }
-                        /* 会话串行调度器(AUDIT-37 完整版) */
+                        /* 会话串行调度器(AUDIT-37 完整版)。Toast 必须
+                         * 主线程(真机反馈 2026-11:留在 IO 线程无
+                         * Looper,保存成功后闪退,Can't toast on a
+                         * thread that has not called Looper.prepare) */
                         scope.launch(SessionManager.sessionDispatcher) {
                             SessionManager.saveLiveAs(finalName, context)
                             withContext(Dispatchers.Main) {
                                 saveNowOpen = false
                                 onLiveSaved?.invoke(finalName)
+                                Toast.makeText(
+                                    context, context.getString(R.string.saved_toast), Toast.LENGTH_SHORT,
+                                ).show()
                             }
-                            Toast.makeText(
-                                context, context.getString(R.string.saved_toast), Toast.LENGTH_SHORT,
-                            ).show()
                         }
                     },
                 ) { Text(stringResource(R.string.save_btn)) }
@@ -806,7 +809,8 @@ fun ChatScreen(
                 TextButton(
                     onClick = {
                         /* 会话串行调度器(AUDIT-37 完整版):保存+退出
-                         * 同队列顺序执行 */
+                         * 同队列顺序执行。Toast 同回主线程(真机反馈
+                         * 2026-11,与点题保存同款闪退) */
                         scope.launch(SessionManager.sessionDispatcher) {
                             SessionManager.saveLiveAs(
                                 name.ifBlank { context.getString(R.string.unnamed_session) }, context,
@@ -815,10 +819,10 @@ fun ChatScreen(
                             withContext(Dispatchers.Main) {
                                 saveDialog = false
                                 onExit()
+                                Toast.makeText(
+                                    context, context.getString(R.string.saved_toast), Toast.LENGTH_SHORT,
+                                ).show()
                             }
-                            Toast.makeText(
-                                context, context.getString(R.string.saved_toast), Toast.LENGTH_SHORT,
-                            ).show()
                         }
                     },
                 ) { Text(stringResource(R.string.save_btn)) }

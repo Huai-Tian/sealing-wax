@@ -1975,6 +1975,19 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   >= 4) 先拒再读。C 核零改动。验证:assembleDebug、
   testDebugUnitTest 24/24、CTest 5/5、JniSmoke ALL PASSED、
   vectors 逐字节不变
+* **2026-11 保存闪退修复**(真机反馈,logcat 实锤):点题保存/
+  退出保存两处,saveLiveAs 在 sessionDispatcher 队列执行成功
+  (信封落盘,重开 app 会话完好),但 saved_toast 的
+  Toast.makeText 留在 IO 工作线程(无 Looper)执行,抛
+  "Can't toast on a thread that has not called
+  Looper.prepare()" 闪退(AUDIT-37 互斥改造的回归:整块代码
+  搬进队列时 Toast 没跟 withContext(Dispatchers.Main) 回主
+  线程)。修复=两处 Toast 移入主线程块(与弹窗关闭/导航同块);
+  全仓排查其余 Toast(封缄/收件/读名失败、输入超限、MainActivity
+  改删)均在主线程 lambda 主体,安全;PublicSessionScreen 错误
+  走 compose 状态无 Toast。C 核零改动。验证:assembleDebug、
+  testDebugUnitTest 24/24、CTest 5/5、JniSmoke ALL PASSED、
+  vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 
