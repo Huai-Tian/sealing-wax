@@ -43,7 +43,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -111,12 +110,15 @@ class MainActivity : ComponentActivity() {
         SessionManager.appContext = applicationContext
         /* 上次遗留的分享暂存清掉;密文缓存不该比会话活得更久 */
         SessionManager.clearShareStaging()
-        /* 启动孤儿清扫(十三轮审计建议C):无信封的 session 目录
-         *  (崩溃残留/删除清理失败残留)不可见且不会再变合法,
-         *  启动时回收;在 IO 线程执行避免启动卡顿 */
-        lifecycleScope.launch(Dispatchers.IO) {
-            Persistence.clearOrphanSessions(applicationContext)
-        }
+        /* 启动孤儿清扫(十三轮审计建议C,十四轮 AUDIT-24 收口):无信封
+         *  的 session 目录(崩溃残留/删除清理失败残留)不可见且不会再
+         *  变合法,启动时回收。**onCreate 主线程直接调用**——不进
+         *  异步 IO 协程:异步清扫与 UI 创建路径交叠时,扫描到"刚
+         *  mkdirs 还没写信封"的目录会误判孤儿删除(竞态窗口);
+         *  主线程串行调用令清扫在时序上先于一切 UI 操作,竞态结构
+         *  不可能存在(合项目主线程串行哲学,openSaved/listSessions
+         *  同款先例;量级=几十目录 listFiles+exists,毫秒级) */
+        Persistence.clearOrphanSessions(applicationContext)
 
         setContent {
             SealingWaxTheme {

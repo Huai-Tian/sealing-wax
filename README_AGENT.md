@@ -1629,6 +1629,29 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   JVM 单测,靠 recordReplyAt 返回值断言+结构顺序覆盖)。C 核零
   改动。验证:assembleDebug、testDebugUnitTest 14/14、CTest 5/5、
   JniSmoke、vectors 逐字节不变
+* 三方审计十四轮(2026-11,基线 1398d04,复核十三轮+新一条
+  SWX-AUDIT-24)。十三轮复核:A/B/C 三项均获实质落实确认,三态
+  拆层(FULL/CONTENT_ONLY/FAILED,内容失败与目录项确认不混谈)
+  获好评,预记账失败拒配对被认可为更符合"记账即消费"安全不变
+  量;CONTENT_ONLY 配对照常+标记链+内存兜底、FAILED 拒配对+
+  内存台账继续拦重复码、armedGateId 保留(磁盘恢复后原地再战,
+  烧码重贴按 E_REPLAY)的恢复路径获认可。**AUDIT-24 清扫与创建
+  的并发竞态**:十三轮清扫进了异步 IO 协程,与 UI 创建路径交叠
+  时,扫描到"刚 mkdirs 还没写信封"的目录会误判孤儿删除(审计
+  时间线 T1-T5 成立)。所有者裁决方案一(结构消除,审计亦倾向):
+  清扫改 onCreate 主线程直接调用(删异步包装)——时序上先于一切
+  UI 操作,竞态结构不可能存在;合项目主线程串行哲学(openSaved/
+  listSessions 主协程读信封解密同款先例),量级几十目录毫秒级。
+  结构消除优于时序测试:并发不存在即无测试对象,不新增用例。
+  备选否决理由入册:方案二进程内锁(时序测试无法确定性构造,
+  引入锁结构)、方案三创建中标记(可测但引入第二并发机制与
+  mark/unmark 配对义务)。附带两点入册:①mkdirs 返回值不检查=
+  既有 fail-fast(目录创建失败时 FileOutputStream 构造即抛,UI
+  如实报错);②fsyncDir(sessionsRoot) 失败降级语义维持九轮
+  AUDIT-17 论证(尽力而为,丢失=对象整体消失无回退面,
+  writeEnvelope 依赖 Tink/Keystore 无法 JVM 直测)。C 核零改动。
+  验证:assembleDebug、testDebugUnitTest 14/14、CTest 5/5、
+  JniSmoke、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 
