@@ -86,9 +86,13 @@ object Persistence {
     fun readSession(context: Context, id: String): SavedSession? =
         runCatching { SavedSession.fromJson(id, readEnvelope(context, id)) }.getOrNull()
 
+    /** 主信封=事务提交点(二十八轮审计):信封写成功即保存成立,
+     *  摘要是可重建缓存,写失败不得把已提交的保存伪装成失败
+     *  (此前摘要硬抛→UI 报保存失败→重试创建第二个会话目录,
+     *  首页出现重复会话;对齐 AUDIT-50 派生缓存原则)。 */
     fun saveSession(context: Context, s: SavedSession) {
         writeEnvelope(context, s.id, s.toJson().toString().toByteArray(Charsets.UTF_8))
-        writeSummary(context, s.id, summaryOf(s))
+        runCatching { writeSummary(context, s.id, summaryOf(s)) }
     }
 
     /* ---- 公共会话 (§5/§15): same envelope layout, kind-discriminated.
@@ -111,9 +115,10 @@ object Persistence {
             PublicSession.fromJson(id, o)
         }.getOrNull()
 
+    /** 同 [saveSession]:主信封=事务提交点,摘要尽力而为。 */
     fun savePublicSession(context: Context, p: PublicSession) {
         writeEnvelope(context, p.id, p.toJson().toString().toByteArray(Charsets.UTF_8))
-        writeSummary(context, p.id, summaryOf(p))
+        runCatching { writeSummary(context, p.id, summaryOf(p)) }
     }
 
     /** 公共门重命名(二十一轮 AUDIT-68 收敛到层):改名只该动 name,
