@@ -1423,6 +1423,35 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   runCatching 失败分支,UI 兼容);C 核零改动故 CTest/JniSmoke/vectors
   不受影响。三方预告下轮:公共会话多客户隔离/静态邀请码生命周期/
   删除公共会话后客户会话的密钥独立性
+* 三方审计六轮(2026-11,基线 82d4ba1,公共会话静态门码攻击链+工程
+  加固清单):核心发现 **SWX-AUDIT-11** 实锤:公共门静态邀请码恒等
+  复现同一邀请份额(armPublicSession 同种子重武装),攻击者录下旧
+  客户的回复码与历史密文,门主重新武装后重放旧回复码即通过 finish
+  confirm 校验,重新导出旧会话密钥;新会话对象 recv_hwm=0,旧密文
+  counter>0 过重放门且 AEAD 有效,历史消息被重新接受。host 回归测试
+  test_public_reply_replay_evidence 两幕剧本钉住攻击链(断言"接受"
+  即证据;防线在平台层,C 核行为按设计不变)。同轮审计通过:多客户
+  隔离/删除公共会话后客户会话密钥独立/静态码生命周期其余面。所有者
+  裁决:保留静态门码产品模型(功能不变,码长期有效),平台层补
+  **门级回复码消费台账**:Persistence 为每扇公共门记录已接受回复码
+  的 16B BLAKE2b-256 载荷指纹(sessions/<id>/replies,16B/条 append,
+  删门随删目录),completeInvite 在公共门分支 finish 前查指纹、见过
+  即拒(SWX_E_REPLAY)、finish 成功后追加;armedGateId 标记区分公共门
+  与普通配对,普通配对不受影响,成功 finish 后即清(门禁运行时
+  零驻留)。拒旧不误新:每位客户回复码含 32B 当场 CSPRNG 份额,新码
+  撞旧指纹概率 2^-256 级;错码重试确定性失败不入账(finish 成功才
+  记)。残余三条入册:截获未消费码抢先重放仅造配对幻影(无对应
+  密钥,密钥在客户 SPAKE2 标量里,造不出真消息);门主清数据重装
+  即台账消失,设备迁移残余(与反持久化一致);台账写失败(磁盘满)
+  静默放行照常配对,不写任何日志(logcat 本身是落盘,与反持久化
+  冲突,所有者裁决)。**Log 清理**:全 Kotlin 层 10 处 Log.w 调用
+  +4 个 import 清零(反持久化纪律:错误提示全走既有 Toast/文案路径,
+  细节不落盘)。工程加固三项(SWX-REC-01/02/03):writeCounters
+  持久化屏障(fd.sync() 后 rename,目录 fsync 尽力而为);收件失败
+  清理 SAF 目标(空/半成品文件不留);取消目标选择即清私有快照。
+  REC-04 回归测试即上述 evidence 测试。C 核零改动(台账是平台层
+  职责,正确分层)。验证:assembleDebug、CTest 5/5、JniSmoke、
+  vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

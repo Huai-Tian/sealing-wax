@@ -10,7 +10,6 @@
  */
 package sealing.wax.ui
 
-import android.util.Log
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -77,7 +76,6 @@ fun PublicSessionScreen(
         runCatching { SessionManager.armPublicSession(context, id) }
             .onSuccess { code = it }
             .onFailure {
-                Log.w("SealingWax", "armPublicSession failed", it)
                 loadError = context.getString(R.string.home_load_failed)
             }
     }
@@ -95,7 +93,6 @@ fun PublicSessionScreen(
         runCatching { SessionManager.completeInvite(t) }
             .onSuccess { onClientPaired() }
             .onFailure { e ->
-                Log.w("SealingWax", "completeInvite failed", e)
                 error = when (e.message) {
                     "SWX_E_CRYPTO" -> context.getString(R.string.pair_reply_mismatch)
                     "SWX_E_STATE" -> context.getString(R.string.pair_state_error_new)

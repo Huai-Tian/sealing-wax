@@ -14,7 +14,6 @@ package sealing.wax.ui
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
-import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -223,7 +222,6 @@ fun ChatScreen(
                 )
             } catch (e: Exception) {
                 busy = null
-                Log.w("SealingWax", "seal file failed", e)
                 Toast.makeText(
                     context,
                     SessionManager.stableError(context.getString(R.string.err_seal_failed), e),
@@ -268,7 +266,10 @@ fun ChatScreen(
                 ).show()
             } catch (e: Exception) {
                 busy = null
-                Log.w("SealingWax", "decrypt swx failed", e)
+                /* 发布失败清理目标(SWX-REC-02):CreateDocument 已在目标位
+                 * 置造出文件,解密或复制任一失败都删掉,不给用户留下空/
+                 * 半成品;SAF delete 对自建文档有效,失败静默(尽力而为) */
+                runCatching { context.contentResolver.delete(uri, null, null) }
                 Toast.makeText(
                     context,
                     SessionManager.stableError(context.getString(R.string.err_decrypt_failed), e),
@@ -278,6 +279,12 @@ fun ChatScreen(
                 staging.delete()
                 src.delete()
             }
+        } else {
+            /* 取消目标选择(SWX-REC-03):立即清理私有快照,不留滞留件;
+             * hash 状态一并复位 */
+            src?.delete()
+            pendingSwx = null
+            swxHash = null
         }
     }
 
@@ -313,7 +320,6 @@ fun ChatScreen(
                 snap?.delete()
                 pendingSwx = null
                 swxHash = null
-                Log.w("SealingWax", "inspect swx failed", e)
                 Toast.makeText(
                     context,
                     SessionManager.stableError(context.getString(R.string.err_read_failed), e),

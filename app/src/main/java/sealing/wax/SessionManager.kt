@@ -85,7 +85,8 @@ object SessionManager {
     private fun str(id: Int, vararg args: Any): String = ctx().getString(id, *args)
 
     /** 稳定错误码上屏(§9):SWX_E_* 代码随本地化前缀附出;其余异常
-     *  只出前缀,细节进日志,绝不上屏。 */
+     *  只出前缀,绝不上屏。细节也不落任何日志(反持久化:logcat 本身
+     *  是落盘,三方六轮已清理全部日志调用)。 */
     fun stableError(prefix: String, e: Throwable): String =
         e.message?.takeIf { it.startsWith("SWX_E_") }?.let { "$prefix($it)" } ?: prefix
 
@@ -123,6 +124,12 @@ object SessionManager {
     var sas: String? = null
         private set
 
+    /** 公共门武装标记(三方审计六轮 SWX-AUDIT-11):非 null 表示当前
+     *  配对 ctx 属于某扇公共门(armPublicSession 置位,成功 finish 与
+     *  freeConversation 清除),是门级回复码台账的键。普通配对流程
+     *  (startInvite/startJoin)恒为 null,不受台账影响。 */
+    private var armedGateId: String? = null
+
     /* ---- pairing (§5; PAKE 暗号认证; 语种外衣 §16.5/16.6) ---- */
 
     /* 出站配对码族:选中语种时载荷穿伪装外衣,否则 base64 现状。同一
@@ -152,8 +159,37 @@ object SessionManager {
         check(pairing && handle != 0L) { "配对流程状态错误" }
         val repWire = LangPacks.undressPair(ctx(), replyText.trim(), PAIR_REPLY_LEN)
             ?: throw IllegalStateException("SWX_E_FORMAT")
-        WaxNative.finish(handle, b64e(repWire))
+        /* 门级回复码台账(SWX-AUDIT-11):公共门 finish 前查指纹、见过
+         *  即拒、成功后记账。静态门码恒等复现旧邀请份额,录下的旧回复
+         *  码本可重放通过 finish 重新导出旧会话密钥;能重放的码必然
+         *  配对成功过(台账里有),拒旧不误新:每个客户回复码含 32B
+         *  当场 CSPRNG 份额,新码撞上旧指纹概率 2^-256 级。错码重试
+         *  确定性失败不入账(finish 成功才记),写失败照常配对(静默,
+         *  残余入设计文档)。 */
+        val gate = armedGateId
+        if (gate != null) {
+            val fp = replyFingerprint(repWire)
+            if (Persistence.replySeen(ctx(), gate, fp)) {
+                throw IllegalStateException("SWX_E_REPLAY")
+            }
+            WaxNative.finish(handle, b64e(repWire))
+            Persistence.recordReply(ctx(), gate, fp)
+            armedGateId = null    /* 门禁运行时零驻留(§15) */
+        } else {
+            WaxNative.finish(handle, b64e(repWire))
+        }
         sas = WaxNative.sas(handle)
+    }
+
+    /** 回复码载荷指纹(BLAKE2b-256 取前 16B,与 inspectSwx 同款流式
+     *  散列):台账键。对 undress 出的 64B 载荷计算,同一码在任何
+     *  伪装外衣下指纹恒同(外衣是层皮,载荷是体)。 */
+    private fun replyFingerprint(wire: ByteArray): ByteArray {
+        val hh = WaxNative.hashCreate()
+        WaxNative.hashUpdate(hh, wire, 0, wire.size)
+        val digest = WaxNative.hashFinal(hh)
+        WaxNative.hashFree(hh)
+        return digest.copyOf(16)
     }
 
     fun sas(): String = WaxNative.sas(handle)
@@ -197,7 +233,8 @@ object SessionManager {
     /** 打开即武装:种子派生的标准 inviter 会话 + 恒等静态邀请码(44 字符,
      *  与核心层 swx_session_invite_seeded 对应)。已有 live(对话或配对)
      *  先释放——门禁屏与其他屏互斥,同既有配对入口的语义。
-     *  粘贴客户回复码走 completeInvite(finish);成功后 armed ctx 直接
+     *  粘贴客户回复码走 completeInvite(finish),先过门级回复码台账
+     *  (SWX-AUDIT-11):旧码拒之门外,新码照常;成功后 armed ctx 直接
      *  毕业为普通客户会话(beginConversation 照常),再武装由下次打开
      *  完成——退出屏即焚毁,门禁运行时零驻留状态。错误的回复码被
      *  3ee0222 回滚,武装原地再战。 */
@@ -207,6 +244,7 @@ object SessionManager {
         handle = WaxNative.createSession(true)
         pairing = true
         sas = null
+        armedGateId = id
         val code = WaxNative.inviteSeeded(handle, p.gateSecret, b64(p.gateSeed))
         p.lastUsedMs = System.currentTimeMillis()
         Persistence.savePublicSession(context, p)
@@ -338,6 +376,7 @@ object SessionManager {
         dirty = false
         pairing = false
         sas = null
+        armedGateId = null
         /* 混淆内存态随会话焚毁复位(新会话 native 侧本就默认关):不清会让
          * 上一场的值泄漏进下一场,与 native 两端错位;openSaved 会从信封
          * 重新恢复持久值(2026-11 真机反馈修复) */

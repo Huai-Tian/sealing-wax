@@ -12,7 +12,6 @@
 package sealing.wax
 
 import android.os.Bundle
-import android.util.Log
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -226,7 +225,6 @@ private fun App() {
                                 dest = Dest.Chat
                             }
                             .onFailure {
-                                Log.w("SealingWax", "openSaved failed", it)
                                 Toast.makeText(
                                     context,
                                     SessionManager.stableError(

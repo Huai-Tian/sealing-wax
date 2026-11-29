@@ -1555,6 +1555,57 @@ static int test_public_reject_and_rearm(void)
     return 0;
 }
 
+/* SWX-AUDIT-11 证据测试(三方审计六轮,REC-04):公共会话静态门码下,
+ * 旧回复码可在重新武装后重新建立旧密钥上下文,历史密文随之被门主端
+ * 新上下文(hwm=0)重新接受。防线落地在 Kotlin 平台层(Persistence
+ * 门级回复码台账:finish 前查指纹、见过即拒、成功后追加)。C 核
+ * 无状态、不落盘,按设计不承担该职责(正确分层),本测试钉住 C 层
+ * 现状:既是攻击链证据,也是平台层防线存在的理由存档。断言=接受,
+ * C 核行为按设计不变。剧本:同门种子重武装 → 重放旧回复码 →
+ * 重放旧数据帧。 */
+static int test_public_reply_replay_evidence(void)
+{
+    swx_session *gate = NULL, *b1 = NULL, *gate2 = NULL;
+    uint8_t inv[SWX_PAIR_MSG_LEN], rep1[SWX_PAIR_REPLY_LEN];
+    char piece[PIECE_STRIDE];
+    uint32_t np = 0;
+    uint8_t wire[SWX_MAX_FRAME_BIN], out[SWX_MAX_PT_PIECE];
+    size_t wire_len = 0, out_len = 0, n = 0;
+    static const uint8_t msg[] = "历史消息";
+
+    /* 第一幕:客户 B 正常配对,门主收下一条 B→A 密文 */
+    CHECK(swx_session_create(&gate, SWX_ROLE_INVITER) == SWX_OK);
+    CHECK(swx_session_invite_seeded(gate, PAIR_SECRET, PAIR_SECRET_LEN,
+                                    GATE_SEED, inv, sizeof inv, &n) == SWX_OK);
+    CHECK(swx_session_create(&b1, SWX_ROLE_RESPONDER) == SWX_OK);
+    CHECK(swx_session_reply(b1, PAIR_SECRET, PAIR_SECRET_LEN,
+                            inv, n, rep1, sizeof rep1, &n) == SWX_OK);
+    CHECK(swx_session_finish(gate, rep1, n) == SWX_OK);
+    CHECK(swx_session_seal_text(b1, msg, sizeof msg - 1, NULL,
+                                piece, PIECE_STRIDE, MAX_PIECES, &np) == SWX_OK);
+    CHECK(swx_b64_decode(wire, sizeof wire, &wire_len, piece, strlen(piece))
+          == SWX_OK);
+    CHECK(swx_session_open_text(gate, wire, wire_len, NULL,
+                                out, sizeof out, &out_len) == SWX_OK);
+    swx_session_free(b1);
+    swx_session_free(gate);       /* 门主退出公共会话(abortPairing) */
+
+    /* 第二幕:同一门种子重新武装,攻击者重放旧回复码 + 旧密文 */
+    CHECK(swx_session_create(&gate2, SWX_ROLE_INVITER) == SWX_OK);
+    CHECK(swx_session_invite_seeded(gate2, PAIR_SECRET, PAIR_SECRET_LEN,
+                                    GATE_SEED, inv, sizeof inv, &n) == SWX_OK);
+    /* 当前行为(证据):静态 A 份额 + 旧 B 份额 + 同暗号 ⇒ confirm 匹配,
+     * 重新导出旧会话密钥——重放回复码成功完成配对 */
+    CHECK(swx_session_finish(gate2, rep1, SWX_PAIR_REPLY_LEN) == SWX_OK);
+    /* 当前行为(证据):新上下文 recv_hwm=0,旧密文(counter=1 > 0)通过
+     * 重放门且 AEAD 有效——历史消息被重新接受 */
+    CHECK(swx_session_open_text(gate2, wire, wire_len, NULL,
+                                out, sizeof out, &out_len) == SWX_OK);
+    CHECK(out_len == sizeof msg - 1 && memcmp(out, msg, out_len) == 0);
+    swx_session_free(gate2);
+    return 0;
+}
+
 int main(void)
 {
     int r = 0;
@@ -1563,6 +1614,7 @@ int main(void)
     r |= test_public_invite_deterministic();
     r |= test_public_pair_independence();
     r |= test_public_reject_and_rearm();
+    r |= test_public_reply_replay_evidence();
     r |= test_text_roundtrip();
     r |= test_text_multipiece();
     r |= test_replay_tamper();

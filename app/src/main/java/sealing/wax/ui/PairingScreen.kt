@@ -11,7 +11,6 @@
  */
 package sealing.wax.ui
 
-import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -93,7 +92,6 @@ fun NewSessionScreen(
         runCatching { SessionManager.completeInvite(t) }
             .onSuccess { onPaired() }
             .onFailure { e ->
-                Log.w("SealingWax", "completeInvite failed", e)
                 error = when (e.message) {
                     "SWX_E_CRYPTO" -> context.getString(R.string.pair_reply_mismatch)
                     "SWX_E_STATE" -> context.getString(R.string.pair_state_error_new)
@@ -181,7 +179,6 @@ fun NewSessionScreen(
                                 )
                                 onPublicCreated()
                             } catch (e: Exception) {
-                                Log.w("SealingWax", "createPublicSession failed", e)
                                 error = SessionManager.stableError(
                                     context.getString(R.string.pair_fail_new), e,
                                 )
@@ -190,7 +187,6 @@ fun NewSessionScreen(
                             try {
                                 invite = SessionManager.startInvite(secret.toByteArray(Charsets.UTF_8))
                             } catch (e: IllegalStateException) {
-                                Log.w("SealingWax", "startInvite failed", e)
                                 error = SessionManager.stableError(
                                     context.getString(R.string.pair_invite_gen_fail), e,
                                 )
@@ -334,7 +330,6 @@ fun JoinSessionScreen(
                                 secret.toByteArray(Charsets.UTF_8),
                             )
                         } catch (e: IllegalStateException) {
-                            Log.w("SealingWax", "startJoin failed", e)
                             error = when (e.message) {
                                 "SWX_E_FORMAT" -> context.getString(R.string.pair_invite_bad_format)
                                 "SWX_E_CRYPTO" -> context.getString(R.string.pair_invite_crypto)
