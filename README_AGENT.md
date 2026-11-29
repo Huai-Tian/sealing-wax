@@ -1521,6 +1521,22 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   (文件层查询命中)、组合层内存兜底接管(两路查询皆命中)、他人
   码不受影响,用例 9→10。C 核零改动。验证:assembleDebug、
   testDebugUnitTest 10/10、CTest 5/5、JniSmoke、vectors 逐字节不变
+* 三方审计十轮(2026-11,基线 2e9030e,复核九轮获确认——AUDIT-17
+  关闭与 AUDIT-18 落实均获肯定,writeEnvelope 独立可靠性立项获赞同,
+  新一条 SWX-AUDIT-19):AUDIT-19 首建目录 fsync 失败后的状态丢失
+  ——八轮引入 fresh 标记后,首建失败的状态不被保留,后续追加
+  fresh=false 直接跳过目录 fsync 返回 true:目录项从此无人补同步,
+  断电丢整本账,且后续记录因返回 true 连内存兜底都没有,重放窗口
+  比 AUDIT-16 原始缺口更宽(修一次只值一次配对)。修复=进程内待
+  同步标记(键=目录路径,ConcurrentHashMap.newKeySet,所有者裁决
+  方案一):失败保留、后续追加看到标记即重试、成功清除;重启即失
+  的天然闭环=断电真丢了文件名则重启后 fresh 重新成立,自然再走
+  首建屏障。新增 retryDirectorySyncAfterInitialFailure(审计要求的
+  业务组合层执行+计数注入):首次失败内存兜底接管、第二次重试
+  成功清标记返回 true(不再内存兜底)、第三次跳过不再同步,计数
+  断言恰为 2 钉死"重试一次后不重复",用例 10→11;forgetRepliesAt
+  顺带清待同步标记。C 核零改动。验证:assembleDebug、
+  testDebugUnitTest 11/11、CTest 5/5、JniSmoke、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

@@ -13,6 +13,7 @@ package sealing.wax.store
 
 import java.io.File
 import java.nio.file.Files
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -158,5 +159,28 @@ class PersistenceReplyLedgerTest {
         assertTrue(Persistence.replySeenAt(d, fp(1)))         /* 盘上真记录 */
         assertTrue(Persistence.replySeenAt(d, fp(2)))         /* 内存兜底记录 */
         assertFalse(Persistence.replySeenAt(d, fp(3)))        /* 他人不受影响 */
+    }
+
+    @Test
+    fun retryDirectorySyncAfterInitialFailure() {
+        /* SWX-AUDIT-19:首建目录 fsync 失败后,失败状态不能被遗忘——
+         * ①首次写入失败 → 内存兜底接管;②第二次写入(文件已存在)
+         *  必须看到待同步标记重试,本次成功 → 清标记、返回 true(不
+         *  再内存兜底);③后续写入不再重复同步(调用计数恰为 2) */
+        val d = dir()
+        var calls = 0
+        var succeed = false
+        val fail = { _: File -> calls++; succeed }
+        /* 首次:新建 + 目录同步失败 → 按写失败降级,标记保留 */
+        Persistence.recordReplyAt(d, fp(1), fail)
+        assertTrue(Persistence.replySeenAt(d, fp(1)))    /* 内存兜底已接管 */
+        /* 第二次:重试目录同步,成功 → 清标记 */
+        succeed = true
+        Persistence.recordReplyAt(d, fp(2), fail)
+        assertTrue(Persistence.replySeenAt(d, fp(2)))    /* 盘上真记录 */
+        /* 第三次:标记已清 → 不再重复同步 */
+        Persistence.recordReplyAt(d, fp(3), fail)
+        assertTrue(Persistence.replySeenAt(d, fp(3)))
+        assertEquals("重试恰一次:首建 1 次 + 重试 1 次", 2, calls)
     }
 }

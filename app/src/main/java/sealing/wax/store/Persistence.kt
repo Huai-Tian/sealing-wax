@@ -210,6 +210,15 @@ object Persistence {
     private val memLedger =
         java.util.concurrent.ConcurrentHashMap<String, MutableSet<java.nio.ByteBuffer>>()
 
+    /** 目录 fsync 待重试标记(三方十轮 SWX-AUDIT-19):首建台账的
+     *  目录 fsync 失败后,后续追加会因文件已存在跳过 fresh 分支——
+     *  失败状态被遗忘,目录项从此无人补同步,断电丢整本账,且后续
+     *  记录因返回 true 连内存兜底都没有,窗口比 AUDIT-16 更宽。
+     *  修复:失败保留标记(键=目录路径),后续追加看到标记即重试,
+     *  成功清除。进程内状态,重启即失的闭环:断电真丢了文件名则
+     *  重启后 fresh 重新成立,自然再走首建屏障。 */
+    private val pendingDirSync = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     /** 门 [id] 是否已消费过指纹 [fp]:内存兜底优先,再扫盘上台账。 */
     fun replySeen(context: Context, id: String, fp: ByteArray): Boolean =
         replySeenAt(sessionDir(context, id), fp)
@@ -243,10 +252,11 @@ object Persistence {
         }
     }
 
-    /** 清除该门的内存兜底(删门随删):门没了防线即无意义;门 id 是
-     *  UUID 前缀不复用,残留本也无害,清理是姿态。 */
+    /** 清除该门的内存兜底与目录同步标记(删门随删):门没了防线即
+     *  无意义;门 id 是 UUID 前缀不复用,残留本也无害,清理是姿态。 */
     internal fun forgetRepliesAt(dir: File) {
         memLedger.remove(dir.path)
+        pendingDirSync.remove(dir.path)
     }
 
     /** 台账查询(文件层):线性扫 16B/条。台账缺失/不可读 = 视为无记录
@@ -272,10 +282,12 @@ object Persistence {
      *  走查时发现的缺陷);裁掉的半行=写了一半没写上的记录,与写
      *  失败残余同级。新建文件在内容 sync 后对父目录补 fsync(八轮
      *  SWX-AUDIT-16):fd.sync 只落内容不落目录项,断电可丢文件名,
-     *  "无记录"降级恰给首码重放窗口;仅新建时做,追加不重复。
-     *  [syncDir] 注入目录同步实现(九轮 AUDIT-18):生产默认
-     *  fsyncDir,测试模拟失败路径。返回是否落盘成功(失败不抛:
-     *  调用方走内存兜底,照常配对)。 */
+     *  "无记录"降级恰给首码重放窗口。目录同步的重试语义(十轮
+     *  SWX-AUDIT-19):失败保留待同步标记,后续追加看到标记即重试,
+     *  成功清除——首建失败不能放任目录项永久裸奔。成功路径不重复
+     *  同步(新建或待重试时才做)。[syncDir] 注入目录同步实现(九轮
+     *  AUDIT-18):生产默认 fsyncDir,测试模拟失败路径。返回是否
+     *  落盘成功(失败不抛:调用方走内存兜底,照常配对)。 */
     internal fun recordReplyLedger(
         dir: File,
         fp: ByteArray,
@@ -296,9 +308,17 @@ object Persistence {
             }
         }.isSuccess
         if (!wrote) return false
-        /* 目录项持久化失败按写失败降级:内存兜底接管;盘上其实已
-         *  写成功时,查询内存+盘两路都能命中,无重复伤害 */
-        if (fresh && !syncDir(dir)) return false
+        /* 目录项持久化:新建或存在待同步标记(上次失败)时执行;
+         *  成功清除标记,失败保留并按写失败降级走内存兜底——盘上
+         *  其实已写成功时,查询内存+盘两路都能命中,无重复伤害 */
+        if (fresh || pendingDirSync.contains(dir.path)) {
+            if (syncDir(dir)) {
+                pendingDirSync.remove(dir.path)
+            } else {
+                pendingDirSync.add(dir.path)
+                return false
+            }
+        }
         return true
     }
 }
