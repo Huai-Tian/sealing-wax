@@ -684,6 +684,14 @@ Java_sealing_wax_bridge_WaxNative_hashUpdate(JNIEnv *env, jclass, jlong h,
     if (len <= 0 || offset < 0) {
         return;
     }
+    /* 三方审计十五轮 SWX-AUDIT-41:数组边界显式校验——参数正确性
+     * 不能寄托在 Kotlin 调用者身上;len > arrayLength - offset 的
+     * 写法防溢出(offset≤len≤arrayLength 三者同一量级,jint 溢出
+     * 先于数组长度发生不可能) */
+    const jsize arrayLength = env->GetArrayLength(data);
+    if (offset > arrayLength || len > arrayLength - offset) {
+        return;
+    }
     jbyte *buf = env->GetByteArrayElements(data, NULL);
     if (buf == NULL) {
         return;

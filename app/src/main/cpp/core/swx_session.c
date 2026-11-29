@@ -180,17 +180,39 @@ static int confirm_calc(uint8_t out[SWX_PAIR_CONFIRM_LEN],
     return SWX_OK;
 }
 
-/* The vendored SPAKE2 context is malloc'd outside the sodium guarded heap;
- * zero it in place before releasing (it holds the ephemeral and password
- * scalars while a pairing is in flight) — 配对即焚, §2 内存纪律. */
+/* The vendored SPAKE2 context lives in a sodium_malloc guarded page (十五轮
+ * AUDIT-39); zero it in place before releasing (it holds the ephemeral and
+ * password scalars while a pairing is in flight) — 配对即焚, §2 内存纪律.
+ * Release order matters (十五轮 SWX-AUDIT-28): my_name/their_name are plain
+ * malloc'd by SPAKE2_CTX_new; memzero'ing the whole struct first would NULL
+ * those pointers and leak both blocks on every pairing teardown. Wipe the
+ * name contents and free them first (pointers saved, ctx untouched), then
+ * zero the guarded page and release it. */
 static void spake_burn(swx_session *s)
 {
     struct spake2_ctx_st *ctx = (struct spake2_ctx_st *) s->spake;
+    uint8_t *mn, *tn;
+    size_t mnl, tnl;
     if (ctx == NULL) {
         return;
     }
-    sodium_memzero(ctx, sizeof *ctx);
-    SPAKE2_CTX_free(ctx);
+    mn = ctx->my_name;
+    tn = ctx->their_name;
+    mnl = ctx->my_name_len;
+    tnl = ctx->their_name_len;
+    if (mn != NULL) {
+        sodium_memzero(mn, mnl);
+        free(mn);    /* names are public material, plain malloc */
+    }
+    if (tn != NULL) {
+        sodium_memzero(tn, tnl);
+        free(tn);
+    }
+    sodium_memzero(ctx, sizeof *ctx);    /* guarded page: zero in place */
+    SPAKE2_CTX_free(ctx);                /* frees ctx via sodium_free; name
+                                          * pointers are gone but ctx body was
+                                          * already zeroed, free(NULL) is a
+                                          * no-op inside */
     s->spake = NULL;
 }
 
@@ -901,11 +923,24 @@ int swx_session_open_text(swx_session *s,
     len = pad_strip(scratch, raw_len);
 
     if (v.total_chunks == 1) {
+        /* 十五轮 SWX-AUDIT-29:单片消息唯一合法 idx=0——原先直接
+         * 返回明文绕过了 reasm_stash 的边界检查,total=1 而 idx≠0
+         * 的认证帧会被当正常文本接受(idx≥total 属帧格式非法) */
+        if (v.chunk_index != 0) {
+            return SWX_E_FORMAT;
+        }
         if (pt_cap < len) {
             return SWX_E_LEN;
         }
         memcpy(pt_out, scratch, len);
         *pt_len = len;
+        /* 十五轮 SWX-AUDIT-32:单片=一条新逻辑消息,须终结旧的未完成
+         * 重组状态(与 reasm_stash"新指纹弃旧"同语义);否则 A0→B→A1
+         * 时序下,扣留的旧片凭指纹豁免在 B 交付后再度完成 A(旧消息
+         * 在新消息之后二次交付,违反重组状态机设计规则) */
+        if (s->reasm != NULL) {
+            reasm_reset(s->reasm);
+        }
         return SWX_OK;
     }
 

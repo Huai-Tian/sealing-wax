@@ -1652,6 +1652,52 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   writeEnvelope 依赖 Tink/Keystore 无法 JVM 直测)。C 核零改动。
   验证:assembleDebug、testDebugUnitTest 14/14、CTest 5/5、
   JniSmoke、vectors 逐字节不变
+* 三方审计十五轮(2026-11,基线 c3f7d95,全仓库范围审计,新
+  SWX-AUDIT-25~42 共 18 项;所有者裁决原则"不头痛医头,按系统性
+  裂缝整体看"):18 项核实后归为**四条系统性裂缝**处置——
+  **裂缝一·文件容器无合约校验层**(25/29/30/31/32/33/40 同源):
+  decryptSwx 曾按"传输管道"写(每帧 AEAD 过了就信),落地的容器
+  合约(wire-spec §8)=①fingerprint 全帧一致(首帧记录逐帧比对,
+  拼接文件 A0+B1 混合容器拒收,33——审计点名的最高优先级);
+  ②数据量与声明 size 双向严格一致(接收超余量即拒,25 的静默截断
+  曾被当成功;发送端读完声明长度后流必须恰 EOF,30);③暂存文件名
+  随机化与 DISPLAY_NAME 解耦(31 的 ../ 逃逸);C 层单片 idx==0 +
+  单片终结重组状态(29/32,时序用例 test_new_message_clears_reasm
+  钉死 A0→B→A1 旧片按重放拒);Kotlin pendingPieces 与 native 同
+  步(指纹变化即清+片数上限 256 对齐,40)。
+  **裂缝二·防重放状态的持久化时机**(36/38,与六至十四轮的
+  "持久性"互补):统一不变量=任何防重放状态被依赖之前持久化保证
+  必须已覆盖——recv_hwm 在逻辑消息完整解密后、交付 UI 前即落盘
+  (38,跨重启重放窗口关死);ensurePrepaid 改循环推进(36,单条
+  256 片/重掷多轮/大文件不再穿破预支段);台账时机六至十四轮已齐。
+  **裂缝三·密钥内存三层混居**(27/28/39/34 同源):可修三处直接
+  修——spake2 栈材料用毕即清(private_tmp/password_tmp/dh_shared/
+  key,27)、spake_burn 改序先释放名称再清零(28 的每次两块累计
+  泄漏)、SPAKE2 ctx 本体改 sodium_malloc 守护页(39);JVM 层
+  (34:state blob 进 JVM+首页全量解密)为 v1 起既定架构现实,
+  wire-spec §12 新增**密钥内存分层模型**如实声明(守护堆/栈/JVM
+  三层防护等级分层),摘要信封(格式 v2)列将来项。
+  **裂缝四·主线程串行假设在文件场景不成立**(37,与十四轮 24
+  同源):文件任务走 IO 线程与主线程 onStop 的 syncNow 并发触碰
+  同一 handle——新增会话串行调度器(limitedParallelism(1)),
+  sealFile/decryptSwx/peekSwxMeta 与 onStop syncNow 收敛同队列
+  (37 的最尖锐竞态对消解;安全前提由 38/36 兜底);聊天×文件
+  完整互斥需会话操作 suspend 化,列下轮专项,残余入册。
+  **B 档其余**:35(明文暂存断电残留)启动清扫扩展 swxout*.tmp
+  (clearDecryptStaging)+残余如实入册(两阶段交付是八轮正确修复,
+  明文暂存是其代价,残留可读在"解锁态设备被掌控"既定边界内,
+  取消/加密暂存列将来项);41(JNI hashUpdate 边界)GetArrayLength
+  显式校验。**C 档回应**:26=审计引用旧缓存文本(十一轮 AUDIT-20
+  已定稿修正,现行 wire-spec §2 即答复底稿);42=单向确认是
+  wire-spec §2 既有声明(两帧下限+SAS 常驻);台账耐久性=六至
+  十四轮逐轮裁决的已知明示残余。**测试**:test_session 新增
+  test_new_message_clears_reasm(AUDIT-32 时序回归,含修复前必
+  失败的旧片重放断言);单片 idx 用例因帧级 AEAD 构造在 session
+  内部无法 host 独立构造,以代码审查覆盖说明;容器合约 25/33 的
+  Kotlin 侧攻击构造依赖 native scratch 会话,同样以结构覆盖说明。
+  C 核改动=open_text 单片分支/spake_burn/spake2 三处(均为行为
+  修复非协议变更,vectors 逐字节不变)。验证:assembleDebug、
+  testDebugUnitTest 14/14、CTest 5/5、JniSmoke、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

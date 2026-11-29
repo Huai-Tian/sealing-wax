@@ -911,7 +911,13 @@ static void scalar_add(scalar *dest, const scalar *src) {
 struct spake2_ctx_st *SPAKE2_CTX_new(enum spake2_role_t my_role,
                            const uint8_t *my_name, size_t my_name_len,
                            const uint8_t *their_name, size_t their_name_len) {
-  struct spake2_ctx_st *ctx = (struct spake2_ctx_st *) malloc(sizeof(struct spake2_ctx_st));
+  /* 火漆 integration(三方审计十五轮 SWX-AUDIT-39):ctx 本体改
+   * sodium_malloc 守护页分配——ctx 直存 private_key/password_scalar/
+   * password_hash 等握手中敏感材料,公共门武装等待期持续存在,应受
+   * canary 守护;角色名称是公开材料,保持普通 malloc/free 由
+   * SPAKE2_CTX_free 单独处理(sodium_free 只能配 sodium_malloc) */
+  struct spake2_ctx_st *ctx =
+      (struct spake2_ctx_st *) sodium_malloc(sizeof(struct spake2_ctx_st));
   if (ctx == NULL) {
     return NULL;
   }
@@ -933,7 +939,10 @@ void SPAKE2_CTX_free(struct spake2_ctx_st *ctx) {
 
   free(ctx->my_name);
   free(ctx->their_name);
-  free(ctx);
+  /* 火漆 integration(十五轮 AUDIT-39):ctx 本体是 sodium_malloc,
+   * 对应 sodium_free;SPAKE2_CTX_free 的调用方(spake_burn)在
+   * 释放前已对 ctx 做过 sodium_memzero,这里仅释放 */
+  sodium_free(ctx);
 }
 
 /* 火漆 integration change #5 (公共会话): seed != NULL replaces the CSPRNG
@@ -1048,6 +1057,13 @@ static int spake2_generate_msg(struct spake2_ctx_st *ctx, uint8_t *out,
   *out_len = sizeof(ctx->my_msg);
   ctx->state = spake2_state_msg_generated;
 
+  /* 火漆 integration(三方审计十五轮 SWX-AUDIT-27):栈上密钥材料
+   * 用毕即清——private_tmp(标量材料)、password_tmp(暗号散列)、
+   * password_scalar(暗号标量)都已复制进 ctx,栈副本是取证残留面 */
+  sodium_memzero(private_tmp, sizeof(private_tmp));
+  sodium_memzero(password_tmp, sizeof(password_tmp));
+  sodium_memzero(&password_scalar, sizeof(password_scalar));
+
   return 1;
 }
 
@@ -1159,6 +1175,12 @@ int SPAKE2_process_msg(struct spake2_ctx_st *ctx, uint8_t *out_key, size_t *out_
   memcpy(out_key, key, to_copy);
   *out_key_len = to_copy;
   ctx->state = spake2_state_key_generated;
+
+  /* 火漆 integration(三方审计十五轮 SWX-AUDIT-27):栈上密钥材料
+   * 用毕即清——dh_shared_encoded(DH 共享点编码)与 key(原始共享
+   * 密钥)的栈副本是取证残留面;调用方对 out_key 的清理职责不变 */
+  sodium_memzero(dh_shared_encoded, sizeof(dh_shared_encoded));
+  sodium_memzero(key, sizeof(key));
 
   return 1;
 }

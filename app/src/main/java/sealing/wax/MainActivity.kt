@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -110,6 +111,10 @@ class MainActivity : ComponentActivity() {
         SessionManager.appContext = applicationContext
         /* 上次遗留的分享暂存清掉;密文缓存不该比会话活得更久 */
         SessionManager.clearShareStaging()
+        /* 解密暂存残留清扫(十五轮 AUDIT-35):两阶段交付的明文暂存
+         *  断电/被杀时 finally 不保证执行,启动兜底回收 cacheDir 根
+         *  的 swxout*.tmp */
+        SessionManager.clearDecryptStaging()
         /* 启动孤儿清扫(十三轮审计建议C,十四轮 AUDIT-24 收口):无信封
          *  的 session 目录(崩溃残留/删除清理失败残留)不可见且不会再
          *  变合法,启动时回收。**onCreate 主线程直接调用**——不进
@@ -134,8 +139,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        /* §4 同步时机:进入后台(切 IM 是常态,后台被杀是常态) */
-        SessionManager.syncNow(applicationContext)
+        /* §4 同步时机:进入后台(切 IM 是常态,后台被杀是常态)。
+         * 十五轮 AUDIT-37:改派发会话串行调度器(异步)——此前主线程
+         * 直调与 Dispatchers.IO 上的文件任务并发触碰同一 handle;
+         * 异步化丢一次同步的安全前提由每消息先落盘高水位(38)+循环
+         * 预支(36)兜底,进程被杀则回到未同步残余(预支段覆盖发送
+         * 侧,接收侧已即时落盘) */
+        lifecycleScope.launch(SessionManager.sessionDispatcher) {
+            SessionManager.syncNow(applicationContext)
+        }
     }
 }
 

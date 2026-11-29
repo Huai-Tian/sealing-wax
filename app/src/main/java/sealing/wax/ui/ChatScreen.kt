@@ -197,8 +197,12 @@ fun ChatScreen(
                     size = resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
                 }
                 require(size >= 0) { "SWX_E_META" }
-                val outFile = File(SessionManager.shareDir(context), "$name.swx")
-                val sentEntry = withContext(Dispatchers.IO) {
+                /* 暂存名随机化(三方审计十五轮 SWX-AUDIT-31):外部
+                 * DISPLAY_NAME 直接拼路径可被恶意提供器用 ../ 逃逸
+                 * cache/share;展示名走加密元数据,暂存文件名与应用
+                 * 文件名解耦,FileProvider 分享照常 */
+                val outFile = File.createTempFile("send-", ".swx", SessionManager.shareDir(context))
+                val sentEntry = withContext(SessionManager.sessionDispatcher) {
                     resolver.openInputStream(uri)!!.use { i ->
                         outFile.outputStream().use { o ->
                             SessionManager.sealFile(i, FileMeta(name, size), o)
@@ -244,7 +248,7 @@ fun ChatScreen(
             val staging = File.createTempFile("swxout", ".tmp", context.cacheDir)
             try {
                 busy = context.getString(R.string.busy_decrypting)
-                val bubble = withContext(Dispatchers.IO) {
+                val bubble = withContext(SessionManager.sessionDispatcher) {
                     val b = src.inputStream().use { i ->
                         staging.outputStream().use { o ->
                             SessionManager.decryptSwx(i, o, hash)
@@ -310,7 +314,10 @@ fun ChatScreen(
                 }
                 swxHash = hash
                 pendingSwx = snap
-                val meta = withContext(Dispatchers.IO) {
+                /* peekSwxMeta 触碰 handle 的 throwaway 导入,走会话串行
+                 * 调度器(AUDIT-37);snapshot/inspect 不碰 handle,
+                 * 留通用 IO */
+                val meta = withContext(SessionManager.sessionDispatcher) {
                     snap.inputStream().use { SessionManager.peekSwxMeta(it) }
                 }
                 busy = null

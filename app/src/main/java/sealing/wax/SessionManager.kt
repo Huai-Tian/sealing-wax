@@ -12,6 +12,7 @@
 package sealing.wax
 
 import android.content.Context
+import kotlinx.coroutines.Dispatchers
 import sealing.wax.bridge.WaxNative
 import sealing.wax.store.DIR_RECEIVED
 import sealing.wax.store.DIR_SENT
@@ -59,6 +60,16 @@ object SessionManager {
 
     private const val PREPAY = 128L
     private const val PREPAY_MARGIN = 16L
+
+    /** 会话串行调度器(三方审计十五轮 SWX-AUDIT-37):触碰 native
+     *  handle 的文件任务(sealFile/decryptSwx/peekSwxMeta)与后台同步
+     *  点(onStop 的 syncNow)收敛到单线程队列——此前文件任务走
+     *  Dispatchers.IO 与主线程 syncNow 并发触碰同一 handle(saved.
+     *  ledger/dirty 非并发安全,native 计数器为普通结构体字段)。
+     *  syncNow 异步化的安全前提由本轮 38/36 修复兜底(每消息先落盘
+     *  高水位+循环预支);聊天主线程操作与文件任务的完整互斥需会话
+     *  操作 suspend 化,列为下轮专项,残余入册。 */
+    internal val sessionDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     /* 配对码族载荷长度(§4: 无头 SPAKE2 份额;邀请 32B / 回复 64B) */
     private const val PAIR_MSG_LEN = 32
@@ -307,14 +318,20 @@ object SessionManager {
         resetHistoryScratch()    /* scratch pair only lives for the entry decrypt */
     }
 
-    /** Saved conversation: extend the prepaid segment when it runs low. */
+    /** Saved conversation: extend the prepaid segment when it runs low.
+     *  循环推进(三方审计十五轮 SWX-AUDIT-36):单条文本最长 256 片,
+     *  屏蔽词重掷逐轮全量消耗计数器,大文件每片一计数器——单次操作
+     *  消耗可远超单份预支(128);原"只加一次"的实现会让实际 sendNext
+     *  越过 prepaidEnd,崩溃在 onStop 落盘之前则重开从预支上界恢复,
+     *  重用已消耗的计数器(违反 §4 绝不重号)。循环推到 prepaidEnd
+     *  覆盖实际消耗为止,持久化值恒大于下一次可用计数器。 */
     private fun ensurePrepaid() {
         val s = saved ?: return
         val c = WaxNative.counters(handle)
-        if (c[0] + PREPAY_MARGIN >= prepaidEnd) {
+        while (c[0] + PREPAY_MARGIN >= prepaidEnd) {
             prepaidEnd += PREPAY
-            Persistence.writeCounters(ctx(), s.id, prepaidEnd, c[1])
         }
+        Persistence.writeCounters(ctx(), s.id, prepaidEnd, c[1])
     }
 
     /** §4 sync moments: entering background / leaving the conversation. */
@@ -434,6 +451,11 @@ object SessionManager {
      * 命中屏蔽词仍照发(伪装不中断),lastSealBlockedLimited 供 UI 提示 */
     private const val REROLL_MAX = 8
 
+    /* 粘贴重组的未完成片上限(三方审计十五轮 SWX-AUDIT-40):对齐
+     * native 分片上限 SWX_TEXT_MAX_PIECES(256),超限如实按待组片
+     * 提示——防恶意输入无界累积(内存与信封体积) */
+    private const val MAX_PENDING_PIECES = 256
+
     /** 最近一次 sealText 是否触及重掷上限(屏蔽词仍可能出现在输出)。 */
     var lastSealBlockedLimited: Boolean = false
         private set
@@ -502,24 +524,47 @@ object SessionManager {
     }
 
     /** Paste path: whitespace-split pieces fed in order (base64 never wraps;
-     *  伪装片同为无空白形态,路由开片)。 */
+     *  伪装片同为无空白形态,路由开片)。
+     *
+     *  重组状态同步(三方审计十五轮 SWX-AUDIT-32/40):Kotlin 的
+     *  pendingPieces 与 native 重组器同生命周期——指纹变化即新逻辑
+     *  消息,旧未完成片立即弃(否则旧片会被卷入下一条完整消息的
+     *  HistoryEntry,长期积累无界);单片消息同样以指纹变化清除,
+     *  与 native 单片清 reasm(十五轮 C 层修复)保持两侧一致。
+     *  片数上限对齐 native 的分片上限,超限如实报错。 */
     fun openPasted(text: String): OpenResult {
         require(handle != 0L) { "没有活跃会话" }
         val tokens = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return OpenResult.Failure(str(R.string.clipboard_empty))
+        var seenFp: ByteArray? = null
         for (t in tokens) {
             val pt = try {
                 openToken(handle, t)
             } catch (e: IllegalStateException) {
                 return OpenResult.Failure(friendlyError(e.message, saved != null), e.message)
             }
+            val fpNow = runCatching { WaxNative.lastFp(handle) }.getOrNull()
+            if (seenFp != null && fpNow != null && !fpNow.contentEquals(seenFp)) {
+                pendingPieces.clear()    /* 新逻辑消息:弃旧未完成片(AUDIT-40) */
+            }
+            if (fpNow != null) seenFp = fpNow
             pendingPieces.add(t)
+            if (pendingPieces.size > MAX_PENDING_PIECES) {
+                pendingPieces.clear()
+                return OpenResult.Failure(str(R.string.pieces_pending))
+            }
             if (pt != null) {
                 val msg = String(pt, Charsets.UTF_8)
                 val ts = System.currentTimeMillis()
                 val all = pendingPieces.toList()
                 messages.add(UiMessage(DIR_RECEIVED, msg, ts, all))
                 saved?.let {
+                    /* 高水位先落盘再入历史(十五轮 SWX-AUDIT-38):消息
+                     * 已完整解密、高水位已推进,此刻不落盘则崩溃后旧
+                     * 密文可跨重启重放(此前只靠 onStop 兜底,交付后崩溃
+                     * 即开窗);发送侧由预支段兜底,接收侧自此对齐 */
+                    val c = WaxNative.counters(handle)
+                    Persistence.writeCounters(ctx(), it.id, c[0], c[1])
                     it.history.add(HistoryEntry(DIR_RECEIVED, ts, WaxNative.lastFp(handle), all))
                     it.lastUsedMs = ts
                     dirty = true
@@ -627,6 +672,18 @@ object SessionManager {
         shareDir(context).listFiles()?.forEach { it.delete() }
     }
 
+    /** 解密暂存残留清扫(三方审计十五轮 SWX-AUDIT-35):两阶段交付
+     *  的明文暂存 swxout*.tmp 在 cacheDir 根,finally 不保证断电/被杀
+     *  时执行;启动时兜底清理(正常路径 finally 已删,这里只收崩溃
+     *  与断电残留)。残余如实入册:两次启动之间设备被扣押可读残留
+     *  明文,落在"解锁态设备被掌控"既定边界(§14)内;取消明文暂存
+     *  或加密暂存是格式级工程,列将来项。不写任何日志(反持久化)。 */
+    fun clearDecryptStaging(context: Context = ctx()) {
+        context.cacheDir.listFiles { f ->
+            f.isFile && f.name.startsWith("swxout") && f.name.endsWith(".tmp")
+        }?.forEach { it.delete() }
+    }
+
     /** 收件输入快照(三方审计五轮 SWX-AUDIT-09):SAF 提供器对同一 URI
      *  的多次打开可能返回不同内容(云桥接/同步竞态),hash/元数据/解密
      *  三次读取必须同源——首次打开即整流复制进应用私有快照,后续
@@ -679,6 +736,14 @@ object SessionManager {
                 WaxNative.hashUpdate(hh, frame, 0, len)
                 done += room
                 onProgress(done)
+            }
+            /* 发送端合约(三方审计十五轮 SWX-AUDIT-30):声明的 size
+             * 与实际输入流严格一致——读完声明长度后流必须恰 EOF,
+             * 残留字节即拒绝(DocumentProvider 报告尺寸小于实际流长
+             * 时,此前会把前半段当完整文件静默发出,多余数据丢弃);
+             * 与接收端 decryptSwx 合约②构成双向一致性 */
+            if (input.read() != -1) {
+                error("SWX_E_META")
             }
             out.flush()
         } finally {
@@ -752,6 +817,16 @@ object SessionManager {
      * events. Returns the "[文件] name (size)" bubble on first import,
      * null on a re-import (history already has it). Plaintext exists only
      * in the stream.
+     *
+     * 容器合约(三方审计十五轮,SWX-AUDIT-25/33):接收端按"信任最小
+     * 化"强制三项容器级不变量——①fingerprint 全帧一致(首帧记录,
+     * 后续每帧比对,不一致拒整个容器:否则同会话两个文件的密文帧
+     * 可拼接成混合文件,单帧 AEAD 有效不等于容器组合关系可信);
+     * ②数据量与声明 size 严格一致(超出即拒,不再静默截断丢弃:
+     * 发送方构造超长密文可让截断后的文件被当成功结果接受);
+     * ③片序/总数字段自洽(既有 expectedIdx/total 检查)。文件
+     * 通道无长度混淆填充(与文本信道不同),明文片=纯文件字节,
+     * "超出即拒"无歧义。
      */
     fun decryptSwx(
         input: InputStream,
@@ -794,19 +869,26 @@ object SessionManager {
                     }.getOrElse { error("SWX_E_META") }
                     val start = 4 + metaLen
                     remaining = m.size
-                    val take = minOf((pt.size - start).toLong(), remaining)
+                    /* 合约②:超声明即拒——A0 截断接收曾是静默接受 */
+                    val avail = (pt.size - start).toLong()
+                    require(avail <= remaining) { "SWX_E_META" }
                     /* write(buf, off, LEN):len 是长度,不是结束偏移 */
-                    out.write(pt, start, take.toInt())
-                    remaining -= take
-                    written += take
+                    out.write(pt, start, avail.toInt())
+                    remaining -= avail
+                    written += avail
                     meta = m
                     counter = info[0]
                     fp = WaxNative.lastFp(scratch)
                 } else {
-                    val take = minOf(pt.size.toLong(), remaining)
-                    if (take > 0) out.write(pt, 0, take.toInt())
-                    remaining -= take
-                    written += take
+                    /* 合约①:fingerprint 全帧一致——跨文件拼接防线 */
+                    if (!WaxNative.lastFp(scratch).contentEquals(fp)) {
+                        error("SWX_E_ORDER")
+                    }
+                    /* 合约②:后续帧超出声明余量即拒 */
+                    require(pt.size.toLong() <= remaining) { "SWX_E_META" }
+                    out.write(pt, 0, pt.size)
+                    remaining -= pt.size
+                    written += pt.size
                 }
                 expectedIdx++
                 onProgress(written)

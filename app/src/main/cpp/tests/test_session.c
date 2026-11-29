@@ -424,6 +424,60 @@ static int test_text_multipiece(void)
     return failures ? 1 : 0;
 }
 
+/* 新逻辑消息终结旧重组状态(三方审计十五轮 SWX-AUDIT-32):攻击者
+ * 扣留多片消息 A 的剩余分片,放行单片消息 B,再释放 A 的旧分片——
+ * 修复前 A 的重组状态未被 B 终结,旧片凭指纹豁免再度组装,A 在 B
+ * 之后被二次交付(旧消息重放);修复后单片消息清 reasm,A 的旧分片
+ * 失去豁免且 counter 低于高水位,按重放拒收 */
+static int test_new_message_clears_reasm(void)
+{
+    swx_session *a = NULL, *b = NULL;
+    uint8_t big[2 * SWX_MAX_PT_PIECE + 100];
+    const uint8_t single[] = "new message";
+    char pieces[MAX_PIECES][PIECE_STRIDE];
+    uint32_t np = 0;
+    uint8_t out[SWX_TEXT_MAX_PT];
+    size_t out_len = 0;
+    uint32_t got = 99, total = 99;
+
+    for (size_t i = 0; i < sizeof big; i++) {
+        big[i] = (uint8_t) (i * 5 + 11);
+    }
+
+    CHECK(pair(&a, &b) == 0);
+    CHECK(swx_session_seal_text(a, big, sizeof big, NULL,
+                                (char *) pieces, PIECE_STRIDE, MAX_PIECES,
+                                &np) == SWX_OK);
+    CHECK(np == 3);                          /* A: 3 片,counter 1~3 */
+
+    /* A0 送达,A 未完成;扣留 A1/A2 */
+    CHECK(open_b64(b, pieces[0], out, sizeof out, &out_len) == SWX_E_PARTIAL);
+
+    /* B 单片送达并交付(counter 4,高水位推进;修复点:同时终结 A) */
+    CHECK(swx_session_seal_text(a, single, sizeof single, NULL,
+                                (char *) pieces, PIECE_STRIDE, MAX_PIECES,
+                                &np) == SWX_OK);
+    CHECK(np == 1);
+    /* 腾位:把 B 的单片放进独立槽,避免覆盖 A1/A2 的字符串 */
+    {
+        char bp[PIECE_STRIDE];
+        memcpy(bp, pieces[0], PIECE_STRIDE);
+        CHECK(open_b64(b, bp, out, sizeof out, &out_len) == SWX_OK);
+        CHECK(out_len == sizeof single);
+    }
+    CHECK(swx_session_reasm_state(b, &got, &total) == SWX_OK);
+    CHECK(got == 0 && total == 0);           /* reasm 已被单片终结 */
+
+    /* 攻击者释放 A 的旧分片:重组状态已清,指纹豁免失效,counter
+     * (2,3)低于高水位(4)——按重放拒收,旧消息不再二次交付 */
+    CHECK(open_b64(b, pieces[1], out, sizeof out, &out_len) == SWX_E_REPLAY);
+    CHECK(open_b64(b, pieces[2], out, sizeof out, &out_len) == SWX_E_REPLAY);
+
+    swx_session_free(a);
+    swx_session_free(b);
+    return failures ? 1 : 0;
+}
+
 static int test_replay_tamper(void)
 {
     swx_session *a = NULL, *b = NULL, *c = NULL, *d = NULL;
@@ -1617,6 +1671,7 @@ int main(void)
     r |= test_public_reply_replay_evidence();
     r |= test_text_roundtrip();
     r |= test_text_multipiece();
+    r |= test_new_message_clears_reasm();
     r |= test_replay_tamper();
     r |= test_transport_mask();
     r |= test_padding();
