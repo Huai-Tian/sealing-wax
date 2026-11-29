@@ -158,12 +158,41 @@ static int test_b64(void)
     return failures ? 1 : 0;
 }
 
+/* 三方审计三十轮 NEW-06:帧长度溢出——ct_len 巨大时固定头+密文长
+ * 回绕成小值,encode 容量检查失效后超大 memcpy SIGSEGV(审计构造
+ * ct_len=SIZE_MAX-49 复现);swx_frame_size 饱和到 SIZE_MAX 后
+ * 一切现实 out_cap < need 成立,安全走 E_LEN */
+static int test_frame_size_overflow(void)
+{
+    uint8_t nonce[SWX_NONCE_LEN], fp[SWX_FINGERPRINT_LEN];
+    uint8_t small[64];
+    swx_frame f;
+    size_t n = 0;
+
+    memset(&f, 0, sizeof f);
+    f.type = SWX_TYPE_TEXT;
+    f.suite = SWX_SUITE_CHACHA;
+    f.nonce = nonce;
+    f.fingerprint = fp;
+    f.ct = small;
+    f.ct_len = SIZE_MAX - SWX_DATA_FIXED_LEN;    /* 回绕构造 */
+
+    /* 饱和:size 返回 SIZE_MAX,而非回绕值 */
+    CHECK(swx_frame_size(SIZE_MAX - SWX_DATA_FIXED_LEN) == SIZE_MAX);
+    CHECK(swx_frame_size(SIZE_MAX - SWX_DATA_FIXED_LEN - 1) ==
+          SIZE_MAX - 1);
+    /* encode 拒而非崩(修复前此处 SIGSEGV) */
+    CHECK(swx_frame_encode(small, sizeof small, &n, &f) == SWX_E_LEN);
+    return 0;
+}
+
 int main(void)
 {
     int r = 0;
     r |= test_data_roundtrip();
     r |= test_aad();
     r |= test_b64();
+    r |= test_frame_size_overflow();
     if (failures == 0) {
         printf("test_frame: all passed\n");
     } else {

@@ -1660,9 +1660,10 @@ static int test_public_reply_replay_evidence(void)
     return 0;
 }
 
-/* 三方审计二十九轮 NEW-01:空句柄参数防御——open_data 曾先解引用
- * s->role 后检查 NULL(NULL 句柄直接 SIGSEGV 而非 SWX_E_ARG,
- * 审计独立程序复现退出码 -11);参数检查前置后此处钉死回归 */
+/* 三方审计二十九轮 NEW-01 + 三十轮 NEW-05:API 空指针防御——
+ * open_data 曾先解引用 s->role 后检查(NULL 句柄 SIGSEGV,
+ * 审计独立程序复现);swx_session_create 曾不检查出参 NULL
+ * (末尾 *out=s 崩,三十轮复现);参数检查前置后此处钉死回归 */
 static int test_open_arg_null_safety(void)
 {
     uint8_t pt[8];
@@ -1672,6 +1673,7 @@ static int test_open_arg_null_safety(void)
           == SWX_E_ARG);
     CHECK(swx_session_open_file_frame(NULL, NULL, 0, NULL, pt, sizeof pt,
                                       &pt_len) == SWX_E_ARG);
+    CHECK(swx_session_create(NULL, 1) == SWX_E_ARG);
     return 0;
 }
 

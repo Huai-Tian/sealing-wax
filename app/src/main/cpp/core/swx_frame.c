@@ -46,6 +46,14 @@ static uint32_t swx_load32be(const uint8_t *p)
 
 size_t swx_frame_size(size_t ct_len)
 {
+    /* 溢出饱和(三方审计三十轮 NEW-06):固定头+密文长在 ct_len
+     *  巨大时回绕成小值,曾令 encode 的容量检查失效后超大
+     *  memcpy SIGSEGV(审计构造 ct_len=SIZE_MAX-49 复现);
+     *  饱和到 SIZE_MAX 令一切现实的 out_cap < need 成立,
+     *  调用方安全走 SWX_E_LEN */
+    if (ct_len > SIZE_MAX - SWX_DATA_FIXED_LEN) {
+        return SIZE_MAX;
+    }
     return SWX_DATA_FIXED_LEN + ct_len;
 }
 

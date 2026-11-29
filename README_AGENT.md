@@ -2110,6 +2110,24 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   (NEW-02),test_session 18→21 项。验证:assembleDebug、
   testDebugUnitTest 24/24、CTest 5/5(host 重建,test_session
   三新用例全过)、JniSmoke ALL PASSED、vectors 逐字节不变
+* 三方审计三十轮(2026-11,审计基线仍为二十九轮修复前旧快照,
+  台账八项鉴别后两项真新):NEW-01/NEW-07(pt_out)/NEW-03/
+  NEW-04/NEW-08 共五项在 00418a3 已修(审计快照滞后误报);
+  NEW-02 为二十九轮定稿的语义钉死(非未修缺陷,回归测试在册)。
+  **两项真新发现均属实并修复**:①**NEW-05(create 空出参崩溃,
+  审计独立程序复现)**:swx_session_create 不检查 out==NULL,
+  末尾 *out=s 直接解引用崩溃——出参空指针防御前置(session_alloc
+  检查的是局部 s,不是 API 的 out,审计定位准确);test_session
+  空句柄回归扩 create。②**NEW-06(帧长度溢出,审计构造
+  ct_len=SIZE_MAX-49 复现 SIGSEGV)**:swx_frame_size 的固定头+
+  密文长回绕成小值,encode 容量检查失效后超大 memcpy 崩溃——
+  溢出饱和到 SIZE_MAX(一切现实 out_cap < need 成立,安全走
+  E_LEN);调用方 swx_session.c:580 有 8MiB 前置上限本就安全;
+  test_frame 新增饱和断言+encode 拒而不崩回归。C 核改动=两处
+  纯防御(行为不变)。JniSmoke 首跑 1 例抖动(与二十五轮同款),
+  复跑两次全过。验证:assembleDebug、testDebugUnitTest 24/24、
+  CTest 5/5(host 重建,test_frame 4 用例+test_session 21 用例)、
+  JniSmoke ALL PASSED(复跑确认)、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

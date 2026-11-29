@@ -239,6 +239,12 @@ int swx_session_create(swx_session **out, int as_inviter)
     swx_session *s = NULL;
     struct spake2_ctx_st *ctx;
     const char *my_name, *their_name;
+    /* 出参空指针防御(三方审计三十轮 NEW-05):session_alloc 检查的
+     *  是自己的局部 s,不是 API 的 out;末尾 *out=s 对 NULL 出参
+     *  直接 SIGSEGV(审计独立程序复现) */
+    if (out == NULL) {
+        return SWX_E_ARG;
+    }
     int ret = session_alloc(&s);
     if (ret != SWX_OK) {
         return ret;
