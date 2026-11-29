@@ -57,11 +57,15 @@ All listed here; protocol math untouched (host tests pin behaviour, and
    of `docs/vectors.json` (which also self-checks that the seeded path draws
    ZERO entropy). Caller discipline: the seed is 64B CSPRNG output captured
    once at gate creation, NEVER derived from the 暗号 (§8: a 暗号-derived
-   scalar would turn leakage into impersonation). The upstream security
-   proof requires the scalar to be uniform and secret — never fresh — so
-   a persisted scalar preserves every SPAKE2 assumption (offline guessing
-   stays infeasible; per-client keys stay independent because the client
-   side still draws a fresh ephemeral).
+   scalar would turn leakage into impersonation). Security stance
+   (三方审计十一轮 SWX-AUDIT-20 定稿): the scalar reuse is a deliberate
+   variant OUTSIDE the standard SPAKE2 proof model, and RFC 9382 §7 does
+   forbid x/y reuse as a blanket rule. Rejecting that blanket rule for this
+   construction is argued in `docs/wire-spec.md` §2 (per-session security
+   unchanged; known cross-session attacks blocked by CDH/DL). The real cost
+   is a forward-secrecy downgrade, already documented as the accepted
+   residual `README_AGENT.md` §14 ① (seed compromise + archived public
+   handshakes retroactively decrypt recorded sessions).
 
 ## Security notes (honest boundaries)
 

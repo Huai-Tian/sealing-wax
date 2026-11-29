@@ -1063,8 +1063,18 @@ int SPAKE2_generate_msg(struct spake2_ctx_st *ctx, uint8_t *out, size_t *out_len
  * reproduces a byte-identical share on every call. Callers MUST supply 64B
  * CSPRNG output captured once at gate creation and MUST NOT derive the seed
  * from the password — a password-derived scalar would turn 暗号 leakage into
- * full impersonation of this side. Security: the SPAKE2 proof requires the
- * scalar to be uniform and secret, never fresh; seeded draws preserve both. */
+ * full impersonation of this side.
+ *
+ * Security (三方审计十一轮 SWX-AUDIT-20 定稿): scalar reuse is a deliberate
+ * variant OUTSIDE the standard SPAKE2 proof model; RFC 9382 §7 forbids x/y
+ * reuse as a blanket rule. Rejecting that blanket rule for THIS construction
+ * is argued in docs/wire-spec.md §2: per-session security is unchanged (the
+ * share X is a public protocol input either way; offline password guessing
+ * still needs CDH) and known cross-session attacks (malicious ex-client,
+ * client coalition, session-key leakage) are all blocked by CDH/DL. The one
+ * real cost is a forward-secrecy downgrade: seed compromise + archived
+ * public handshakes retroactively decrypt recorded sessions. That cost is
+ * exactly README_AGENT §14 ① (信封爆炸半径), accepted at design time. */
 int SPAKE2_generate_msg_seeded(struct spake2_ctx_st *ctx, uint8_t *out,
                                size_t *out_len, size_t max_out_len,
                                const uint8_t *password, size_t password_len,

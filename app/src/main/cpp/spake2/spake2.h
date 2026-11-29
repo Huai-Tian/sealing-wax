@@ -68,8 +68,10 @@ extern int SPAKE2_generate_msg(struct spake2_ctx_st *ctx,
  * (seed, password) always reproduces a byte-identical share. Callers MUST
  * supply CSPRNG output captured once at gate creation and MUST NOT derive
  * the seed from the password (that would turn 暗号 leakage into full
- * impersonation). The upstream security proof needs the scalar uniform and
- * secret, never fresh — seeded draws preserve both. */
+ * impersonation). Security (SWX-AUDIT-20 定稿): scalar reuse is a variant
+ * OUTSIDE the standard SPAKE2 proof model (RFC 9382 §7 forbids reuse as a
+ * blanket rule); the argument why THIS construction is safe is in
+ * docs/wire-spec.md §2, its forward-secrecy cost is README_AGENT §14 ①. */
 extern int SPAKE2_generate_msg_seeded(struct spake2_ctx_st *ctx,
 					    uint8_t *out, size_t *out_len, size_t max_out_len,
                     const uint8_t *password, size_t password_len,
