@@ -89,4 +89,7 @@ dependencies {
     implementation(libs.tink.android)
     implementation(libs.zxing.core)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    // 纯 JVM 单元测试(三方七轮首套):直测 internal 文件层逻辑,
+    // 不依赖设备与 Android 运行时;跑 gradlew :app:testDebugUnitTest
+    testImplementation(libs.junit)
 }

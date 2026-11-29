@@ -112,6 +112,7 @@ object Persistence {
     }
 
     fun deleteSession(context: Context, id: String) {
+        memLedger.remove(sessionDir(context, id).path)
         sessionDir(context, id).deleteRecursively()
     }
 
@@ -181,19 +182,51 @@ object Persistence {
      * finish 前查、见过即拒、成功后追加。能重放的码必然配对成功过
      * (消费记录里有);未配对的码重放无对应密钥(密钥在客户 SPAKE2
      * 标量里),只造得出配对幻影。文件挂 sessions/<id>/replies,
-     * 删门随删(deleteSession 递归清目录)。 */
+     * 删门随删(deleteSession 递归清目录,内存兜底一并清)。 */
 
-    /** 台账记录长度:回复码载荷 BLAKE2b-256 指纹取前 16B(客户回复码
-     *  含 32B 当场 CSPRNG 份额,两条不同码撞指纹概率 2^-256 级)。 */
+    /** 台账记录长度:回复码载荷 BLAKE2b-256 指纹取前 16B。碰撞域是
+     * 截断后的 128 bit:两条不同码撞出同一指纹,单对概率 2^-128,
+     * 已消费 n 条时的误拒概率不超过 n·2^-128(百万客户约 2^-108,
+     * 仍完全可忽略)。口径勘误(三方七轮 SWX-AUDIT-12):六轮注释
+     * 曾误按 32B 随机份额的 2^-256 描述;份额保证不同次 reply 载荷
+     * 互异,但台账比较的是 16B 截断指纹,碰撞分析必须按 128 bit。 */
     private const val REPLY_FP_LEN = 16
 
-    /** 门 [id] 是否已消费过指纹 [fp](线性扫)。台账缺失/不可读 = 视为
-     *  无记录放行,与写失败静默放行同一姿态,不写任何日志(logcat 本身
-     *  是落盘,与反持久化原则冲突)。尾部残缺记录(断电截断的 append)
-     *  自然跳过,与"写失败照常配对"一致:残缺的那次配对本就没记上。 */
+    /** 写盘失败兜底(三方七轮 SWX-AUDIT-14 增补):recordReply 落盘
+     *  失败时指纹进内存集合,replySeen 先查内存再查盘——磁盘满期间
+     *  只要进程存活,重放防线不断;进程重启后回到现状(盘上没写上
+     *  就是没写上,与六轮裁决的残余同级)。内存态不落盘,与反持久化
+     *  不冲突;键用 sessionDir 路径(同一扇门恒定)。 */
+    private val memLedger =
+        java.util.concurrent.ConcurrentHashMap<String, MutableSet<java.nio.ByteBuffer>>()
+
+    /** 门 [id] 是否已消费过指纹 [fp]:内存兜底优先,再扫盘上台账。 */
     fun replySeen(context: Context, id: String, fp: ByteArray): Boolean {
+        val dir = sessionDir(context, id)
+        if (memLedger[dir.path]?.contains(java.nio.ByteBuffer.wrap(fp)) == true) return true
+        return replySeenLedger(dir, fp)
+    }
+
+    /** 追加一条已消费回复码指纹。写失败(磁盘满等)静默、照常配对、
+     *  不写任何日志(用户裁决:日志即落盘);失败的指纹进内存兜底,
+     *  进程存活期间重放照拦(AUDIT-14 增补),残余已入设计文档。 */
+    fun recordReply(context: Context, id: String, fp: ByteArray) {
+        val dir = sessionDir(context, id)
+        if (!recordReplyLedger(dir, fp)) {
+            memLedger.computeIfAbsent(dir.path) {
+                java.util.Collections.synchronizedSet(mutableSetOf())
+            }.add(java.nio.ByteBuffer.wrap(fp))
+        }
+    }
+
+    /** 台账查询(文件层):线性扫 16B/条。台账缺失/不可读 = 视为无记录
+     *  放行(三方七轮 SWX-AUDIT-13 明示取舍:可用性优先,此时公共门
+     *  重放防护降级为尽力而为),不写任何日志(logcat 本身是落盘,
+     *  与反持久化原则冲突)。尾部残缺记录(断电截断)跳过:残缺的
+     *  那次配对按"写失败照常配对"残余处理。 */
+    internal fun replySeenLedger(dir: File, fp: ByteArray): Boolean {
         val b = runCatching {
-            File(sessionDir(context, id), "replies").takeIf { it.exists() }?.readBytes()
+            File(dir, "replies").takeIf { it.exists() }?.readBytes()
         }.getOrNull() ?: return false
         var i = 0
         while (i + REPLY_FP_LEN <= b.size) {
@@ -203,16 +236,24 @@ object Persistence {
         return false
     }
 
-    /** 追加一条已消费回复码指纹。写失败(磁盘满等)静默、照常配对、
-     *  不写任何日志(用户裁决:日志即落盘):台账是重放防线而非配对
-     *  前置条件,失败只留下"该码可再重放一次"的残余,已记入设计文档。 */
-    fun recordReply(context: Context, id: String, fp: ByteArray) {
+    /** 台账追加(文件层):append 前先把文件裁齐到整行。断电截断的
+     *  半行若不裁,后续记录从错位处续写,行界永久错乱,截断后记的
+     *  指纹永远扫不到、对应回复码可无限重放(三方七轮审计测试建议
+     *  走查时发现的缺陷);裁掉的半行=写了一半没写上的记录,与写
+     *  失败残余同级。返回是否落盘成功(失败不抛:调用方走内存
+     *  兜底,照常配对)。 */
+    internal fun recordReplyLedger(dir: File, fp: ByteArray): Boolean =
         runCatching {
-            val dir = sessionDir(context, id).apply { mkdirs() }
-            java.io.FileOutputStream(File(dir, "replies"), true).use { o ->
+            dir.mkdirs()
+            val f = File(dir, "replies")
+            if (f.exists() && f.length() % REPLY_FP_LEN != 0L) {
+                java.io.RandomAccessFile(f, "rw").use { raf ->
+                    raf.setLength(f.length() / REPLY_FP_LEN * REPLY_FP_LEN)
+                }
+            }
+            java.io.FileOutputStream(f, true).use { o ->
                 o.write(fp)
                 o.fd.sync()
             }
-        }
-    }
+        }.isSuccess
 }

@@ -1,0 +1,120 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * 火漆 · Sealing Wax — https://github.com/Huai-Tian/sealing-wax
+ * Copyright (C) 2026 Huai-Tian and contributors
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, version 3 of the License only. See the GNU
+ * Affero General Public License for more details. You should have received
+ * a copy of the license along with this program; if not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+package sealing.wax.store
+
+import java.io.File
+import java.nio.file.Files
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 门级回复码台账(三方审计六轮 SWX-AUDIT-11)的文件层行为测试
+ *  (七轮审计测试建议清单落地):重复必拒/不误拒新客户/截断对齐/
+ *  读失败降级/写失败静默/规模正确性。纯 JVM 直测 internal 文件层
+ *  函数,不依赖 Android 运行时与设备。并发项不测:配对路径全在
+ *  主线程串行执行,查与记之间无竞态窗口(设计约束,非测试漏洞)。
+ *  换语言外衣项不单测:指纹在 undressPair 之后计算,同一码同载荷
+ *  同指纹是 BLAKE2 确定性 + 结构保证,无 Android 资源无法在此复现。 */
+class PersistenceReplyLedgerTest {
+
+    /** 每个用例独立临时目录,互不污染。 */
+    private fun dir(): File = Files.createTempDirectory("swx-ledger").toFile()
+
+    /** 测试指纹:SHA-256(seed) 前 16B,seed 互异则指纹互异(排除
+     *  测试自身的数据碰撞,与产品用 BLAKE2b 无关)。 */
+    private fun fp(seed: Int): ByteArray =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(byteArrayOf(seed.toByte(), (seed ushr 8).toByte()))
+            .copyOf(16)
+
+    @Test
+    fun missingLedgerAllows() {
+        /* 审计#4:台账文件不存在 = 无记录放行(SWX-AUDIT-13 明示的
+         * 降级行为,新门首客必须能过) */
+        val d = dir()
+        assertFalse(Persistence.replySeenLedger(d, fp(1)))
+    }
+
+    @Test
+    fun replayRejectedAfterRecord() {
+        /* 审计#1:同一旧回复码重复提交必须拒绝(核心攻击链防线) */
+        val d = dir()
+        assertTrue(Persistence.recordReplyLedger(d, fp(1)))
+        assertTrue(Persistence.replySeenLedger(d, fp(1)))
+    }
+
+    @Test
+    fun distinctClientsNotRejected() {
+        /* 审计#3:两个不同客户先后配对,互不误拒 */
+        val d = dir()
+        Persistence.recordReplyLedger(d, fp(1))
+        assertFalse(Persistence.replySeenLedger(d, fp(2)))
+        Persistence.recordReplyLedger(d, fp(2))
+        assertTrue(Persistence.replySeenLedger(d, fp(1)))
+        assertTrue(Persistence.replySeenLedger(d, fp(2)))
+    }
+
+    @Test
+    fun truncatedTailSkippedAndRealigned() {
+        /* 审计#5:台账被截断 = 残缺记录跳过;且 append 前必须裁齐
+         * 行界,否则后续记录从错位处续写、永远扫不到(截断错位缺陷
+         * 的回归测试,修复前的行为就是第三段断言失败) */
+        val d = dir()
+        Persistence.recordReplyLedger(d, fp(1))
+        Persistence.recordReplyLedger(d, fp(2))
+        Persistence.recordReplyLedger(d, fp(3))
+        /* 模拟断电截断:1 条完整 + 4B 半行 */
+        java.io.RandomAccessFile(File(d, "replies"), "rw").use {
+            it.setLength(16L + 4)
+        }
+        assertTrue(Persistence.replySeenLedger(d, fp(1)))    /* 完整行仍可查 */
+        assertFalse(Persistence.replySeenLedger(d, fp(2)))   /* 被截掉的查不到(既定残余) */
+        /* 新记录:裁齐 4B 残尾后从行界追加,可查(修复点) */
+        Persistence.recordReplyLedger(d, fp(4))
+        assertTrue(Persistence.replySeenLedger(d, fp(4)))
+        assertTrue(Persistence.replySeenLedger(d, fp(1)))
+        assertFalse(Persistence.replySeenLedger(d, fp(2)))
+    }
+
+    @Test
+    fun unreadableLedgerDegradesOpen() {
+        /* 审计#13:台账不可读(此处用目录占位制造损坏态)= 按无
+         * 记录放行,不抛不崩,fail-open 是可用性优先的明示取舍 */
+        val d = dir()
+        File(d, "replies").mkdirs()
+        assertFalse(Persistence.replySeenLedger(d, fp(1)))
+    }
+
+    @Test
+    fun writeFailureSilentAndReported() {
+        /* 审计#6:写失败不抛异常(照常配对语义),返回 false 供
+         * 调用方走内存兜底;此处 replies 被目录占位 = 写必败 */
+        val d = dir()
+        File(d, "replies").mkdirs()
+        assertFalse(Persistence.recordReplyLedger(d, fp(1)))
+    }
+
+    @Test
+    fun thousandEntriesAllFindable() {
+        /* 审计#8:规模正确性与读取开销量级(16B/条线性扫,千条
+         * 16KB,读 + 全量扫毫秒级;个人门主量级远低于此) */
+        val d = dir()
+        val n = 1000
+        for (i in 1..n) {
+            assertTrue(Persistence.recordReplyLedger(d, fp(i)))
+        }
+        for (i in 1..n) {
+            assertTrue("fp($i) 记账后必须可查", Persistence.replySeenLedger(d, fp(i)))
+        }
+        assertFalse(Persistence.replySeenLedger(d, fp(n + 1)))
+    }
+}
