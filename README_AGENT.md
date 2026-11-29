@@ -1926,6 +1926,23 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   如实定位为异常数据路径的清理完善。C 核零改动。验证:
   assembleDebug、testDebugUnitTest 24/24、CTest 5/5、JniSmoke
   ALL PASSED、vectors 逐字节不变
+* 三方审计二十四轮(2026-11,基线 e1a3af5,审计方重开语种伪装段,
+  其报告基线 a05422a 为旧提交):所报 SWX-AUDIT-12/13 为七/八轮
+  老编号,当前代码早已修复(指纹注释已按 128 bit 勘误、台账首建
+  目录屏障在),无需动;**两个真新发现均属实并修复**。**语言包
+  句柄泄漏**:load 的三个拒收分支(取包名失败/同名让位/低 8 位
+  撞位让位)均不 packFree,被拒包常驻 native 内存(当前仅内置包
+  +导入通道未开放,非现实可利用面;导入开放后尤需)——拒收一律
+  回收,收录才转移所有权。**词典严格有序校验(收录不变量)**:
+  swx_pack_load 已验偏移单调/词长吻合/摘要自洽,但未验词序
+  单调;find_exact/lb_word/ub_prefix 的二分前提是无重复 UTF-8
+  字节序,偏移单调 ≠ 词序单调,能重算摘要的包(导入开放后)可
+  造无序词典令切分查找静默错乱——C 核加载时逐对比较相邻词条
+  (共享偏移边界,memcmp 前缀+长度判严格小于),逆序/重复即拒。
+  C 核改动=swx_disguise.c 加载校验(不改任何编码/输出行为,
+  合法内置包照常通过,test_disguise 重跑全过)。验证:assembleDebug、
+  testDebugUnitTest 24/24、CTest 5/5(host 重建)、JniSmoke
+  ALL PASSED、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

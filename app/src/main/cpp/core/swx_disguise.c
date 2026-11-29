@@ -189,6 +189,24 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
         }
     }
 
+    /* 词典严格有序(三方审计发现,收录不变量): find_exact/lb_word/
+     *  ub_prefix 的二分前提是无重复的 UTF-8 字节序;偏移单调 ≠ 词序
+     *  单调,能重算摘要的包(导入通道开放后)可提供无序词典令切分与
+     *  查找静默错乱,加载时逐对比较钉死(相邻词条共享偏移边界,
+     *  woff[V] 即词字节串总长,区间皆在包内) */
+    for (i = 0; i + 1 < p->V; i++) {
+        uint32_t a = rd32(p->woff + 4u * i);
+        uint32_t b = rd32(p->woff + 4u * (i + 1));
+        uint32_t c = rd32(p->woff + 4u * (i + 2));
+        const uint8_t *wa = p->blob + a;
+        const uint8_t *wb = p->blob + b;
+        size_t la = b - a, lb = c - b;
+        int m = memcmp(wa, wb, la < lb ? la : lb);
+        if (m > 0 || (m == 0 && la >= lb)) {
+            goto bad;    /* word[i] >= word[i+1]: 逆序或重复词条 */
+        }
+    }
+
     /* 派生表 */
     p->ucum = (uint64_t *) calloc(p->V + 1, sizeof *p->ucum);
     p->bocum = (uint64_t *) calloc(p->V + 1, sizeof *p->bocum);
