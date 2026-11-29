@@ -1914,6 +1914,18 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   同构覆盖(字段/历史解析异常同款遗留,超出审计点名但密钥材料
   同级)。C 核零改动。验证:assembleDebug、testDebugUnitTest
   24/24、CTest 5/5、JniSmoke ALL PASSED、vectors 逐字节不变
+* 三方审计二十三轮(2026-11,基线 4fa1145):复核渲染先行与
+  SavedSession 失败清零均确认修复(构造参数求值顺序核实:history/
+  ledger 解析异常同样入 catch 清 stateBlob)。**AUDIT-69**:
+  PublicSession.fromJson 的 secret 解码原在保护块外——seed 解码
+  成功而 secret 解码失败(字段缺失/类型错/Base64 非法)时异常
+  发生在 try 之前,seed 无人清零(二十一轮引入 65 加固时留下的
+  最后一个窗口);修复=secret 解码改 try 表达式赋值,失败清
+  seed 重抛,构造段失败清双数组。正常路径无变化(成功时所有权
+  转移不清零);AEAD 认证之下外部构造异常数据非直接攻击入口,
+  如实定位为异常数据路径的清理完善。C 核零改动。验证:
+  assembleDebug、testDebugUnitTest 24/24、CTest 5/5、JniSmoke
+  ALL PASSED、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

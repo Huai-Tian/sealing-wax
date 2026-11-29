@@ -207,11 +207,19 @@ data class PublicSession(
 
     companion object {
         fun fromJson(id: String, o: JSONObject): PublicSession {
-            /* 数组先行解码为局部变量(二十二轮审计建议):字段异常
-             *  (坏数据/格式不合法)时构造未完成=所有权未转移,
-             *  调用方 finally 够不到,失败路径就地清零再重抛 */
+            /* 数组先行解码为局部变量(二十二轮审计建议+二十三轮
+             *  AUDIT-69 收口):字段异常(坏数据/格式不合法)时构造
+             *  未完成=所有权未转移,调用方 finally 够不到,失败路径
+             *  就地清零再重抛。secret 的解码也纳入保护:seed 解码
+             *  成功而 secret 解码失败(字段缺失/类型错/Base64 非法)
+             *  时异常曾发生在保护块外,seed 无人清零(69 修复)。 */
             val seed = unb64(o.getString("seed"))
-            val secret = unb64(o.getString("secret"))
+            val secret = try {
+                unb64(o.getString("secret"))
+            } catch (t: Throwable) {
+                seed.fill(0)
+                throw t
+            }
             return try {
                 PublicSession(
                     id = id,
