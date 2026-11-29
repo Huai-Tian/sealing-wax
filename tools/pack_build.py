@@ -45,7 +45,10 @@ def tokens_of(utt):
 V = 30000          # 词表规模
 K = 32             # 每上下文存档的后继数
 MIN_PAIR = 5       # 后继入表最低共现次数(更弱证据走 unigram)
-SB_MAX = 0x7FFF    # 每上下文 bigram 权重和上限
+SB_MAX = 1 << 23   # 每上下文 bigram 定标(份额制的质量总盘; SB_MAX+SU < 2^24
+                   # 保 rc 区间除法不变式; 定标修复 2026-11: 旧 0x7FFF 上限
+                   # 使 topK 词绝对权重塌至计数量纲, 相对 unigram 压 ~100 倍,
+                   # 实测输出标点率 3.76% vs 自然 ~12%; ver 2 份额制恢复定标)
 WORD_LEN_MAX = 8   # 词长上限(超长罕见, 剔除)
 
 print(f'[1/5] 读取语料(前 {MAX_DIA} 对话)统计 unigram ...', file=sys.stderr)
@@ -81,7 +84,16 @@ in_mass = sum(uni[w] for w in vocab_words)
 print(f'  词表={Vn} 覆盖={100*in_mass/total_tokens:.2f}%', file=sys.stderr)
 
 print('[3/5] 统计词表内 bigram ...', file=sys.stderr)
-bi = {}
+# 语料过程拆解(2026-11 深审计三轮定稿, 文献对齐 Jurafsky n-gram 逐句生成
+# / Kneser-Ney 边际保持): 对话 = utterance 序列, 每句 = 首词 ~ P_init, 句内
+# 按后继条件演化, 句末词按终结概率 f_w 结束本句回到 P_init。
+# 忠实建模这个"句结构 token 过程"而不是只看句内邻接对——只看对会把句末
+# 词的后继表变成纯句内样本(标点份额畸高 0.6~0.9), 而生成链没有句子边界,
+# 会连续过度执行这些行, 实测输出标点率螺旋到 18%(自然 8.8% 字符级);
+# 把 f·P_init+(1−f)·句内条件烘焙进组, 平稳分布恒等于语料过程, 分布还原。
+bi = {}       # 句内邻接对
+fin = {}      # 句末计数(utterance 最后一个保留词)
+init = {}     # 句首计数(utterance 第一个保留词)
 n_pairs = 0
 n_dia = 0
 with gzip.open(SRC, 'rt', encoding='utf-8', errors='ignore') as fh:
@@ -95,16 +107,24 @@ with gzip.open(SRC, 'rt', encoding='utf-8', errors='ignore') as fh:
             continue
         for utt in dia:
             prev = None
+            last = None
             for w in tokens_of(utt):
                 if w is None or w not in vocab:
-                    prev = None
+                    prev = None   # 陌生字符/词表外词处断链(句内, 非句边界)
                     continue
+                if prev is None and last is None:
+                    init[w] = init.get(w, 0) + 1   # 句首: 句的第一个保留词
                 if prev is not None:
                     key = (prev, w)
                     bi[key] = bi.get(key, 0) + 1
                     n_pairs += 1
                 prev = w
-print(f'  词表内邻接对={n_pairs} 类型={len(bi)}', file=sys.stderr)
+                last = w
+            if last is not None:
+                fin[last] = fin.get(last, 0) + 1   # 句末: 句的最后一个保留词
+print(f'  句内邻接对={n_pairs} 类型={len(bi)}', file=sys.stderr)
+n_init = sum(init.values())
+print(f'  句子数={n_init}(句首=句末计数自洽={n_init == sum(fin.values())})', file=sys.stderr)
 
 print('[4/5] 量化(unigram 定标 SU=2^22, bigram 每上下文 <= SB_MAX) ...', file=sys.stderr)
 SU = 1 << 22
@@ -121,31 +141,140 @@ top = max(uni_w, key=lambda w: uni_w[w])
 uni_w[top] += SU - acc
 assert uni_w[top] > 0
 
+# backoff 桶分家(2026-11 深审计四轮): 模型的 rest 桶(词表外后继部分)
+# ≠ 语料 unigram。句过程里高频句末标点(，。？！等)的质量集中在后继
+# 表行内, 它们进 backoff 只会到处超供(实测单步标点率 +5.5pp); 而
+# 引号括号类罕见标点本来就活在 rest 里, 保持原值。backoff 表 = 高频
+# 句末标点降权 1/16 + 重归一到 SU; unigram 表保留语料真值(供屏蔽词
+# 出场率标尺, 见 swx_pack_word_mass)。
+BACKOFF_DESCALE = 0x10
+descale_marks = set('，。、；：？！')
+bo_w = {}
+bacc = 0
+for w in vocab_words:
+    q = uni_w[w]
+    if w in descale_marks:
+        q = max(1, q // BACKOFF_DESCALE)
+    bo_w[w] = q
+    bacc += q
+# 重归一到 SU: 按比例分摊缺口(禁止"差额全给最高频词"——降权挖走的
+# 是 12% 量级的总质量, 全给一个词会把 bo 表变成 的 15% 的怪物表,
+# 每个 tail 都狂供该词, 实测输出 的 token 率翻倍)
+if bacc != SU:
+    factor = SU / bacc
+    bacc = 0
+    for w in vocab_words:
+        q = max(1, int(bo_w[w] * factor + 0.5))
+        bo_w[w] = q
+        bacc += q
+btop = max(bo_w, key=lambda w: bo_w[w])
+bo_w[btop] += SU - bacc   # 按比例分摊后的整数化残差(个位数量级)才允许垫给最高频词
+assert bo_w[btop] > 0
+
 ctx_tab = {}
+ctx_C = {}   # 每上下文句内后继总计数(含 c<MIN_PAIR 的弱证据), 烘焙目标用
 for (p, w), c in bi.items():
+    ctx_C[p] = ctx_C.get(p, 0) + c
     if c < MIN_PAIR:
         continue
     ctx_tab.setdefault(p, []).append((c, w))
-n_ctx = len(ctx_tab)
-print(f'  上下文(证据 >= {MIN_PAIR})={n_ctx}', file=sys.stderr)
+print(f'  句内上下文(证据 >= {MIN_PAIR})={len(ctx_tab)}', file=sys.stderr)
 
-# bigram 条目: 每上下文 top-K 按计数降序; 权重等比缩放到和 <= SB_MAX
+# 句首分布 P_init 与终结概率 f_w
+Pinit = {w: init.get(w, 0) / n_init for w in vocab_words}
+pinit_sorted = sorted(init.items(), key=lambda kv: (-kv[1], kv[0]))
+pinit_top = pinit_sorted[:K]          # BOS 哨兵行候选(句首分布自身)
+PINJ = 8                               # 注入各上下文行的句首候选数(尾部走 backoff
+                                       # 按 unigram 近似, 控制包体; 头 8 词已覆盖
+                                       # 句首质量大头)
+pinit_inj = [w for w, c in pinit_sorted[:PINJ]]
+
+# 量化: 概率烘焙(份额制 ver 2)。
+# 每上下文目标分布 = 语料句过程条件:
+#   v(w|prev) = f_prev·Pinit(w) + (1−f_prev)·c(w,prev)/C_int(prev)
+# (f_prev = prev 的句末概率; 句末 → 下一词按句首分布走, 否则按句内后继走)
+# topK' = v 质量前 K, 存相对份额 share(u16), 收端还原 w_i = (share×SB_p)>>16,
+# SB_p 为组头存的**逐上下文定标**(u32) = Σv/(1−Σv)×SU(stage1 混合质量份额
+# 精确复现目标分布); 上限 SB_MAX 保 rc 除法不变式, 下限 2^16 保份额 1 的
+# 条目还原权重非零, 低于下限的语境整组退回纯 unigram backoff。
+# 组 0 为 BOS 哨兵行(cid=V): 目标分布 = Pinit 本身, 流首词按句首分布走。
 ctx_entries = {}
+ctx_sb = {}
+
+def quantize_shares(weights):
+    # 份额 = floor(w×65536/Σ); 单条目 Σ 越界钳 0xFFFF; 零份额抬 1;
+    # 越界回扣; floor 损失按权重降序补齐。返回 shares(与输入等长)
+    tot = sum(weights)
+    if tot <= 0:
+        return None
+    shares = [min(0xFFFF, int(w * 0x10000 // tot)) if w * 0x10000 >= tot else 1
+              for w in weights]
+    over = sum(shares) - 0x10000
+    if over > 0:
+        for i in sorted(range(len(shares)), key=lambda j: -shares[j]):
+            if over <= 0:
+                break
+            cut = min(over, shares[i] - 1)
+            shares[i] -= cut
+            over -= cut
+    rem = 0x10000 - sum(shares)
+    for i in sorted(range(len(shares)), key=lambda j: -weights[j]):
+        if rem <= 0:
+            break
+        add = min(rem, 0xFFFF - shares[i])
+        shares[i] += add
+        rem -= add
+    assert 0 < sum(shares) <= 0x10000
+    assert max(shares) <= 0xFFFF and min(shares) >= 1
+    return shares
+
+MIN_SHARE = 8   # 条目份额下限(剪尾: 相对概率贡献 < 4e-5 的条目不值得 4 字节)
+
+def bake_target(vw):
+    # vw = [(v, w)] 目标分布采样点; 排序取前 K, 定标, 返回 (entries, sb) 或 None
+    # 定标含洞修正: 收端把 stage1 词从 backoff 剔除(点洞), 运行时
+    # tot = sb + SU − h(h = stage1 词的 bo 质量和), 要让 stage1 份额精确
+    # 等于目标 vsum, 需 sb = vsum×(SU−h)/(1−vsum) 而非 vsum/(1−vsum)×SU
+    # (不含洞的定标会令 stage1 份额系统性放大, 标点重灾行超量供标点)
+    vw = sorted(vw, key=lambda t: (-t[0], t[1]))[:K]
+    vsum = sum(v for v, w in vw)
+    if vsum <= 0 or vsum >= 1.0:
+        sb = SB_MAX
+    else:
+        h = sum(bo_w[w] for v, w in vw)
+        sb = min(SB_MAX, int(vsum * (SU - h) / (1.0 - vsum) + 0.5))
+    if sb < 0x10000:
+        return None   # 证据弱于份额分辨率, 整组退回纯 unigram
+    shares = quantize_shares([v for v, w in vw])
+    entries = [(w, s) for (v, w), s in zip(vw, shares) if s >= MIN_SHARE]
+    if not entries:
+        return None   # 全部低于剪尾线, 整组退回纯 unigram
+    return entries, sb
+
+# BOS 哨兵行: 目标 = Pinit
+bos = bake_target([(Pinit[w], w) for w, c in pinit_top])
+assert bos is not None, 'Pinit 质量过平, BOS 行无法定标'
+ctx_entries_bos = bos[0]
+ctx_sb_bos = bos[1]
+
+# 各上下文: 混合目标 = f·Pinit + (1−f)·句内条件
 for p, lst in ctx_tab.items():
     lst.sort(key=lambda t: (-t[0], t[1]))
     lst = lst[:K]
-    cnt = sum(c for c, w in lst)
-    sc = SB_MAX / cnt if cnt > SB_MAX else 1.0
-    entries = []
-    sb = 0
-    for c, w in lst:
-        q = max(1, int(c * sc))
-        q = min(q, SB_MAX - sb) if q > SB_MAX - sb else q
-        if q < 1:
-            q = 1
-        entries.append((w, q))
-        sb += q
-    ctx_entries[p] = entries
+    C = ctx_C[p]
+    f = fin.get(p, 0) / uni[p]
+    cand = {w for c, w in lst} | set(pinit_inj)
+    vw = []
+    for w in cand:
+        v = f * Pinit[w] + (1.0 - f) * bi.get((p, w), 0) / C
+        if v > 0:
+            vw.append((v, w))
+    r = bake_target(vw)
+    if r is None:
+        continue
+    ctx_entries[p] = r[0]
+    ctx_sb[p] = r[1]
+print(f'  烘焙组(含 BOS 哨兵行)={len(ctx_entries) + 1}', file=sys.stderr)
 
 print('[5/5] 写包 + 模型熵复核 ...', file=sys.stderr)
 word_id = {w: i for i, w in enumerate(vocab_words)}
@@ -161,10 +290,11 @@ PACK_ID = 0x07A1   # 中文(简体)包流头标识(12 位有效;语种名不带�
                    # 并列新包,见 README_AGENT §16.4)
 body = bytearray()
 body += MAGIC
-body += struct.pack('<BBH', 1, 0, PACK_ID)      # ver, flags, 包 ID
+body += struct.pack('<BBH', 2, 0, PACK_ID)      # ver, flags, 包 ID
 body += struct.pack('<HI', Vn, SU)               # 词表规模, unigram 定标
 body += struct.pack('<B', K)
 body += struct.pack('<B', WORD_LEN_MAX)
+n_ctx = len(ctx_entries) + 1   # 组 0 = BOS 哨兵行 + 烘焙成功的上下文组
 body += struct.pack('<I', n_ctx)
 # 词长表(u8) + 偏移表(u32)
 for w in vocab_words:
@@ -174,17 +304,26 @@ for i in range(Vn + 1):
 body += words_blob
 for w in vocab_words:
     body += struct.pack('<I', uni_w[w])
+# backoff 权重表(和 = SU; 模型 rest 桶, 高频句末标点降权)
+for w in vocab_words:
+    body += struct.pack('<I', bo_w[w])
+
+# 组 0 = BOS 哨兵行: ctx_id = V(词表外哨兵), 目标分布 = Pinit(句首)
+body += struct.pack('<IBI', Vn, len(ctx_entries_bos), ctx_sb_bos)
+for w, share in ctx_entries_bos:
+    body += struct.pack('<HH', word_id[w], share)
 ctx_ids = sorted(ctx_entries.keys(), key=lambda p: word_id[p])
 for p in ctx_ids:
     entries = ctx_entries[p]
-    sb = sum(q for w, q in entries)
-    body += struct.pack('<IB', word_id[p], len(entries))
-    body += struct.pack('<H', sb)
-    for w, q in entries:
-        body += struct.pack('<HH', word_id[w], q)
+    # 组头: ctx_id u32 | n u8 | SB_p u32(逐上下文定标; 条目区起于组头 9 字节处)
+    body += struct.pack('<IBI', word_id[p], len(entries), ctx_sb[p])
+    # 条目: succ u16 | share u16(收端 w = (share×SB_p)>>16)
+    for w, share in entries:
+        body += struct.pack('<HH', word_id[w], share)
 
 manifest = (
-    f'pack=zh-simplified word={Vn} K={K} SU={SU} ctx={n_ctx} '
+    f'pack=zh-simplified word={Vn} K={K} SU={SU} sb-scale=share-v2 '
+    f'sentence-model=baked-f-init-backoff-v2 ctx={n_ctx} '
     f'source=LCCC-base(first {n_dia} dialogues, {total_tokens} tokens) '
     f'curation=verbatim-frequency-top-V(收录不变量 2026-11 修订:预过滤撤销) '
     f'license-note=derived statistics, attribution: LCCC(NLPCC2020 wang2020chinese)'
@@ -197,19 +336,22 @@ with open(OUT, 'wb') as f:
     f.write(bytes(body))
 print(f'  写出 {OUT}: {len(body)} 字节, blake2b-128 = {digest.hex()}', file=sys.stderr)
 
-# 量化模型的真实熵与密度(工程口径: 直接按整数权重计算条件分布)
+# 量化模型的真实熵与密度(工程口径: 整数权重直算条件自熵, 质量加权;
+# 每上下文 = 桶内熵×桶质量: stage1 桶按还原权重, backoff 桶按 bo 表熵)
+H1 = -sum((q / SU) * math.log2(q / SU) for q in bo_w.values())
 H = 0.0
 n = 0.0
-for p in ctx_ids:
-    entries = ctx_entries[p]
-    sb = sum(q for w, q in entries)
+all_groups = [(ctx_entries_bos, ctx_sb_bos)] + \
+             [(ctx_entries[p], ctx_sb[p]) for p in ctx_ids]
+for entries, sbp in all_groups:
+    sb = sum((share * sbp) >> 16 for w, share in entries)
     tot = sb + SU
     n += tot
-    for w, q in entries:
-        H -= (q / tot) * math.log2(q / tot)
-    # backoff 桶整体按 unigram 展开(近似: 用词表 unigram 熵折算 backoff 桶熵)
-H1 = -sum((q / SU) * math.log2(q / SU) for q in uni_w.values())
+    for w, share in entries:
+        qw = (share * sbp) >> 16
+        H += qw * math.log2(sb / qw)
+    H += (tot - sb) * H1
 avg_len = sum(len(w) * uni_w[w] for w in vocab_words) / SU
-print(f'  量化 bigram 部分熵贡献 ≈ {H / n:.4f} bit/符号(含 backoff 展开后为上界)', file=sys.stderr)
+Hcond = H / n
+print(f'  模型条件自熵 ≈ {Hcond:.4f} bit/词; 密度 ≈ {Hcond / avg_len:.4f} bit/字', file=sys.stderr)
 print(f'  unigram 熵 = {H1:.4f} bit/词, 平均词长 = {avg_len:.4f} 字', file=sys.stderr)
-print(f'  密度估计(backoff 熵近似) ≈ {H1 / avg_len:.4f} bit/字', file=sys.stderr)

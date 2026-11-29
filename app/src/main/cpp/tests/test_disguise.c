@@ -98,7 +98,9 @@ int main(void)
     size_t pack_len = 0;
     swx_pack *p = NULL;
     uint8_t frame[3066], back[3066];
-    char text[12288];
+    /* 密度改版(句过程烘焙)后 3066B 满帧输出约 13KB(旧 7.4bit/字 时 9.9KB);
+     * 64KB 留足全部档位余量 */
+    static char text[65536];
     size_t tlen, flen;
     int ret;
 

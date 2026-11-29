@@ -250,13 +250,34 @@ thresh(2 BE) rsv(2)=0 session_key(32) blake2b-128(16 over前44B)
 全小端(本规范唯一例外区)。二进制布局:
 
 ```
-"SWXP" | ver u8=1 | flags u8 | id u16 | V u16 | SU u32 | K u8
+"SWXP" | ver u8=2 | flags u8 | id u16 | V u16 | SU u32 | K u8
 | wlen u8(码点上限) | n_ctx u32
 词长 V×u8(字节) | 词偏移 (V+1)×u32 | 词 UTF-8 字节串
-| unigram 权重 V×u32(和 = SU)
-上下文组 ×n_ctx: ctx_id u32 | n u8 | SB u16 | n×(succ u16, w u16)
+| unigram 权重 V×u32(和 = SU;语料真值,词出场率标尺)
+| backoff 权重 V×u32(和 = SU;模型 rest 桶,高频句末标点降权 1/16)
+上下文组 ×n_ctx: ctx_id u32 | n u8 | SB u32 | n×(succ u16, share u16)
 manifest_len u32 | manifest | blake2b-128(覆盖整包除尾部 16B)
 ```
+
+- **组 0 = BOS 哨兵行**(cid = V,词表外):目标分布 = 语料句首分布
+  P_init,流首词按句首分布走。其余组 cid < V 且严格递增,目标分布 =
+  句过程条件烘焙:`v(w|prev) = f_prev·P_init(w) + (1−f_prev)·句内条件`
+  (f_prev = prev 的句末概率)。这是语料真实生成过程(逐句:句首分布
+  起,句内条件演化,句末词按 f 终结回句首)的忠实建模,链的平稳分布
+  恒等于语料过程,字频/标点自然还原(2026-11 深审计定稿;文献对齐
+  Jurafsky n-gram 逐句生成 / Kneser-Ney 边际保持)。
+- 条目存**相对份额** share(u16),绝对权重 `w = (share×SB)>>16`,
+  Σshare ≤ 65536 ⇒ Σw ≤ SB。SB 为逐上下文定标(含洞修正:收端把
+  stage1 词从 backoff 剔除,定标按 `SB = vsum×(SU−h)/(1−vsum)` 精确
+  复现目标份额)。ver 2 定标修复(2026-11 深审计):ver 1 直接存 u16
+  绝对权重且组内 Σ 限 0x7FFF,top-K 词进表后绝对权重塌至计数量纲,
+  相对 unigram 压约百倍(实测输出标点率 3.76% vs 自然约 8%);份额制
+  使 top-K 词与 unigram 回同一量纲,恢复自然分布。包演进纪律同 §13.1
+  收录注册表。
+- backoff 表与语料 unigram 分家(同深审计):模型 rest 桶(词表外后继
+  部分)≠ 语料 unigram——句过程里高频句末标点(，。、；：？！)的
+  质量集中在后继表行内,进 backoff 只会到处超供;backoff 表将上述
+  标点降权 1/16 重归一,unigram 表保留语料真值供屏蔽词出场率标尺。
 
 - 词表按**字典序**(UTF-8 字节序 = 码点序)排列;manifest 携带
   `pack=<名字>`(引用键)。
@@ -292,12 +313,21 @@ manifest_len u32 | manifest | blake2b-128(覆盖整包除尾部 16B)
 
 ### 13.3 算术编码(整数区间编码,位精确)
 
-LZMA 风格整数 rc:`r = range/tot; low += cum×r`,末符号吸收除法余量
-(`range − cum×r`);跨 ABI 逐位一致(host CTest + vectors 钉死)。
-符号 = 词元,上下文 = 前一词(bigram):top-K 后继表按存序取权重,
-其余词按 unigram 权重走 backoff 桶,**贪心一致禁用约束**保证无空格
-输出被接收端贪心最长匹配唯一切分(发送端逐上下文禁用"与上一词拼接
-可成词典词"的词;算法随 `swx_disguise.c` 入仓)。
+全域 floor 边界分割:每符号区间底边 `b_i = (cum×range)/tot`,顶边
+`b_j = ((cum+freq)×range)/tot`,末符号顶边直接取 range(吸收最后的
+floor 残差保 flush 精确终止)。边界逐 floor 精确铺满 `[0, range)`,
+**无除法余量区**;解码位置 `f = ceil((code+1)×tot/range) − 1` 与编码
+边界严格互逆。跨 ABI 逐位一致(host CTest + vectors 钉死)。
+
+2026-11 深审计前为 LZMA 式商除法(`r = range/tot`),其除法余量区在
+采样方向把约 2~4% 的符号质量整体倒给字典序最大的词(全角标点 ？；…,
+字典序在全部汉字之后),实测输出 ？超自然 2.2 倍、语料 171 次的 ；
+输出 1.3 万个;全域边界从构造上消灭该质量类别。
+
+符号 = 词元,上下文 = 前一词(bigram):后继表按存序取份额还原的权重
+(§13.1),其余词按 backoff 表权重走 rest 桶,**贪心一致禁用约束**保证
+无空格输出被接收端贪心最长匹配唯一切分(发送端逐上下文禁用"与上一词
+拼接可成词典词"的词;算法随 `swx_disguise.c` 入仓)。
 
 ### 13.4 接收端路由(零配置全自动)
 

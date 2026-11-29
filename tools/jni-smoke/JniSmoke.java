@@ -523,7 +523,9 @@ public class JniSmoke {
 
                 byte[] msg2 = new byte[6000];
                 for (int i = 0; i < msg2.length; i++) msg2[i] = (byte) (i * 11 + 9);
-                String[] dp = WaxNative.sealTextDisguised(sa2, msg2, pk, 4000, 4000 * 740 / 800 - 66);
+                /* H=5.88 bit/字(2026-11 深审计修复轮: 句过程烘焙模型实测,
+                 * 旧 7.40 口径随定标修复作废, 与 SessionManager.disguisePtCap 同源) */
+                String[] dp = WaxNative.sealTextDisguised(sa2, msg2, pk, 4000, 4000 * 588 / 800 - 66);
                 check(dp != null && dp.length >= 2, "disguise: multi pieces " + (dp == null ? -1 : dp.length));
                 byte[] acc = new byte[msg2.length];
                 int got = 0;

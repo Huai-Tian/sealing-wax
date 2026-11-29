@@ -64,10 +64,11 @@ object SessionManager {
     private const val PAIR_MSG_LEN = 32
     private const val PAIR_REPLY_LEN = 64
 
-    /* 伪装出站(§16.8)的分片明文目标: T×H/8−66(H = 构表实测 7.40 bit/字)。
-     *  T = 长度混淆阈值(线上密文片字符长);关闭混淆时 0 = 默认分片。 */
+    /* 伪装出站(§16.8)的分片明文目标: T×H/8−66(H = 构表实测 5.88 bit/字,
+     *  2026-11 深审计修复轮重测: 句过程烘焙模型)。T = 长度混淆阈值(线上
+     *  密文片字符长);关闭混淆时 0 = 默认分片。 */
     private fun disguisePtCap(paddingOn: Boolean, threshold: Int): Int =
-        if (paddingOn) (threshold * 740 / 800 - 66).coerceAtLeast(1) else 0
+        if (paddingOn) (threshold * 588 / 800 - 66).coerceAtLeast(1) else 0
 
     private fun b64e(b: ByteArray): String =
         android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP)

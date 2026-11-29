@@ -18,14 +18,27 @@
 /* ---- 包文件布局(与 tools/pack_build.py 严格一致,全部小端) ----
  * "SWXP" | ver u8 | flags u8 | id u16 | V u16 | SU u32 | K u8 | wlen u8
  * | n_ctx u32 | 词长 V×u8 | 词偏移 (V+1)×u32 | 词 UTF-8 字节串
- * | unigram 权重 V×u32
- * | 上下文组 n_ctx 个(背靠背变长): ctx_id u32, n u8, SB u16, n×(succ u16, w u16)
+ * | unigram 权重 V×u32(语料真值, word_mass 标尺)
+ * | backoff 权重 V×u32(和 = SU; 模型 rest 桶, 高频句末标点降权)
+ * | 上下文组 n_ctx 个(背靠背变长): ctx_id u32, n u8, SB u32,
+ *   n×(succ u16, share u16)
  * | manifest_len u32 | manifest | blake2b-128
+ *
+ * 组头 SB 为该上下文的 bigram 定标; 条目存相对份额 share(u16),
+ * 绝对权重 w_i = (share × SB) >> 16(定标修复 ver 2: 旧版 w 直接存 u16
+ * 绝对值且 Σ 限 0x7FFF, topK 词权重塌至计数量纲, 分布被压平)。
+ *
+ * 组 0 为 BOS 哨兵行(cid = V), 目标分布 = 语料句首分布 P_init; 词组(cid<V
+ * 且递增)的目标分布 = 句过程条件烘焙 v(w) = f_prev·Pinit(w) +
+ * (1−f_prev)·句内条件(f_prev = prev 的句末概率)。这是语料真实生成过程
+ * (逐句: 句首分布起, 句内条件演化, 句末词按 f 终结回句首)的忠实建模,
+ * 平稳分布恒等于语料过程, 标点/字频自然还原(2026-11 深审计三轮定稿;
+ * 文献对齐: Jurafsky n-gram 逐句生成 / Kneser-Ney 边际保持)。
  *
  * 词表按字典序(UTF-8 字节序即码点序), 贪心一致禁用区间因此连续。
  * 所有多字节字段经 rd16/rd32 字节序读取, 不做对齐假设(ARM 安全)。 */
 
-#define SWX_DSG_VER        1
+#define SWX_DSG_VER        2
 #define SWX_DSG_SALT       8      /* 流前置盐: rc 码窗起点=流首 5 字节,头部前置会使
                                     * 首词近点质量(真机实测发现:片片以同一词开头);
                                     * 盐让首词回到 unigram 分布,收端解出后跳过 */
@@ -34,6 +47,7 @@
 #define SWX_DSG_PIN_SLACK  8      /* 终止余量(字节), 严格大于重编码尾部 5 字节分歧区 */
 #define SWX_RC_TOP         (1u << 24)
 #define SWX_DSG_SU_MAX     ((1u << 24) - (1u << 16))  /* 保证 r = range/tot >= 1 */
+#define SWX_DSG_SB_MAX     (1u << 23)  /* SB 上限; SB+SU ≤ 12.6M < 2^24 保 rc 不变式 */
 
 struct swx_pack {
     uint8_t *buf;            /* 整包副本(自有) */
@@ -44,10 +58,12 @@ struct swx_pack {
     const uint8_t *wl;       /* V × u8 词长(字节) */
     const uint8_t *woff;     /* (V+1) × u32 词偏移 */
     const uint8_t *blob;     /* 词字节串 */
-    const uint8_t *uni;      /* V × u32 unigram 权重 */
+    const uint8_t *uni;      /* V × u32 unigram 权重(语料真值, word_mass 标尺) */
+    const uint8_t *bo;       /* V × u32 backoff 权重(模型 rest 桶, 高频句末标点降权) */
     const uint8_t *cgrp;     /* 上下文组区(背靠背变长组) */
     uint32_t *coff;          /* n_ctx+1 组偏移(派生, 自有) */
-    uint64_t *ucum;          /* V+1 unigram 排他前缀和(派生, 自有) */
+    uint64_t *ucum;          /* V+1 unigram 排他前缀和(派生, 自有; word_mass) */
+    uint64_t *bocum;         /* V+1 backoff 排他前缀和(派生, 自有; 模型路径) */
     uint32_t *ctx_of;        /* V → 组槽号, 无 = n_ctx(派生, 自有) */
     uint32_t *blk;           /* 认领区段表 [lo0,hi0,lo1,hi1...](派生,自有) */
     uint32_t n_blk;          /* 区段数 */
@@ -125,7 +141,7 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
     p->K = rd8(p->buf + 14);
     p->n_ctx = rd32(p->buf + 16);   /* +16: wlen(码点上限)字段解析后仅存档, 校验用字节侧 */
 
-    if (p->V == 0 || p->K == 0 || p->K > 64 || p->n_ctx > p->V ||
+    if (p->V == 0 || p->K == 0 || p->K > 64 || p->n_ctx == 0 || p->n_ctx > p->V + 1u ||
         p->SU == 0 || p->SU > SWX_DSG_SU_MAX) {
         goto bad;
     }
@@ -138,6 +154,8 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
     p->blob = q;
     q += rd32(p->woff + 4u * p->V);
     p->uni = q;
+    q += 4u * p->V;
+    p->bo = q;
     q += 4u * p->V;
     p->cgrp = q;
 
@@ -152,9 +170,10 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
 
     /* 派生表 */
     p->ucum = (uint64_t *) calloc(p->V + 1, sizeof *p->ucum);
+    p->bocum = (uint64_t *) calloc(p->V + 1, sizeof *p->bocum);
     p->ctx_of = (uint32_t *) malloc(sizeof(uint32_t) * p->V);
     p->coff = (uint32_t *) calloc(p->n_ctx + 1, sizeof *p->coff);
-    if (p->ucum == NULL || p->ctx_of == NULL || p->coff == NULL) {
+    if (p->ucum == NULL || p->bocum == NULL || p->ctx_of == NULL || p->coff == NULL) {
         ret = SWX_E_LEN;
         goto bad;
     }
@@ -170,39 +189,59 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
     if (acc != p->SU) {
         goto bad;
     }
+    acc = 0;
+    for (i = 0; i < p->V; i++) {
+        uint32_t w = rd32(p->bo + 4u * i);
+        if (w == 0) {
+            goto bad;
+        }
+        acc += w;
+        p->bocum[i + 1] = acc;
+    }
+    if (acc != p->SU) {
+        goto bad;
+    }
     memset(p->ctx_of, 0xFF, sizeof(uint32_t) * p->V);
 
-    /* 上下文组(背靠背): ctx_id u32 | n u8 | SB u16 | n×(succ u16, w u16) */
+    /* 上下文组(背靠背): 组 0 = BOS 哨兵行(cid=V, 句首分布);
+     * 其余组: ctx_id u32 | n u8 | SB u32 | n×(succ u16, share u16) */
     limit = p->buf + p->len - 20;   /* 尾部必须留下 manifest_len u32 + 摘要 16 */
     q = p->cgrp;
     prev_cid = 0;
     for (s = 0; s < p->n_ctx; s++) {
-        uint32_t cid_, n, sb = 0, e;
-        if (q > limit - 7) {
+        uint32_t cid_, n, SB, sh_acc = 0, e;
+        if (q > limit - 9) {
             goto bad;
         }
         p->coff[s] = (uint32_t) (q - p->cgrp);
         cid_ = rd32(q);
         n = rd8(q + 4);
-        if (cid_ >= p->V || n == 0 || n > p->K || (s > 0 && cid_ <= prev_cid)) {
+        SB = rd32(q + 5);
+        /* 组 0 必须是 BOS 哨兵(cid=V); 词组 cid<V 且严格递增 */
+        if ((s == 0 ? (cid_ != p->V) : (cid_ >= p->V)) ||
+            n == 0 || n > p->K || (s > 1 && cid_ <= prev_cid) ||
+            SB == 0 || SB > SWX_DSG_SB_MAX) {
             goto bad;
         }
-        if (q > limit - 7 - 4u * n) {
+        if (q > limit - 9 - 4u * n) {
             goto bad;
         }
         for (e = 0; e < n; e++) {
-            uint32_t succ = rd16(q + 7 + 4u * e);
-            uint32_t bw = rd16(q + 7 + 4u * e + 2);
-            if (succ >= p->V || bw == 0) {
+            uint32_t succ = rd16(q + 9 + 4u * e);
+            uint32_t share = rd16(q + 9 + 4u * e + 2);
+            if (succ >= p->V || share == 0) {
                 goto bad;
             }
-            sb += bw;
+            if ((((uint64_t) share * SB) >> 16) == 0) {
+                goto bad;   /* 零宽 CDF 区间: 编码侧 range=0 死循环, 损包拒绝 */
+            }
+            sh_acc += share;
         }
-        if (sb != rd16(q + 5)) {
-            goto bad;
+        if (sh_acc > 0x10000u) {
+            goto bad;   /* Σshare ≤ 65536: 保证 Σw_i ≤ SB, tot 不越 2^24 */
         }
         prev_cid = cid_;
-        q += 7 + 4u * n;
+        q += 9 + 4u * n;
     }
     p->coff[p->n_ctx] = (uint32_t) (q - p->cgrp);
     if (q + 4 + rd32(q) + 16 != p->buf + p->len) {
@@ -305,9 +344,9 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
         }
     }
 
-    /* 词 id → 上下文槽 */
+    /* 词 id → 上下文槽(组 0 是 BOS 哨兵行, 不映射任何词) */
     q = p->cgrp;
-    for (s = 0; s < p->n_ctx; s++) {
+    for (s = 1; s < p->n_ctx; s++) {
         p->ctx_of[rd32(q + p->coff[s])] = s;
     }
 
@@ -336,6 +375,7 @@ void swx_pack_free(swx_pack *p)
     free(p->coff);
     free(p->ctx_of);
     free(p->ucum);
+    free(p->bocum);
     free(p->buf);
     free(p);
 }
@@ -397,6 +437,12 @@ static const uint8_t *word_b(const swx_pack *p, uint32_t id, size_t *n)
 static uint32_t uni_w(const swx_pack *p, uint32_t id)
 {
     return rd32(p->uni + 4u * id);
+}
+
+/* backoff 权重(模型 rest 桶; 与语料真值 unigram 分家) */
+static uint32_t bo_w(const swx_pack *p, uint32_t id)
+{
+    return rd32(p->bo + 4u * id);
 }
 
 static int bytes_cmp(const uint8_t *a, size_t la, const uint8_t *b, size_t lb)
@@ -588,7 +634,7 @@ static int dpush(dsg_bytes *o, uint8_t c)
     return SWX_OK;
 }
 
-/* ---- 区间编码器(LZMA 风格整数 rc, 末符号吸收除法余量) ---- */
+/* ---- 区间编码器(整数算术编码, 全域 floor 边界分割) ---- */
 
 typedef struct {
     uint64_t low;
@@ -627,18 +673,29 @@ static int rc_enc_shiftlow(rc_enc *e)
     return SWX_OK;
 }
 
-/* 逐符号: r = range/tot; low += cum*r; 末符号吸收余量(range - cum*r)。
- * 不变式: 进入时 range >= 2^24 且 tot < 2^24, 故 r >= 1。 */
+/* 逐符号全域 floor 边界: 底边 b_i = (cum×range)/tot, 顶边
+ * b_j = ((cum+freq)×range)/tot, 末符号顶边直接取 range(吸收最后的
+ * floor 残差, 保 flush 精确终止)。
+ * 边界逐 floor 精确铺满 [0, range), **无除法余量区(幻影区)**。
+ * 旧 LZMA 式 r = range/tot 商除法的余量区由"末符号"吸收, 在采样
+ * (seal)方向把约 2~4% 的符号质量整体倒给字典序最大的词(全角标点
+ * ？；…), 实测输出 ？超自然 2.2 倍、语料 171 次的 ；输出 1.3 万个
+ * (2026-11 深审计五轮实锤, 唯一发射路径即幻影区)。全域边界从构造
+ * 上消灭该质量类别。
+ * 不变式: 进入时 range >= 2^24 且 tot = SB+SU−洞 <= 12.6M < 2^24,
+ * 故 range/tot > 1.33, 每个权重 >= 1 的符号区间宽度 >= 1, 无零宽。 */
 static int rc_enc_sym(rc_enc *e, uint64_t cum, uint32_t freq, uint32_t tot,
                       int is_last)
 {
     int ret;
-    uint32_t r = e->range / tot;
-    if (r == 0) {
-        return SWX_E_LEN;
+    uint64_t bi = (cum * e->range) / tot;
+    uint64_t bj = is_last ? e->range
+                          : (((uint64_t) cum + freq) * e->range) / tot;
+    if (bj <= bi) {
+        return SWX_E_LEN;   /* 零宽区间: 不变式被破坏(损包/病态) */
     }
-    e->low += cum * r;
-    e->range = is_last ? (uint32_t) (e->range - cum * r) : freq * r;
+    e->low += bi;
+    e->range = (uint32_t) (bj - bi);
     while (e->range < SWX_RC_TOP) {
         e->range <<= 8;
         if ((ret = rc_enc_shiftlow(e)) != SWX_OK) {
@@ -664,8 +721,6 @@ static int rc_enc_flush(rc_enc *e)
 typedef struct {
     uint32_t code;
     uint32_t range;
-    uint32_t r;            /* 本次除法商 */
-    uint32_t range_pre;    /* 除法前的 range */
     dsg_feed *feed;
 } rc_dec;
 
@@ -679,18 +734,23 @@ static void rc_dec_init(rc_dec *d, dsg_feed *f)
     }
 }
 
-/* 返回 f = code / (range/tot); 可能 >= tot(吸收区, 路由到末符号) */
-static uint64_t rc_dec_freq(rc_dec *d, uint32_t tot)
+/* 解码位置 f = ceil((code+1)×tot/range) − 1, 与编码边界严格互逆:
+ * code ∈ [b_i, b_{i+1}) ⟺ cum_i ≤ f < cum_i+freq_i。f 恒 < tot,
+ * 无吸收区路由(全域边界分割下幻影区不存在)。 */
+static uint64_t rc_dec_freq(const rc_dec *d, uint32_t tot)
 {
-    d->range_pre = d->range;
-    d->r = d->range / tot;
-    return d->code / d->r;
+    uint64_t a = ((uint64_t) d->code + 1) * tot + d->range - 1;
+    return a / d->range - 1;
 }
 
-static void rc_dec_update(rc_dec *d, uint64_t cum, uint32_t freq, int is_last)
+static void rc_dec_update(rc_dec *d, uint64_t cum, uint32_t freq,
+                          uint32_t tot, int is_last)
 {
-    d->code = (uint32_t) (d->code - cum * d->r);
-    d->range = is_last ? (uint32_t) (d->range_pre - cum * d->r) : freq * d->r;
+    uint64_t bi = (cum * d->range) / tot;
+    uint64_t bj = is_last ? d->range
+                          : (((uint64_t) cum + freq) * d->range) / tot;
+    d->code = (uint32_t) (d->code - bi);
+    d->range = (uint32_t) (bj - bi);
     while (d->range < SWX_RC_TOP) {
         d->range <<= 8;
         d->code = (d->code << 8) | feed_byte(d->feed);
@@ -777,7 +837,7 @@ static uint64_t hset_mass_before(const swx_pack *p, const dsg_hset *h,
 {
     uint64_t m = 0;
     for (uint32_t i = 0; i < h->n && h->hi[i] <= id; i++) {
-        m += p->ucum[h->hi[i]] - p->ucum[h->lo[i]];
+        m += p->bocum[h->hi[i]] - p->bocum[h->lo[i]];
     }
     return m;
 }
@@ -882,7 +942,7 @@ static int work_push_id(dsg_work *w, uint32_t id)
     return SWX_OK;
 }
 
-/* 构建上下文 prev(词 id; 负值 = BOS, 纯 unigram)。
+/* 构建上下文 prev(词 id; 负值 = BOS, 走组 0 句首哨兵行)。
  *
  * 贪心一致禁用(§16.2): 无空格输出被接收端按最长匹配唯一切分。若
  * prev 之后输出词 w, 且词表里存在 u = prev·s(以 prev 为真前缀的延伸
@@ -904,15 +964,8 @@ static int ctx_build(dsg_work *w, int32_t prev)
     w->hole_mass = 0;
     p = w->p;
 
-    if (prev < 0) {
-        /* BOS: 无洞无 stage1, 纯 unigram */
-        w->last_word = p->V - 1;
-        w->tot = p->SU;
-        return SWX_OK;
-    }
-
-    /* 1) 贪心一致禁用洞 */
-    {
+    /* 1) 贪心一致禁用洞(仅存在真前词时; BOS 无前词无禁用, 直接走句首行) */
+    if (prev >= 0) {
         size_t pw_n;
         const uint8_t *pw = word_b(p, (uint32_t) prev, &pw_n);
         uint32_t lo = lb_word(p, pw, pw_n);
@@ -951,18 +1004,22 @@ static int ctx_build(dsg_work *w, int32_t prev)
     }
     hset_merge(&w->dis);
 
-    /* 2) stage1: prev 的 top-K 后继表(存序), 剔禁用条目 */
+    /* 2) stage1: prev<0 → 组 0(BOS 句首哨兵行, 逐上下文烘焙分布);
+     * 否则 prev 的 top-K 后继表(存序), 剔禁用条目(BOS 的禁用集为空)。
+     * 组头 SB u32 + 条目 (succ u16, share u16); 绝对权重 w = (share×SB)>>16 */
     {
-        uint32_t slot = p->ctx_of[prev];
+        uint32_t slot = prev < 0 ? 0u : p->ctx_of[prev];
         if (slot != 0xFFFFFFFFu) {
             const uint8_t *g = p->cgrp + p->coff[slot];
             uint32_t n = rd8(g + 4);
+            uint32_t SB = rd32(g + 5);
             if ((ret = work_reserve_s1(w, n)) != SWX_OK) {
                 return ret;
             }
             for (i = 0; i < n; i++) {
-                uint32_t succ = rd16(g + 7 + 4u * i);
-                uint32_t bw = rd16(g + 7 + 4u * i + 2);
+                uint32_t succ = rd16(g + 9 + 4u * i);
+                uint32_t share = rd16(g + 9 + 4u * i + 2);
+                uint32_t bw = (uint32_t) (((uint64_t) share * SB) >> 16);
                 if (hset_contains(&w->dis, succ)) {
                     continue;
                 }
@@ -991,7 +1048,7 @@ static int ctx_build(dsg_work *w, int32_t prev)
 
     /* 4) 洞质量 / 末符号 / 总频 */
     for (i = 0; i < w->all.n; i++) {
-        w->hole_mass += p->ucum[w->all.hi[i]] - p->ucum[w->all.lo[i]];
+        w->hole_mass += p->bocum[w->all.hi[i]] - p->bocum[w->all.lo[i]];
     }
     w->last_word = p->V - 1;
     while (w->last_word > 0 && hset_contains(&w->all, w->last_word)) {
@@ -1032,24 +1089,24 @@ static int ctx_decode(dsg_work *w, uint64_t f, uint32_t *word,
         for (uint32_t i = 0; i <= w->all.n; i++) {
             uint32_t hi = (i < w->all.n) ? w->all.lo[i] : p->V;
             if (hi > lo) {
-                uint64_t seg_mass = p->ucum[hi] - p->ucum[lo];
+                uint64_t seg_mass = p->bocum[hi] - p->bocum[lo];
                 if (f2 < seg_base + seg_mass) {
-                    /* 段内二分: 最大 wd 使 ucum[wd] - ucum[lo] <= f2 - seg_base */
+                    /* 段内二分: 最大 wd 使 bocum[wd] - bocum[lo] <= f2 - seg_base */
                     uint64_t t = f2 - seg_base;
                     uint32_t a = lo, b = hi - 1;
                     while (a < b) {
                         uint32_t mid = a + (b - a + 1) / 2;
-                        if (p->ucum[mid] - p->ucum[lo] <= t) {
+                        if (p->bocum[mid] - p->bocum[lo] <= t) {
                             a = mid;
                         } else {
                             b = mid - 1;
                         }
                     }
                     *word = a;
-                    *cum = w->sb + p->ucum[a] - hset_mass_before(p, &w->all, a);
+                    *cum = w->sb + p->bocum[a] - hset_mass_before(p, &w->all, a);
                     *is_last = (a == w->last_word);
                     *freq = *is_last ? (uint32_t) (w->tot - *cum)
-                                     : uni_w(p, a);
+                                     : bo_w(p, a);
                     return SWX_OK;
                 }
                 seg_base += seg_mass;
@@ -1058,11 +1115,12 @@ static int ctx_decode(dsg_work *w, uint64_t f, uint32_t *word,
         }
     }
 
-    /* 吸收区(含频率位 >= tot): 末符号吸收除法余量 */
+    /* 兜底(频率位 >= tot): 全域边界分割下正常流不会走到这里
+     * (f 恒 < tot), 保留为病态输入的安全网, 路由到末符号 */
     {
         uint32_t lw = w->last_word;
         *word = lw;
-        *cum = w->sb + p->ucum[lw] - hset_mass_before(p, &w->all, lw);
+        *cum = w->sb + p->bocum[lw] - hset_mass_before(p, &w->all, lw);
         *freq = (uint32_t) (w->tot - *cum);
         *is_last = 1;
     }
@@ -1090,9 +1148,12 @@ static int ctx_encode(dsg_work *w, uint32_t word, uint64_t *cum,
     if (hset_contains(&w->all, word)) {
         return SWX_E_FORMAT;   /* 禁用词: 贪心一致性不允许在此出现 */
     }
-    *cum = w->sb + p->ucum[word] - hset_mass_before(p, &w->all, word);
+    *cum = w->sb + p->bocum[word] - hset_mass_before(p, &w->all, word);
     *is_last = (word == w->last_word);
-    *freq = *is_last ? (uint32_t) (w->tot - *cum) : uni_w(p, word);
+    *freq = *is_last ? (uint32_t) (w->tot - *cum) : bo_w(p, word);
+    if (*freq == 0) {
+        return SWX_E_FORMAT;   /* 零频符号: rc 区间宽 0, 拒绝而非死循环 */
+    }
     return SWX_OK;
 }
 
@@ -1140,7 +1201,7 @@ static int dsg_seal_stream(const swx_pack *p, const uint8_t *fixed,
         if ((ret = ctx_decode(&w, f, &word, &cum, &freq, &is_last)) != SWX_OK) {
             goto done;
         }
-        rc_dec_update(&dec, cum, freq, is_last);
+        rc_dec_update(&dec, cum, freq, (uint32_t) w.tot, is_last);
 
         b = word_b(p, word, &wb);
         if (out + wb > text_cap) {
