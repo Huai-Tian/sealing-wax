@@ -116,7 +116,9 @@ object Persistence {
      *  失败则整体保留并返回 false(调用方如实提示,门/台账完整,
      *  可重试);信封删除成功后再清内存兜底与余下目录,中途崩溃
      *  只留不可见孤儿目录,无害。结构上杜绝"信封在而台账没了"的
-     *  可用不一致态:信封永远先走。 */
+     *  可用不一致态:信封永远先走。物理清理失败(信封已删后
+     *  deleteRecursively 失败)仍返回 true——逻辑删除已完成,残留
+     *  孤儿不可见无害,由启动清扫 clearOrphanSessions 兜底回收。 */
     fun deleteSession(context: Context, id: String): Boolean =
         deleteSessionAt(sessionDir(context, id))
 
@@ -129,15 +131,38 @@ object Persistence {
         return true
     }
 
+    /** 启动孤儿清扫(十三轮审计建议C+所有者裁决启动清扫):无
+     *  envelope 的 session 目录不可见(列表按信封枚举)且永远不可
+     *  能再变合法——崩溃留的"有计数器无信封"孤儿(五轮保存序
+     *  倒置注释即预测此态)、删除流程信封删成功后的清理残留(十二
+     *  轮先斩信封)。删除之无副作用;失败静默(下次启动再扫),
+     *  不写任何日志(反持久化)。 */
+    fun clearOrphanSessions(context: Context) {
+        clearOrphanSessionsAt(sessionsRoot(context))
+    }
+
+    /** 孤儿清扫(文件层,internal 供 JVM 单测直调)。 */
+    internal fun clearOrphanSessionsAt(root: File) {
+        root.listFiles { f -> f.isDirectory }?.forEach { dir ->
+            if (!File(dir, "envelope").exists()) dir.deleteRecursively()
+        }
+    }
+
     /** Tink AEAD over the object JSON, atomically written (tmp + rename).
      *  持久化屏障(十二轮 REC-02,对齐 writeCounters 同款):fd.sync
      *  保证密文内容先于 rename 落盘,rename 后目录 fsync 保证"信封
      *  在目录里"的目录项幸存断电——创建公共门后断电不再让已发布的
      *  静态码对应的门凭空消失,保存的会话历史不再裸奔。信封是数据
      *  可靠性屏障:目录 fsync 尽力而为失败不阻断(残余=信封丢失=
-     *  对象不可见,无安全回退面,入册)。 */
+     *  对象不可见,无安全回退面,入册)。**新建会话目录补父目录
+     *  fsync**(十三轮审计建议B):mkdirs 出的 <id> 目录自己在
+     *  sessions/ 里的目录项是屏障链最后一环(字节→文件名→目录项),
+     *  与台账 AUDIT-16 首建屏障同构;失败同样尽力而为(丢失后果=
+     *  对象整体消失,九轮 AUDIT-17 已论证无重放路径)。 */
     private fun writeEnvelope(context: Context, id: String, plaintext: ByteArray) {
-        val dir = sessionDir(context, id).apply { mkdirs() }
+        val dir = sessionDir(context, id)
+        val freshDir = !dir.exists()    /* 新建目录:信封落盘后补父目录 fsync */
+        dir.apply { mkdirs() }
         val sealed = aead(context).encrypt(plaintext, id.toByteArray(Charsets.UTF_8))
         val tmp = File(dir, "envelope.tmp")
         java.io.FileOutputStream(tmp).use { o ->
@@ -149,6 +174,7 @@ object Persistence {
             error("envelope rename failed")
         }
         fsyncDir(dir)
+        if (freshDir) fsyncDir(sessionsRoot(context))
     }
 
     private fun readEnvelope(context: Context, id: String): JSONObject {
@@ -267,12 +293,12 @@ object Persistence {
         replySeenAt(sessionDir(context, id), fp)
 
     /** 追加一条消费指纹(十二轮 AUDIT-22:记账先于 finish,"记账即
-     *  消费",崩溃窗口分析见 SessionManager.completeInvite):写失败
-     *  (磁盘满等)静默、不写任何日志(用户裁决:日志即落盘);失败
-     *  指纹进内存兜底。 */
-    fun recordReply(context: Context, id: String, fp: ByteArray) {
+     *  消费",崩溃窗口分析见 SessionManager.completeInvite;十三轮
+     *  审计建议A 裁决:返回字节是否上盘,false 时调用方拒绝配对):
+     *  写盘失败不写任何日志(用户裁决:日志即落盘),失败指纹进
+     *  内存兜底。 */
+    fun recordReply(context: Context, id: String, fp: ByteArray): Boolean =
         recordReplyAt(sessionDir(context, id), fp)
-    }
 
     /** 台账查询(业务组合层,internal 供 JVM 单测直调):内存兜底
      *  优先,再扫盘上文件台账。 */
@@ -281,19 +307,33 @@ object Persistence {
         return replySeenLedger(dir, fp)
     }
 
-    /** 台账记账(业务组合层,internal 供 JVM 单测直调):写盘失败时
-     *  指纹进内存兜底,进程存活期间重放照拦(AUDIT-14 增补),残余
-     *  已入设计文档。[syncDir] 注入目录同步实现(九轮 AUDIT-18):
-     *  生产默认 fsyncDir,测试模拟失败路径。 */
+    /** 台账记账(业务组合层,internal 供 JVM 单测直调)。返回**字节
+     *  是否已上盘**(十三轮审计建议A 拆层,所有者裁决拒配对策略):
+     *  FULL/CONTENT_ONLY 都算已上盘(配对继续);FAILED=字节未上盘,
+     *  调用方(completeInvite)拒绝配对(SWX_E_IO)。CONTENT_ONLY
+     *  与 FAILED 都进内存兜底:前者是双保险(断电真丢文件名时盘上
+     *  内容不可达,内存那份仍拦),后者是"码已烧"标记(进程存活
+     *  期间同码重贴按 E_REPLAY 拒)。[syncDir] 注入目录同步实现
+     *  (九轮 AUDIT-18):生产默认 fsyncDir,测试模拟失败路径。 */
     internal fun recordReplyAt(
         dir: File,
         fp: ByteArray,
         syncDir: (File) -> Boolean = ::fsyncDir,
-    ) {
-        if (!recordReplyLedger(dir, fp, syncDir)) {
-            memLedger.computeIfAbsent(dir.path) {
-                java.util.Collections.synchronizedSet(mutableSetOf())
-            }.add(java.nio.ByteBuffer.wrap(fp))
+    ): Boolean {
+        when (recordReplyLedger(dir, fp, syncDir)) {
+            LedgerWrite.FULL -> return true
+            LedgerWrite.CONTENT_ONLY -> {
+                memLedger.computeIfAbsent(dir.path) {
+                    java.util.Collections.synchronizedSet(mutableSetOf())
+                }.add(java.nio.ByteBuffer.wrap(fp))
+                return true    /* 字节已上盘,配对照常 */
+            }
+            LedgerWrite.FAILED -> {
+                memLedger.computeIfAbsent(dir.path) {
+                    java.util.Collections.synchronizedSet(mutableSetOf())
+                }.add(java.nio.ByteBuffer.wrap(fp))
+                return false    /* 字节未上盘:调用方拒绝配对 */
+            }
         }
     }
 
@@ -331,13 +371,15 @@ object Persistence {
      *  SWX-AUDIT-19):失败保留待同步标记,后续追加看到标记即重试,
      *  成功清除——首建失败不能放任目录项永久裸奔。成功路径不重复
      *  同步(新建或待重试时才做)。[syncDir] 注入目录同步实现(九轮
-     *  AUDIT-18):生产默认 fsyncDir,测试模拟失败路径。返回是否
-     *  落盘成功(失败不抛:调用方走内存兜底,照常配对)。 */
+     *  AUDIT-18):生产默认 fsyncDir,测试模拟失败路径。返回值
+     *  (十三轮审计建议A 拆层):FULL=字节+目录项双确认;CONTENT_ONLY
+     *  =字节已上盘但目录 fsync 未确认(标记链兜底);FAILED=字节
+     *  未上盘(磁盘满/IO 错,不抛异常由调用方决策)。 */
     internal fun recordReplyLedger(
         dir: File,
         fp: ByteArray,
         syncDir: (File) -> Boolean = ::fsyncDir,
-    ): Boolean {
+    ): LedgerWrite {
         val f = File(dir, "replies")
         val fresh = !f.exists()    /* 新建文件:记账后需补父目录 fsync */
         val wrote = runCatching {
@@ -352,18 +394,24 @@ object Persistence {
                 o.fd.sync()
             }
         }.isSuccess
-        if (!wrote) return false
+        if (!wrote) return LedgerWrite.FAILED
         /* 目录项持久化:新建或存在待同步标记(上次失败)时执行;
-         *  成功清除标记,失败保留并按写失败降级走内存兜底——盘上
-         *  其实已写成功时,查询内存+盘两路都能命中,无重复伤害 */
+         *  成功清除标记,失败保留并报 CONTENT_ONLY——盘上字节已写
+         *  上,查询内存+盘两路都能命中,无重复伤害 */
         if (fresh || pendingDirSync.contains(dir.path)) {
             if (syncDir(dir)) {
                 pendingDirSync.remove(dir.path)
             } else {
                 pendingDirSync.add(dir.path)
-                return false
+                return LedgerWrite.CONTENT_ONLY
             }
         }
-        return true
+        return LedgerWrite.FULL
     }
+
+    /** 台账追加结果(十三轮审计建议A 拆层):FULL=字节上盘且目录项
+     *  已确认;CONTENT_ONLY=字节上盘但目录 fsync 未确认(标记链
+     *  兜底+内存兜底双保险,配对照常);FAILED=字节未上盘(调用方
+     *  拒绝配对)。 */
+    internal enum class LedgerWrite { FULL, CONTENT_ONLY, FAILED }
 }

@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -110,6 +111,12 @@ class MainActivity : ComponentActivity() {
         SessionManager.appContext = applicationContext
         /* 上次遗留的分享暂存清掉;密文缓存不该比会话活得更久 */
         SessionManager.clearShareStaging()
+        /* 启动孤儿清扫(十三轮审计建议C):无信封的 session 目录
+         *  (崩溃残留/删除清理失败残留)不可见且不会再变合法,
+         *  启动时回收;在 IO 线程执行避免启动卡顿 */
+        lifecycleScope.launch(Dispatchers.IO) {
+            Persistence.clearOrphanSessions(applicationContext)
+        }
 
         setContent {
             SealingWaxTheme {

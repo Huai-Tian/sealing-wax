@@ -1600,6 +1600,35 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   真机 Linux rename 原子替换不受影响)。C 核零改动。验证:
   assembleDebug、testDebugUnitTest 13/13、CTest 5/5、JniSmoke、
   vectors 逐字节不变
+* 三方审计十三轮(2026-11,基线 75795c2,复核十二轮+三条新建议
+  A/B/C)。十二轮复核结论:预记账顺序修复成立(三崩溃点表获确认);
+  AUDIT-21 跨函数共享标记+联动测试获肯定;AUDIT-23 先斩信封消除
+  不一致态获肯定;pendingDirSync 进程内态重启即失的断电残余
+  (不应描述为完全消除断电窗口)如实维持入册。三条建议处置:
+  ①**建议A 预记账写盘失败的重启残余→拒配对裁决**(修订六轮
+  "写失败照常配对"):recordReplyLedger 拆层为三态枚举
+  FULL/CONTENT_ONLY/FAILED(字节上盘与目录项确认分离),
+  recordReplyAt 返回**字节是否上盘**——FAILED(磁盘满/IO 错,字节
+  未上盘)时 completeInvite 拒绝配对(SWX_E_IO),"记账即消费"自洽:
+  记不上就不消费;码已进内存台账(烧),磁盘清理后客户重新生成
+  回复码即可重试(静态码不变,reply 零成本),进程重启后内存清零
+  无死锁。CONTENT_ONLY(字节已上盘,目录 fsync 未确认)配对照常,
+  标记链+内存兜底双保险(维持 AUDIT-16 语义)。残余从"写盘失败+
+  重启可重放一次"收窄至"目录 fsync 失败+断电真丢文件名+重启"。
+  ②**建议B 新建会话目录的父目录 fsync**:writeEnvelope 检测目录
+  新建,信封落盘后补 sessions 父目录 fsync=REC-02 屏障链终点补全
+  (字节→文件名→目录项三层),与台账 AUDIT-16 首建屏障同构;尽力
+  而为失败不阻断(丢失后果=对象整体消失,九轮 AUDIT-17 已论证无
+  重放路径)。③**建议C 删除递归清理结果→启动清扫**:信封删除
+  即逻辑删除完成(返回 true),物理清理失败留不可见孤儿由启动
+  孤儿清扫兜底(clearOrphanSessions:无信封目录删除,MainActivity
+  onCreate 的 IO 协程调用)——一并回收五轮保存序倒置注释预测的
+  "有计数器无信封"崩溃孤儿与十二轮先斩信封的清理残留;删除失败
+  静默不写日志(反持久化),下次启动再扫。测试 13→14(orphanSweep
+  +枚举三态断言改造;completeInvite 拒配对路径依赖 native 无法
+  JVM 单测,靠 recordReplyAt 返回值断言+结构顺序覆盖)。C 核零
+  改动。验证:assembleDebug、testDebugUnitTest 14/14、CTest 5/5、
+  JniSmoke、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

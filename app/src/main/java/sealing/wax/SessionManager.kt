@@ -170,17 +170,30 @@ object SessionManager {
          *  原崩溃窗口本体)。附带语义:错码同样烧——错码 confirm 必
          *  败、重试必败,拒之无损失;同一错码文本重贴的错误提示从
          *  E_CRYPTO(暗号不一致)变为 SWX_E_REPLAY,指向同为"此码
-         *  不可用"。拒旧不误新:客户回复码每次 32B CSPRNG 新份额,
-         *  不同码载荷互异;台账比较 16B 截断指纹,新码撞上旧指纹单对
-         *  概率 2^-128,n 条已消费时误拒不超过 n·2^-128(七轮
-         *  SWX-AUDIT-12 口径,百万客户约 2^-108)。 */
+         *  不可用"。记账失败策略(十三轮审计建议A,修订六轮"写
+         *  失败照常配对"裁决):字节未上盘拒绝配对(SWX_E_IO),目录
+         *  fsync 失败照常,见下方代码注释。拒旧不误新:客户回复码
+         *  每次 32B CSPRNG 新份额,不同码载荷互异;台账比较 16B
+         *  截断指纹,新码撞上旧指纹单对概率 2^-128,n 条已消费时
+         *  误拒不超过 n·2^-128(七轮 SWX-AUDIT-12 口径,百万客户
+         *  约 2^-108)。 */
         val gate = armedGateId
         if (gate != null) {
             val fp = replyFingerprint(repWire)
             if (Persistence.replySeen(ctx(), gate, fp)) {
                 throw IllegalStateException("SWX_E_REPLAY")
             }
-            Persistence.recordReply(ctx(), gate, fp)
+            /* 记账失败拒配对(十三轮审计建议A,所有者裁决):字节未
+             *  上盘(磁盘满/IO 错)即拒绝 finish——"记账即消费"自洽:
+             *  记不上就不消费。码此时已进内存台账(烧,重贴按
+             *  E_REPLAY 拒);磁盘清理后客户重新生成回复码即可重试
+             *  (静态码不变,客户端 reply 零成本);进程重启后内存
+             *  清零,磁盘修复后旧码仍可用,无死锁。目录 fsync 失败
+             *  (字节已上盘)不在此列:recordReplyAt 返回 true,
+             *  配对照常,标记链+内存兜底双保险。 */
+            if (!Persistence.recordReply(ctx(), gate, fp)) {
+                throw IllegalStateException("SWX_E_IO")
+            }
             WaxNative.finish(handle, b64e(repWire))
             armedGateId = null    /* 门禁运行时零驻留(§15) */
         } else {

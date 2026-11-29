@@ -51,7 +51,7 @@ class PersistenceReplyLedgerTest {
     fun replayRejectedAfterRecord() {
         /* 审计#1:同一旧回复码重复提交必须拒绝(核心攻击链防线) */
         val d = dir()
-        assertTrue(Persistence.recordReplyLedger(d, fp(1)))
+        assertEquals(Persistence.LedgerWrite.FULL, Persistence.recordReplyLedger(d, fp(1)))
         assertTrue(Persistence.replySeenLedger(d, fp(1)))
     }
 
@@ -99,24 +99,25 @@ class PersistenceReplyLedgerTest {
 
     @Test
     fun writeFailureSilentAndReported() {
-        /* 审计#6:写失败不抛异常(照常配对语义),返回 false 供
-         * 调用方走内存兜底;此处 replies 被目录占位 = 写必败 */
+        /* 审计#6:写失败不抛异常(照常配对语义),返回 FAILED 供
+         * 调用方拒配对(十三轮建议A);此处 replies 被目录占位 = 写必败 */
         val d = dir()
         File(d, "replies").mkdirs()
-        assertFalse(Persistence.recordReplyLedger(d, fp(1)))
+        assertEquals(Persistence.LedgerWrite.FAILED, Persistence.recordReplyLedger(d, fp(1)))
     }
 
     @Test
     fun memoryFallbackRejectsReplayAfterWriteFailure() {
         /* SWX-AUDIT-15(八轮补业务组合层):写盘持续失败(replies 被
          * 目录占位),指纹必须进内存兜底;进程存活期间重放必拒、
-         * 互不误伤,重复失败记账不误事 */
+         * 互不误伤,重复失败记账不误事;recordReplyAt 返回 false
+         * (字节未上盘,十三轮建议A 拒配对信号) */
         val d = dir()
         File(d, "replies").mkdirs()
-        Persistence.recordReplyAt(d, fp(1))
+        assertFalse(Persistence.recordReplyAt(d, fp(1)))
         assertTrue(Persistence.replySeenAt(d, fp(1)))
         assertFalse(Persistence.replySeenAt(d, fp(2)))
-        Persistence.recordReplyAt(d, fp(1))
+        assertFalse(Persistence.recordReplyAt(d, fp(1)))
         assertTrue(Persistence.replySeenAt(d, fp(1)))
     }
 
@@ -138,7 +139,7 @@ class PersistenceReplyLedgerTest {
         val d = dir()
         val n = 1000
         for (i in 1..n) {
-            assertTrue(Persistence.recordReplyLedger(d, fp(i)))
+            assertEquals(Persistence.LedgerWrite.FULL, Persistence.recordReplyLedger(d, fp(i)))
         }
         for (i in 1..n) {
             assertTrue("fp($i) 记账后必须可查", Persistence.replySeenLedger(d, fp(i)))
@@ -149,13 +150,18 @@ class PersistenceReplyLedgerTest {
     @Test
     fun dirFsyncFailureDegradesToMemFallback() {
         /* SWX-AUDIT-18:首建台账目录 fsync 失败(注入假实现)——
-         * ①文件层按写失败返回 false;②盘上其实已写成功(文件层
-         * 查询命中);③组合层内存兜底接管(两路查询皆命中) */
+         * ①文件层报 CONTENT_ONLY(字节已上盘,目录项未确认,十三轮
+         * 建议A 拆层);②盘上其实已写成功(文件层查询命中);③组
+         * 合层内存兜底接管(两路查询皆命中)且 recordReplyAt 返回
+         * true(字节上盘=配对照常,目录 fsync 失败不拒配对) */
         val d = dir()
         val fail = { _: File -> false }
-        assertFalse(Persistence.recordReplyLedger(d, fp(1), fail))
+        assertEquals(
+            Persistence.LedgerWrite.CONTENT_ONLY,
+            Persistence.recordReplyLedger(d, fp(1), fail),
+        )
         assertTrue(Persistence.replySeenLedger(d, fp(1)))    /* 盘上其实写上了 */
-        Persistence.recordReplyAt(d, fp(2), fail)             /* 组合层:失败进内存 */
+        assertTrue(Persistence.recordReplyAt(d, fp(2), fail))  /* 字节上盘:true */
         assertTrue(Persistence.replySeenAt(d, fp(1)))         /* 盘上真记录 */
         assertTrue(Persistence.replySeenAt(d, fp(2)))         /* 内存兜底记录 */
         assertFalse(Persistence.replySeenAt(d, fp(3)))        /* 他人不受影响 */
@@ -231,5 +237,23 @@ class PersistenceReplyLedgerTest {
         File(d3, "replies").writeBytes(ByteArray(16))
         assertTrue(Persistence.deleteSessionAt(d3))
         assertFalse(d3.exists())
+    }
+
+    @Test
+    fun orphanSweepRemovesDirsWithoutEnvelope() {
+        /* 十三轮审计建议C 启动清扫:无信封目录(崩溃残留/删除清理
+         * 失败残留)被回收;有信封目录(活会话/活门)绝不触碰 */
+        val root = Files.createTempDirectory("swx-root").toFile()
+        val live = File(root, "live-session").apply { mkdirs() }
+        File(live, "envelope").writeBytes(ByteArray(8))
+        val orphan1 = File(root, "crash-orphan").apply { mkdirs() }
+        File(orphan1, "counters").writeBytes(ByteArray(16))
+        val orphan2 = File(root, "delete-leftover").apply { mkdirs() }
+        File(orphan2, "replies").writeBytes(ByteArray(16))
+        Persistence.clearOrphanSessionsAt(root)
+        assertTrue(live.exists())
+        assertTrue(File(live, "envelope").exists())
+        assertFalse(orphan1.exists())
+        assertFalse(orphan2.exists())
     }
 }
