@@ -298,4 +298,24 @@ class PersistenceReplyLedgerTest {
         /* padStart==pt.size(无填充却超长声明)=非法 */
         SessionManager.checkFilePad(ByteArray(8), 8)
     }
+
+    @Test
+    fun padFrameLastAccepted() {
+        /* SWX-AUDIT-48:填充恰在末帧(idx=total-1)通过——单帧与多帧 */
+        SessionManager.padFrameMustBeLast(0, 1)
+        SessionManager.padFrameMustBeLast(4, 5)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun padFrameNotLastRejected() {
+        /* 伪造"多帧全填充凑总数"容器:填充出现在非末帧(idx<total-1)即拒 */
+        SessionManager.padFrameMustBeLast(2, 5)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun padFrameBeyondLastRejected() {
+        /* idx 越过 total-1 同样拒(帧数自洽由 expectedIdx/total 把守,
+         *  此处钉死末帧语义边界) */
+        SessionManager.padFrameMustBeLast(5, 5)
+    }
 }

@@ -1777,6 +1777,38 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   wire-spec §12 ③ JVM 层改写(首页暴露面收窄+文件交付快路入册)。
   C 核零改动。验证:assembleDebug、testDebugUnitTest 18/18、
   CTest 5/5、JniSmoke ALL PASSED、vectors 逐字节不变
+* 三方审计十七轮(2026-11,基线 c1bc8dd,全仓复查而非只查清账三
+  项):十六轮五项复核全部确认(43 填充兼容/38 交付顺序/36 hash
+  上下文/40 跨次粘贴指纹/onStop 进程级 scope);新发现五项,全部
+  属实并修复。**AUDIT-44(P1,37 收口真漏网)**:MainActivity 点
+  标题改名仍在主线程直调 renameCurrent(内含 syncNow 读 native
+  计数器+写信封),与队列中文件任务并发触碰 handle——迁入
+  sessionDispatcher(标题更新回主线程);首页四个改删(rename/
+  delete×chat/public)原走 Dispatchers.IO,纯文件层无 UAF 面但
+  与 openSaved/saveSession 并发写同一会话目录有信封竞争,所有者
+  裁决一刀切界定:全部进会话队列,"哪些必须排队"不再依赖调用方
+  自觉,AUDIT-37 至此结构性关闭。**AUDIT-45(P2)**:小文件快路
+  MemSink 明文缓冲交付后未清零——成功/异常双路 finally fill(0),
+  应用持有的明文不等 GC(GC 内部副本无法保证,§12 JVM 层既有
+  边界如实入册);大文件无缓冲不适用。**AUDIT-46(P2,摘要信封
+  域分离)**:envelope 与 summary 同 AAD(只绑 id),合法密文搬家
+  仍通过认证,首页可把完整信封当摘要解(文件层攻击,需能改应用
+  私有文件)——封条改 id||0x00||用途名,写新读旧回退兼容;读到
+  旧封条顺手以新封条回写**原字节**(内容不变仅换 AAD,不做 JSON
+  重序列化),首次列表即完成两文件迁移,搬家攻击面随之关闭,迁移
+  尽力而为失败下次列表再试。**AUDIT-47(P2,摘要崩溃一致性)**:
+  saveSession 先写 envelope 后写 summary,中间断电摘要停在旧版
+  且快路径信任之,改名漂移可一直显示(openSaved 不写盘纯浏览不
+  自愈,核实属实)——openSaved 读完整信封时顺手 backfillSummary
+  权威回填,打开即自愈(所有者裁决,弃 gen 版本号方案:快路径
+  比对需读完整信封=废掉摘要意义);公共门侧 armPublicSession 本
+  就更新 lastUsed 并保存,自愈已在;残余=断电后到首次打开之间
+  显示旧名(安全方向错误,入册)。**AUDIT-48(P3)**:checkFilePad
+  未绑定末帧,伪造"多帧全填充凑总数"容器可过总数校验——
+  padFrameMustBeLast(idx==total-1) 提取为 internal 纯函数,
+  decryptSwx 两处填充调用点前置强制,测试 18→21(恰末帧/非末帧/
+  越末帧)。C 核零改动。验证:assembleDebug、testDebugUnitTest
+  21/21、CTest 5/5、JniSmoke ALL PASSED、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

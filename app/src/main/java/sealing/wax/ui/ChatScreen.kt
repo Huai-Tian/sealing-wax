@@ -270,15 +270,22 @@ fun ChatScreen(
                 busy = context.getString(R.string.busy_decrypting)
                 val bubble = withContext(SessionManager.sessionDispatcher) {
                     if (size <= SessionManager.memFastLimit) {
-                        /* 小文件快路:单遍解密进内存,核验全过即发布 */
+                        /* 小文件快路:单遍解密进内存,核验全过即发布;
+                         *  明文缓冲用毕即清(十七轮 AUDIT-45):成功/异常
+                         *  双路 fill(0),应用持有的这块明文不等 GC 回收
+                         *  (GC 内部副本无法保证,§12 JVM 层既有边界) */
                         val sink = SessionManager.MemSink(size.toInt())
-                        val b = src.inputStream().use { i ->
-                            SessionManager.decryptSwx(i, sink, hash)
+                        try {
+                            val b = src.inputStream().use { i ->
+                                SessionManager.decryptSwx(i, sink, hash)
+                            }
+                            context.contentResolver.openOutputStream(uri)!!.use { o ->
+                                o.write(sink.buf, 0, sink.pos)
+                            }
+                            b
+                        } finally {
+                            sink.buf.fill(0)
                         }
-                        context.contentResolver.openOutputStream(uri)!!.use { o ->
-                            o.write(sink.buf, 0, sink.pos)
-                        }
-                        b
                     } else {
                         /* 大文件:先核后写两遍。核验遍明文即扔(丢弃池);
                          * 交付遍直写用户目标 */

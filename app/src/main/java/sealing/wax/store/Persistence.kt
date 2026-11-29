@@ -126,14 +126,19 @@ object Persistence {
         lastUsedMs = p.lastUsedMs, kind = SessionSummary.SUMMARY_PUBLIC,
     )
 
-    /** 摘要读取:优先 summary 信封(无密钥,首页安全),命中即返回
-     *  ——完整信封不触碰。summary 缺失/坏/漂移才解完整信封(解密
-     *  一次)并以信封为权威回填。kind 校验防 chat/public 目录错位。 */
+    /** 摘要读取:优先 summary 信封(无密钥,首页安全),命中即返回,
+     *  完整信封不触碰。summary 缺失/坏/漂移才解完整信封(解密一次)
+     *  并以信封为权威回填。kind 校验防 chat/public 目录错位。
+     *  旧封条迁移(十七轮 AUDIT-46):读到只绑 id 的旧格式(信封或
+     *  摘要)顺手以新封条回写原字节(内容不变仅换 AAD),两文件全部
+     *  换新后密文搬家攻击面关闭;迁移尽力而为,失败下次列表再试。 */
     private fun readSummary(context: Context, id: String, isPublic: Boolean): SessionSummary {
         val sf = File(sessionDir(context, id), "summary")
         val cached: SessionSummary? = if (sf.exists()) {
             runCatching {
-                SessionSummary.fromJson(id, readEnvelope(context, id, "summary"))
+                val (plain, legacy) = decryptEnvelope(context, id, "summary")
+                if (legacy) runCatching { writeEnvelope(context, id, "summary", plain) }
+                SessionSummary.fromJson(id, JSONObject(String(plain, Charsets.UTF_8)))
             }.getOrNull()
         } else null
         if (cached != null && cached.kind == if (isPublic) {
@@ -145,7 +150,9 @@ object Persistence {
             return cached    /* 快路径:密钥信封零触碰 */
         }
         /* legacy 回退/漂移兜底:解完整信封,以之为权威 */
-        val o = readEnvelope(context, id)
+        val (envPlain, envLegacy) = decryptEnvelope(context, id, "envelope")
+        if (envLegacy) runCatching { writeEnvelope(context, id, "envelope", envPlain) }
+        val o = JSONObject(String(envPlain, Charsets.UTF_8))
         val kindMatches = o.optString("kind", "chat") == if (isPublic) "public" else "chat"
         if (!kindMatches) error("kind mismatch")
         val cur = SessionSummary(
@@ -157,6 +164,17 @@ object Persistence {
         )
         writeSummary(context, id, cur)
         return cur
+    }
+
+    /** 摘要回填(十七轮 AUDIT-47 打开即自愈,internal 供 SessionManager
+     *  调):打开会话必解完整信封,顺手以其为权威刷新 summary,改名后
+     *  断电停在旧摘要(写 envelope 与写 summary 之间)的漂移至此修复。 */
+    internal fun backfillSummary(context: Context, s: SavedSession) {
+        writeSummary(context, s.id, summaryOf(s))
+    }
+
+    internal fun backfillSummary(context: Context, p: PublicSession) {
+        writeSummary(context, p.id, summaryOf(p))
     }
 
     /** 写摘要信封(原子,同 writeEnvelope 屏障语义;数据可靠性级别)。 */
@@ -217,13 +235,15 @@ object Persistence {
     }
 
     /** 文件名参数化:同一信封格式写 envelope(完整对象)与 summary
-     *  (列表摘要,B 项收窄首页暴露面)两用;AAD 绑定 id 不绑文件名
-     *  (同 id 内两文件明文不同,AEAD 已天然防混挂)。 */
+     *  (列表摘要,B 项收窄首页暴露面)两用;AAD 域分离(十七轮
+     *  AUDIT-46):id 拼 NUL 分隔拼文件用途,旧封条两文件同 AAD 时
+     *  合法密文搬家仍通过认证,首页可能把完整信封当摘要解(文件层
+     *  攻击,需能改应用私有文件);域分离后新格式搬家即拒。 */
     private fun writeEnvelope(context: Context, id: String, name: String, plaintext: ByteArray) {
         val dir = sessionDir(context, id)
         val freshDir = !dir.exists()    /* 新建目录:信封落盘后补父目录 fsync */
         dir.apply { mkdirs() }
-        val sealed = aead(context).encrypt(plaintext, id.toByteArray(Charsets.UTF_8))
+        val sealed = aead(context).encrypt(plaintext, aadFor(id, name))
         val tmp = File(dir, "$name.tmp")
         java.io.FileOutputStream(tmp).use { o ->
             o.write(sealed)
@@ -240,11 +260,25 @@ object Persistence {
     private fun readEnvelope(context: Context, id: String): JSONObject =
         readEnvelope(context, id, "envelope")
 
-    private fun readEnvelope(context: Context, id: String, name: String): JSONObject {
+    private fun readEnvelope(context: Context, id: String, name: String): JSONObject =
+        JSONObject(String(decryptEnvelope(context, id, name).first, Charsets.UTF_8))
+
+    /** 解密信封,并报告是否走了 legacy 回退(十七轮 AUDIT-46 迁移判据):
+     *  先试新封条(id 拼 NUL 拼用途),失败回退旧封条(只绑 id,升级
+     *  前的既有格式)。两试都失败则异常上抛,语义与迁移前一致。 */
+    private fun decryptEnvelope(context: Context, id: String, name: String): Pair<ByteArray, Boolean> {
         val sealed = File(sessionDir(context, id), name).readBytes()
-        val plain = aead(context).decrypt(sealed, id.toByteArray(Charsets.UTF_8))
-        return JSONObject(String(plain, Charsets.UTF_8))
+        return try {
+            aead(context).decrypt(sealed, aadFor(id, name)) to false
+        } catch (e: java.security.GeneralSecurityException) {
+            aead(context).decrypt(sealed, id.toByteArray(Charsets.UTF_8)) to true
+        }
     }
+
+    /** AAD 域分隔(十七轮 AUDIT-46):id || 0x00 || 用途名;0x00 分隔
+     *  杜绝 id 尾字节与用途名拼接的歧义。 */
+    private fun aadFor(id: String, name: String): ByteArray =
+        id.toByteArray(Charsets.UTF_8) + byteArrayOf(0x00) + name.toByteArray(Charsets.UTF_8)
 
     /** [sendNext, recvHwm];null = 计数器文件缺失或长度损坏——
      * fail-closed(三方审计五轮 SWX-AUDIT-07):缺失/损坏不得静默初始化

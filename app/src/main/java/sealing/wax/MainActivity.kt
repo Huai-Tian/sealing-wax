@@ -268,8 +268,12 @@ private fun App() {
                     }
                 },
                 onRenameSession = { s, name ->
+                    /* 首页改删统一进会话队列(十七轮 AUDIT-44 一刀切界定):
+                     *  纯文件层无 native UAF 面,但与 openSaved/saveSession
+                     *  并发写同一会话目录有信封竞争;全进队列后"哪些必须排队"
+                     *  不再依赖调用方自觉 */
                     scope.launch {
-                        withContext(Dispatchers.IO) {
+                        withContext(SessionManager.sessionDispatcher) {
                             val loaded = Persistence.readSession(context, s.id)
                             if (loaded != null) {
                                 loaded.name = name
@@ -281,8 +285,9 @@ private fun App() {
                 },
                 onDeleteSession = { s ->
                     scope.launch {
-                        /* 删除失败如实提示(十二轮 AUDIT-23):门/会话保留可重试 */
-                        val ok = withContext(Dispatchers.IO) {
+                        /* 删除失败如实提示(十二轮 AUDIT-23):门/会话保留可重试;
+                         * 删除进会话队列(十七轮 AUDIT-44 统一界定) */
+                        val ok = withContext(SessionManager.sessionDispatcher) {
                             Persistence.deleteSession(context, s.id)
                         }
                         if (!ok) {
@@ -299,8 +304,10 @@ private fun App() {
                     dest = Dest.Public(p.id, p.name)
                 },
                 onRenamePublic = { p, name ->
+                    /* 同 onRenameSession:首页改删统一进会话队列
+                     *  (十七轮 AUDIT-44 一刀切界定) */
                     scope.launch {
-                        withContext(Dispatchers.IO) {
+                        withContext(SessionManager.sessionDispatcher) {
                             val loaded = Persistence.readPublicSession(context, p.id)
                             if (loaded != null) {
                                 loaded.name = name
@@ -312,8 +319,9 @@ private fun App() {
                 },
                 onDeletePublic = { p ->
                     scope.launch {
-                        /* 删除失败如实提示(十二轮 AUDIT-23):门与台账完整保留可重试 */
-                        val ok = withContext(Dispatchers.IO) {
+                        /* 删除失败如实提示(十二轮 AUDIT-23):门与台账完整保留可重试;
+                         * 删除进会话队列(十七轮 AUDIT-44 统一界定) */
+                        val ok = withContext(SessionManager.sessionDispatcher) {
                             Persistence.deleteSession(context, p.id)
                         }
                         if (!ok) {
@@ -441,7 +449,15 @@ private fun App() {
                 title = chatTitle,
                 isSaved = chatSaved,
                 onRenameTitle = { name ->
-                    if (SessionManager.renameCurrent(name)) chatTitle = name
+                    /* 改名走会话串行调度器(十七轮 AUDIT-44):renameCurrent
+                     *  内含 syncNow(读 native 计数器+写信封),主线程直调与
+                     *  队列中的文件任务/后台同步并发触碰会话状态;标题更新回主线程 */
+                    scope.launch {
+                        val ok = withContext(SessionManager.sessionDispatcher) {
+                            SessionManager.renameCurrent(name)
+                        }
+                        if (ok) chatTitle = name
+                    }
                 },
                 /* 未保存会话点题保存后(第九批):翻转为已保存态——
                  * 顶栏换名、点题走改名、退出不再弹保存窗 */

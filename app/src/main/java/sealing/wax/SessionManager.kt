@@ -314,6 +314,12 @@ object SessionManager {
             ?: error("计数器状态缺失或损坏")
         handle = WaxNative.importState(s.stateBlob, c[0], c[1])
         saved = s
+        /* 摘要打开即自愈(十七轮 AUDIT-47):打开必解完整信封,顺手以
+         *  其为权威回填 summary——改名后断电停在旧摘要(写 envelope 与
+         *  写 summary 之间)的漂移至此修复,残余=断电后到首次打开之间
+         *  首页显示旧名(安全方向错误,入册);公共门侧 armPublicSession
+         *  本就更新 lastUsed 并保存,同款自愈已在 */
+        Persistence.backfillSummary(context, s)
         sas = s.sas.ifBlank { null }    /* §6: persisted identity fingerprint */
         /* 恢复长度混淆要两端同置(2026-11 真机反馈修复):native 侧经
          * setPadding(handle,...),Kotlin 侧内存态(paddingEnabled/Threshold,
@@ -907,6 +913,7 @@ object SessionManager {
                     val avail = minOf((pt.size - start).toLong(), remaining)
                     out.write(pt, start, avail.toInt())
                     if ((pt.size - start).toLong() > remaining) {
+                        padFrameMustBeLast(info[1], total)    /* 填充仅容末片(AUDIT-48) */
                         checkFilePad(pt, start + remaining.toInt())
                     }
                     remaining -= avail
@@ -923,6 +930,7 @@ object SessionManager {
                     val take = minOf(pt.size.toLong(), remaining)
                     out.write(pt, 0, take.toInt())
                     if (pt.size.toLong() > remaining) {
+                        padFrameMustBeLast(info[1], total)    /* 填充仅容末片(AUDIT-48) */
                         checkFilePad(pt, remaining.toInt())
                     }
                     remaining -= take
@@ -958,6 +966,15 @@ object SessionManager {
         for (i in padStart + 1 until pt.size) {
             require(pt[i] == 0.toByte()) { "SWX_E_META" }
         }
+    }
+
+    /** 填充仅容末片(三方审计十七轮 AUDIT-48,internal 供 JVM 直测):
+     *  带填充的帧必须恰为最后一帧(idx=total-1,0 基)。接收端容器
+     *  合约不依赖发送端守规:伪造"多帧全填充凑总数"的容器(remaining
+     *  归零后继续追加 0x80 00⁺ 帧)若不绑定末帧即可通过总数校验,
+     *  正常发送端不会构造,接收端不该放行。 */
+    internal fun padFrameMustBeLast(idx: Long, total: Long) {
+        require(idx == total - 1) { "SWX_E_ORDER" }
     }
 
     /* ---- 解密交付快路(三方审计十五轮 AUDIT-35 根治,十六轮后续
