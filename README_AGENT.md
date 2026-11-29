@@ -1307,6 +1307,20 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   ⑧JNI 修改版 UTF-8 边界:open 输入含增补平面字符时 CESU-8 字节
   与非法 UTF-8 同一错误面(贪心失败 E_FORMAT 如实),出站文本由
   核心生成全 BMP 无风险。审计工具为临时件不入仓,方法论入册本轮
+* 三方审计修复轮(2026-11,外部 AI 报三处核实全实):①pack_load 布局
+  越界读——大 V+短 len 构造包使 woff/uni/bo 指针越过包尾后 rd32
+  越界读堆(修复:词长+偏移表与 blob/uni/bo 两段布局下限检查,推进
+  前拒);②swx_disguise_open 越界读——flen 只对输出缓冲校验未对
+  stream_len 对齐,被截断输入令重编码流短于 flen 声称值时 memcpy
+  越界读堆(open_pair 本有此检查,数据片路径遗漏;修复:流比帧短 =
+  截断流如实 E_FORMAT);③认领区段 UTF-8 校验不完整——overlong
+  (C0 80/E0 80 80)、surrogate(ED A0 80)、超 U+10FFFF(F4 90..)、
+  词内 NUL 均可混入(修复:按编码长度做解码后范围检查,四类全拒)。
+  对抗审计工具同步扩容验证:构造攻击 10→14 种(大V短len/surrogate/
+  overlong/NUL 全拒)+ G 组截断流(逐级截断无崩溃,flen>stream_len
+  如实 E_FORMAT);CTest 5/5、JniSmoke ALL PASSED、vectors 逐字节
+  不变(修复对正常包零影响)。同轮 Kotlin 重掷/JNI 边界静态审计并入
+  对抗审计轮条目
 
 ### 16.12 边界(§14 增补来源)
 

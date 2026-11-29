@@ -151,12 +151,22 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
     q += p->V;
     p->woff = q;
     q += 4u * (p->V + 1);
+    /* 布局下限(三方审计 2026-11:旧版无此检查,构造包可用大 V + 短 len
+     * 让 woff/uni/bo 指针越过包尾,后续 rd32 越界读堆 UB):词长表与
+     * 偏移表必须在包内,且尾部至少留 manifest_len 4B + digest 16B */
+    if (q > p->buf + p->len - 20) {
+        goto bad;
+    }
     p->blob = q;
     q += rd32(p->woff + 4u * p->V);
     p->uni = q;
     q += 4u * p->V;
     p->bo = q;
     q += 4u * p->V;
+    /* blob+uni+bo 三区推进后同样不得越过包尾减尾部余量 */
+    if (q > p->buf + p->len - 20) {
+        goto bad;
+    }
     p->cgrp = q;
 
     /* 词长/偏移一致性: 偏移单调且与词长(字节)吻合 */
@@ -279,18 +289,15 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
             size_t wb = rd8(p->wl + i), j = 0;
             while (j < wb) {
                 uint32_t cp = w[j++];
-                size_t extra = 0;
+                size_t extra = 0, nby;
                 if (cp < 0x80) {
-                    /* 1 字节码点 */
+                    nby = 1;                    /* 1 字节码点 */
                 } else if ((cp & 0xE0) == 0xC0) {
-                    extra = 1;
-                    cp &= 0x1F;
+                    extra = 1; nby = 2; cp &= 0x1F;
                 } else if ((cp & 0xF0) == 0xE0) {
-                    extra = 2;
-                    cp &= 0x0F;
+                    extra = 2; nby = 3; cp &= 0x0F;
                 } else if ((cp & 0xF8) == 0xF0) {
-                    extra = 3;
-                    cp &= 0x07;
+                    extra = 3; nby = 4; cp &= 0x07;
                 } else {
                     free(cps);
                     goto bad;
@@ -302,6 +309,24 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
                     }
                     cp = (cp << 6) | (uint32_t) (w[j++] & 0x3F);
                     extra--;
+                }
+                /* 严格 UTF-8(三方审计 2026-11:旧校验只查字节结构,
+                 * overlong(C0 80→U+0000)、surrogate(ED A0 80→D800)、
+                 * 超 U+10FFFF(F4 90..)、词内 NUL 均可混入认领区段) */
+                if (nby == 1 && cp == 0) {
+                    free(cps);
+                    goto bad;
+                } else if (nby == 2 && cp < 0x80) {
+                    free(cps);
+                    goto bad;
+                } else if (nby == 3 &&
+                           (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) {
+                    free(cps);
+                    goto bad;
+                } else if (nby == 4 &&
+                           (cp < 0x10000 || cp > 0x10FFFF)) {
+                    free(cps);
+                    goto bad;
                 }
                 cps[n_cp++] = cp;
             }
@@ -1364,6 +1389,13 @@ int swx_disguise_open(const swx_pack *p, const char *text, size_t text_len,
         return SWX_E_FORMAT;   /* 前导零与包标识: 不同语言包的文本如实拒绝 */
     }
     flen = rd16(stream + SWX_DSG_SALT + 2);
+    /* 流长对齐(三方审计 2026-11:旧版只查输出缓冲容量,被截断的输入文本
+     * 可令重编码流短于 flen 声称值, memcpy 越界读堆;open_pair 本有此
+     * 检查而数据片路径遗漏)。流比帧短 = 截断流,如实格式错误 */
+    if (stream_len < SWX_DSG_SALT + SWX_DSG_HDR_DATA + flen) {
+        free(stream);
+        return SWX_E_FORMAT;
+    }
     if (frame_cap < flen) {
         free(stream);
         return SWX_E_LEN;
