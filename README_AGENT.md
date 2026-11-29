@@ -1479,6 +1479,29 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   配对线性扫,个人运营微秒级,索引留超大规模将来项)。C 核零改动。
   验证:assembleDebug、testDebugUnitTest 7/7、CTest 5/5、JniSmoke、
   vectors 逐字节不变
+* 三方审计八轮(2026-11,基线 6fc73e2,复核七轮修复获确认,新两条
+  SWX-AUDIT-15/16 落地):①AUDIT-15 内存兜底集成测试补齐——七项
+  用例只测文件层,内存兜底组合链(写失败→指纹进内存→查询内存+盘
+  两路→删门清理)无测试钉住;业务组合层抽 internal 入口
+  (recordReplyAt/replySeenAt/forgetRepliesAt,Context 版薄委托),
+  新增 memoryFallbackRejectsReplayAfterWriteFailure(写盘持续失败
+  时重放必拒、不误伤他码、重复失败记账不误事)与
+  deleteSessionClearsMemoryLedger(删门随清内存兜底),用例 7→9。
+  ②AUDIT-16 首建台账缺父目录 fsync——fd.sync 只落文件内容不落
+  目录项(文件名进目录那条记录),断电可丢文件名,replySeen 的
+  "文件不存在=无记录"降级恰给首码重放窗口;修复=记账前记新建
+  标记,内容 sync 后仅新建场景对父目录 fsync(追加不重复,审计
+  建议采纳),目录项持久化失败按写失败降级走内存兜底(盘上其实
+  已写成功时查询两路皆命中,无重复伤害);fsyncDir 提为共用函数,
+  counters(REC-01)与台账同源同技术。**并发入口核对**(审计要求,
+  静态核查):completeInvite 全部调用点=NewSessionScreen/
+  PublicSessionScreen 两处 LaunchedEffect,armPublicSession 仅
+  PublicSessionScreen 一处,全部在 Compose 主线程协程,主线程
+  串行约束覆盖完整,无其他调用方,入口清单入册(不加运行时断言,
+  过度工程)。JVM 单测配套 testOptions.isReturnDefaultValues:
+  Os.fsync 在纯 JVM 单测退化为 no-op(真机不受影响),首建路径
+  断言不误判写失败。C 核零改动。验证:assembleDebug、
+  testDebugUnitTest 9/9、CTest 5/5、JniSmoke、vectors 逐字节不变
 
 ### 16.12 边界(§14 增补来源)
 

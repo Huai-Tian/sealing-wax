@@ -56,6 +56,13 @@ android {
     buildFeatures {
         compose = true
     }
+    // JVM 单测里 android.jar 的 stub 方法返回默认值而非抛异常
+    // (SWX-AUDIT-16 测试基建配套):fsyncDir 的 Os.fsync 在纯 JVM
+    // 单测中退化为 no-op(真机不受影响),台账首建路径的断言不因此
+    // 误判写失败
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")

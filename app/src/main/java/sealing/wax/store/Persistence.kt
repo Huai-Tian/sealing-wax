@@ -112,7 +112,7 @@ object Persistence {
     }
 
     fun deleteSession(context: Context, id: String) {
-        memLedger.remove(sessionDir(context, id).path)
+        forgetRepliesAt(sessionDir(context, id))
         sessionDir(context, id).deleteRecursively()
     }
 
@@ -156,8 +156,8 @@ object Persistence {
          * rename 落盘(断电下 rename 不至于指向空文件);rename 后的
          * 目录 fsync 保证目录条目幸存断电。计数器先于信封落盘的保存序
          * (SWX-AUDIT-07)依赖这一屏障才在断电场景下依然成立。目录
-         * fsync 走 android.system.Os,失败降级不阻断(尽力而为的加固,
-         * rename 的原子可见性语义不受影响) */
+         * fsync 走 fsyncDir()(八轮 AUDIT-16 提共用),此处尽力而为
+         * 失败不阻断(rename 的原子可见性语义不受影响) */
         java.io.FileOutputStream(tmp).use { o ->
             o.write(b)
             o.fd.sync()
@@ -166,6 +166,17 @@ object Persistence {
             tmp.delete()
             error("counters rename failed")
         }
+        /* 目录 fsync 尽力而为(REC-01 既有姿态):失败静默降级,不阻断
+         * rename 的原子可见性语义 */
+        fsyncDir(dir)
+    }
+
+    /** 目录 fsync 持久化屏障(REC-01 首用,八轮 SWX-AUDIT-16 提共用):
+     *  文件 fd.sync 只保证内容落盘,新建文件的"文件名进目录"这一
+     *  目录项需父目录 fsync 才有断电保证(Linux fsync(2) 语义)。
+     *  返回是否成功:counters 尽力而为静默降级;台账新建场景按写
+     *  失败降级走内存兜底。 */
+    private fun fsyncDir(dir: File): Boolean =
         runCatching {
             val fd = android.system.Os.open(dir.path, android.system.OsConstants.O_RDONLY, 0)
             try {
@@ -173,8 +184,7 @@ object Persistence {
             } finally {
                 android.system.Os.close(fd)
             }
-        }
-    }
+        }.isSuccess
 
     /* ---- 门级回复码台账(三方审计六轮 SWX-AUDIT-11) ----
      * 公共门静态邀请码恒等复现旧邀请份额,录下的旧回复码本可重放通过
@@ -201,22 +211,37 @@ object Persistence {
         java.util.concurrent.ConcurrentHashMap<String, MutableSet<java.nio.ByteBuffer>>()
 
     /** 门 [id] 是否已消费过指纹 [fp]:内存兜底优先,再扫盘上台账。 */
-    fun replySeen(context: Context, id: String, fp: ByteArray): Boolean {
-        val dir = sessionDir(context, id)
+    fun replySeen(context: Context, id: String, fp: ByteArray): Boolean =
+        replySeenAt(sessionDir(context, id), fp)
+
+    /** 追加一条已消费回复码指纹:写失败(磁盘满等)静默、照常配对、
+     *  不写任何日志(用户裁决:日志即落盘);失败指纹进内存兜底。 */
+    fun recordReply(context: Context, id: String, fp: ByteArray) {
+        recordReplyAt(sessionDir(context, id), fp)
+    }
+
+    /** 台账查询(业务组合层,internal 供 JVM 单测直调):内存兜底
+     *  优先,再扫盘上文件台账。 */
+    internal fun replySeenAt(dir: File, fp: ByteArray): Boolean {
         if (memLedger[dir.path]?.contains(java.nio.ByteBuffer.wrap(fp)) == true) return true
         return replySeenLedger(dir, fp)
     }
 
-    /** 追加一条已消费回复码指纹。写失败(磁盘满等)静默、照常配对、
-     *  不写任何日志(用户裁决:日志即落盘);失败的指纹进内存兜底,
-     *  进程存活期间重放照拦(AUDIT-14 增补),残余已入设计文档。 */
-    fun recordReply(context: Context, id: String, fp: ByteArray) {
-        val dir = sessionDir(context, id)
+    /** 台账记账(业务组合层,internal 供 JVM 单测直调):写盘失败时
+     *  指纹进内存兜底,进程存活期间重放照拦(AUDIT-14 增补),残余
+     *  已入设计文档。 */
+    internal fun recordReplyAt(dir: File, fp: ByteArray) {
         if (!recordReplyLedger(dir, fp)) {
             memLedger.computeIfAbsent(dir.path) {
                 java.util.Collections.synchronizedSet(mutableSetOf())
             }.add(java.nio.ByteBuffer.wrap(fp))
         }
+    }
+
+    /** 清除该门的内存兜底(删门随删):门没了防线即无意义;门 id 是
+     *  UUID 前缀不复用,残留本也无害,清理是姿态。 */
+    internal fun forgetRepliesAt(dir: File) {
+        memLedger.remove(dir.path)
     }
 
     /** 台账查询(文件层):线性扫 16B/条。台账缺失/不可读 = 视为无记录
@@ -240,13 +265,16 @@ object Persistence {
      *  半行若不裁,后续记录从错位处续写,行界永久错乱,截断后记的
      *  指纹永远扫不到、对应回复码可无限重放(三方七轮审计测试建议
      *  走查时发现的缺陷);裁掉的半行=写了一半没写上的记录,与写
-     *  失败残余同级。返回是否落盘成功(失败不抛:调用方走内存
-     *  兜底,照常配对)。 */
-    internal fun recordReplyLedger(dir: File, fp: ByteArray): Boolean =
-        runCatching {
+     *  失败残余同级。新建文件在内容 sync 后对父目录补 fsync(八轮
+     *  SWX-AUDIT-16):fd.sync 只落内容不落目录项,断电可丢文件名,
+     *  "无记录"降级恰给首码重放窗口;仅新建时做,追加不重复。返回
+     *  是否落盘成功(失败不抛:调用方走内存兜底,照常配对)。 */
+    internal fun recordReplyLedger(dir: File, fp: ByteArray): Boolean {
+        val f = File(dir, "replies")
+        val fresh = !f.exists()    /* 新建文件:记账后需补父目录 fsync */
+        val wrote = runCatching {
             dir.mkdirs()
-            val f = File(dir, "replies")
-            if (f.exists() && f.length() % REPLY_FP_LEN != 0L) {
+            if (!fresh && f.length() % REPLY_FP_LEN != 0L) {
                 java.io.RandomAccessFile(f, "rw").use { raf ->
                     raf.setLength(f.length() / REPLY_FP_LEN * REPLY_FP_LEN)
                 }
@@ -256,4 +284,10 @@ object Persistence {
                 o.fd.sync()
             }
         }.isSuccess
+        if (!wrote) return false
+        /* 目录项持久化失败按写失败降级:内存兜底接管;盘上其实已
+         *  写成功时,查询内存+盘两路都能命中,无重复伤害 */
+        if (fresh && !fsyncDir(dir)) return false
+        return true
+    }
 }

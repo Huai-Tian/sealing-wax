@@ -17,13 +17,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 门级回复码台账(三方审计六轮 SWX-AUDIT-11)的文件层行为测试
- *  (七轮审计测试建议清单落地):重复必拒/不误拒新客户/截断对齐/
- *  读失败降级/写失败静默/规模正确性。纯 JVM 直测 internal 文件层
- *  函数,不依赖 Android 运行时与设备。并发项不测:配对路径全在
- *  主线程串行执行,查与记之间无竞态窗口(设计约束,非测试漏洞)。
- *  换语言外衣项不单测:指纹在 undressPair 之后计算,同一码同载荷
- *  同指纹是 BLAKE2 确定性 + 结构保证,无 Android 资源无法在此复现。 */
+/** 门级回复码台账(三方审计六轮 SWX-AUDIT-11)的行为测试
+ *  (七轮审计测试建议清单落地,八轮 SWX-AUDIT-15 补业务组合层):
+ *  重复必拒/不误拒新客户/截断对齐/读失败降级/写失败静默/规模
+ *  正确性 + 内存兜底组合链与删门清理。纯 JVM 直测 internal 入口,
+ *  不依赖 Android 运行时与设备(内存兜底的 Context 包装由组合层
+ *  等价覆盖)。并发项不测:配对路径全在主线程串行执行,查与记
+ *  之间无竞态窗口(设计约束,非测试漏洞)。换语言外衣项不单测:
+ *  指纹在 undressPair 之后计算,同一码同载荷同指纹是 BLAKE2
+ *  确定性 + 结构保证,无 Android 资源无法在此复现。 */
 class PersistenceReplyLedgerTest {
 
     /** 每个用例独立临时目录,互不污染。 */
@@ -101,6 +103,31 @@ class PersistenceReplyLedgerTest {
         val d = dir()
         File(d, "replies").mkdirs()
         assertFalse(Persistence.recordReplyLedger(d, fp(1)))
+    }
+
+    @Test
+    fun memoryFallbackRejectsReplayAfterWriteFailure() {
+        /* SWX-AUDIT-15(八轮补业务组合层):写盘持续失败(replies 被
+         * 目录占位),指纹必须进内存兜底;进程存活期间重放必拒、
+         * 互不误伤,重复失败记账不误事 */
+        val d = dir()
+        File(d, "replies").mkdirs()
+        Persistence.recordReplyAt(d, fp(1))
+        assertTrue(Persistence.replySeenAt(d, fp(1)))
+        assertFalse(Persistence.replySeenAt(d, fp(2)))
+        Persistence.recordReplyAt(d, fp(1))
+        assertTrue(Persistence.replySeenAt(d, fp(1)))
+    }
+
+    @Test
+    fun deleteSessionClearsMemoryLedger() {
+        /* SWX-AUDIT-15:删门随清内存兜底(deleteSession 的内存半边) */
+        val d = dir()
+        File(d, "replies").mkdirs()
+        Persistence.recordReplyAt(d, fp(1))
+        assertTrue(Persistence.replySeenAt(d, fp(1)))
+        Persistence.forgetRepliesAt(d)
+        assertFalse(Persistence.replySeenAt(d, fp(1)))
     }
 
     @Test
