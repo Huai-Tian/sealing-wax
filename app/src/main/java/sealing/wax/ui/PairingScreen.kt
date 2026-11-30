@@ -51,7 +51,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -73,12 +72,13 @@ private const val SECRET_MAX_BYTES = 256
 private const val CODE_MAX_CHARS = 1024
 private const val NAME_MAX_CHARS = 64
 
-/** 暗号输入框密码模式(三十七轮):FLAG_SECURE 只拦截图/录屏/任务
- *  预览,不改变输入框形态;此前暗号明文显示且输入法无密码提示,
- *  联想/个性化学习均可触及。此处统一收口(密码视觉变换 + 密码键盘
- *  + 关联想)。 */
+/** 暗号输入键盘(三十七轮收密码键盘;真机反馈 2026-11-30 批次 D 逆转):
+ *  KeyboardType.Password 令中文 IME 切安全键盘,安全键盘仅 ASCII、
+ *  无法输入中文,而暗号可为任意语言——改普通键盘+关联想。代价如实
+ *  入册:普通键盘下 IME 侧联想/个性化/日志可触及暗号按键(FLAG_SECURE
+ *  挡不住 IME,三十七轮原注释已载明该边界,属已接受残余);密码视觉
+ *  变换保留(遮蔽显示与输入法形态无关)。 */
 private val SecretKeyboard = KeyboardOptions(
-    keyboardType = KeyboardType.Password,
     autoCorrectEnabled = false,
 )
 

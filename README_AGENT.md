@@ -2197,6 +2197,15 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 真机反馈·暗号输入键盘(2026-11-30,所有者批次 D 真机实测第一条):
+  暗号输入框的 KeyboardType.Password 令中文 IME 切安全键盘(仅
+  ASCII、无法输入中文),而暗号可为任意语言——三十七轮的密码键盘
+  收口被所有者裁决逆转:撤密码键盘改普通键盘,autoCorrect 关与密码
+  视觉变换(遮蔽显示)保留;代价如实入册:普通键盘下 IME 联想/
+  个性化/日志可触及暗号按键(FLAG_SECURE 挡不住 IME,三十七轮
+  原注释已载明该边界,属已接受残余)。两屏(新建/加入)同改,
+  行为一致。验证:assembleDebug+单测 28/28(纯 UI 配置改动,
+  C 核零触碰)。
 * 批次 D 启动·依赖巡检+版本(2026-11-30,四十五~四十七轮审计连续
   点名后的统一动作):Lifecycle 2.6.1→2.11.1、Compose BOM
   2026.02.01→2026.11.01、compileSdk 升 minor 37.1(BOM 硬前置,
