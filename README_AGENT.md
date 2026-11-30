@@ -2229,7 +2229,12 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   审计正面确认如实入册:SPAKE2 角色绑定/确认回滚/SAS 拒绝采样/
   文件容器全边界/伪装解析器结构校验/JNI 资源配对;审计建议的
   pack parser 专项 fuzzing 与真机验证项留档(见 §16.11 末尾
-  审计方未完成清单,与批次 D 真机周期合流)。验证:host CTest
+  审计方未完成清单,与批次 D 真机周期合流)。fuzzing 触发锚点
+  (所有者 2026-11-30 定):多语言与语言包导入是未来版本功能,
+  落地前 .bin 恒随 APK 分发、解析器只吃自家文件(喂入恶意包=
+  改 APK/私有目录=设备掌控级,§14 既有边界),fuzz 属建议级;
+  导入功能立项时解析器开始吃外来文件,威胁模型改变,fuzz 从
+  建议升格为必做前置项。验证:host CTest
   5/5、assembleDebug、testDebugUnitTest 26/26、vectors MATCH、
   JniSmoke ALL PASSED(inviteSeeded 新签名全桥面)
 * 三方审计三十八轮(2026-11-30,基线含三十七轮修复,审计方实跑
