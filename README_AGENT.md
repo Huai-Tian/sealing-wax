@@ -2197,6 +2197,46 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 三方审计四十五轮(2026-11-30,第三版复审:基线含四十四轮修复+
+  Gradle 升级,前三项复审全过——大文件提交时序("提交边界放到正确
+  位置")/README 说明/Gradle 升级(审计独立核对官方 checksums 页
+  确认 9.9.3 与 SHA 一致);零运行时新漏洞,四项供应链/维护处置
+  全落地):
+  **①Wrapper JAR 未刷新(P4,已修)**:仓库 gradle-wrapper.jar 仍为
+  9.0.0/9.1.0 官方旧 JAR(摘要 76805e32... 匹配旧官方值,审计
+  确认无篡改,属升级不完整)——wrapper 任务经
+  --gradle-distribution-url 走腾讯镜像执行(services.gradle.org
+  本机不可达,任务内置 URL 连通性测试会失败;带 SHA 参数),JAR
+  全套刷新:新摘要 621008af... 与审计给出的 9.9.3 官方值逐字一致;
+  properties 顺带产出 9.9.x 新字段(retries/retryBackOffMs),时间
+  戳注释移除;gradlew/gradlew.bat 同步刷新;刷新后构建绿。
+  **②依赖升级(P3 维护,已做)**:Tink 1.15.0→1.24.0(连续两轮
+  点名的密码学依赖;项目用直接 Aead/AES256_GCM,审计确认不受
+  已知 Streaming/Envelope 问题影响,升级为常规维护;无旧用户零
+  兼容负担)+ZXing 3.5.3→3.5.4(patch 级);Lifecycle 2.6.1→
+  2.11.1 与 Compose BOM 2026.02.01→2026.11.01 跨度大(真机回归
+  面广),维持批次 D 依赖巡检,不为版本数字盲升(审计同款表述)。
+  **③Actions SHA 固定(P3 供应链,已做)**:ci.yml 四 action 六处
+  引用由可变 tag(@v4)改完整 commit SHA(官方建议;tag 可被移动/
+  劫持即改写 CI 行为),钉在当前 v4 大版最新 tag 而非跳 v6/v7
+  大版(SHA 固定≠升级,major 跳跃的行为变更归依赖巡检):
+  checkout v4.4.0/setup-java v4.9.1/setup-gradle v4.4.4/upload-
+  artifact v4.6.2,升级路径写入文件头注释(tag↔SHA 对照)。
+  顺带修复 PS5 Set-Content 写入的 UTF-8 BOM。
+  **④依赖校验元数据(供应链,已做)**:gradle/verification-metadata.xml
+  (--write-verification-metadata sha256 生成,387 组件;首次按
+  help 任务生成漏 aapt2 detached 配置,按完整构建任务重生成补齐);
+  校验模式全链绿:assembleDebug+assembleRelease(58 任务全新执行)
+  +单测 28/28——依赖解析全部对 SHA 清单核验,Maven 镜像投毒
+  路径关闭。**Release DEX 审计本机补跑 PASSED**(7920 类,Tink
+  2876 类 R8 保留确认;批次 D 的"Release DEX 审计"项提前闭环,
+  dexdump 本机 PATH 定位后直跑)。
+  维持项(审计复核):静态码/无棘轮/台账降级/响应方确认/闪存
+  取证/元数据边界=既有披露;KGP 超矩阵兼容性持续观察(升级后
+  无弃用警告的既有结论不变);Dependabot/Dependency Review 建议
+  留档(GitHub 仓库设置侧,非代码仓)。验证:assembleDebug/
+  assembleRelease(校验模式)、testDebugUnitTest 28/28、DEX AUDIT
+  PASSED(纯构建链改动,C 核零触碰,host/vectors/JniSmoke 不涉)
 * 三方审计四十四轮(2026-11-30,修复版复审:基线含四十三轮修复,
   审计确认 FileDeliver 携带式修复通过代码复审("废除全局状态比补
   清理更可靠"),实跑 CTest/UBSan 5/5+ASan 子集 4/4+JniSmoke+

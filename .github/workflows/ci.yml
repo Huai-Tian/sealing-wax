@@ -7,13 +7,21 @@ on:
 permissions:
   contents: read
 
+# Actions 版本以完整 commit SHA 固定(三方审计四十五轮供应链加固:
+# @vN 是可变引用,标签被移动/劫持即改写 CI 行为;GitHub 官方建议
+# 安全敏感场景 SHA 锁定)。升级 = 换 SHA 并同步注释里的 tag:
+#   actions/checkout        v4.4.0
+#   actions/setup-java      v4.9.1
+#   gradle/actions/setup-gradle v4.4.4 (仓库为 gradle/actions)
+#   actions/upload-artifact v4.6.2
+
 jobs:
   # §10: 核心 host 可测——双端互操作、SAS、篡改/截断、重放、nonce 唯一性、
   # destroy 清零,全部机器验证;外加 JNI 桥的宿主 JVM 冒烟。
   host-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Host CTest (frame + session + vectors)
         run: |
@@ -34,14 +42,14 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
 
       - name: assembleDebug + assembleRelease (all ABIs)
         run: |
@@ -59,14 +67,14 @@ jobs:
       - name: Release dex audit
         run: python3 tools/dex_audit.py app/build/outputs/apk/release/app-universal-release-unsigned.apk
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: app-debug-apk
           path: app/build/outputs/apk/debug/app-universal-debug.apk
 
       # 全 ABI 分包一个不落:glob 匹配四个 ABI 分片 + universal 通用包,
       # 增删 ABI 时自动跟随,无需回改此处
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: app-release-apks
           path: app/build/outputs/apk/release/app-*-release-unsigned.apk
