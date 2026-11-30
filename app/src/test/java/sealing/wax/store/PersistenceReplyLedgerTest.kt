@@ -111,14 +111,15 @@ class PersistenceReplyLedgerTest {
     fun memoryFallbackRejectsReplayAfterWriteFailure() {
         /* SWX-AUDIT-15(八轮补业务组合层):写盘持续失败(replies 被
          * 目录占位),指纹必须进内存兜底;进程存活期间重放必拒、
-         * 互不误伤,重复失败记账不误事;recordReplyAt 返回 false
-         * (字节未上盘,十三轮建议A 拒配对信号) */
+         * 互不误伤,重复失败记账不误事;recordReplyAt 返回 FAILED
+         * (字节未上盘,十三轮建议A 拒配对信号;四十二轮起返回
+         * 枚举) */
         val d = dir()
         File(d, "replies").mkdirs()
-        assertFalse(Persistence.recordReplyAt(d, fp(1)))
+        assertEquals(Persistence.LedgerWrite.FAILED, Persistence.recordReplyAt(d, fp(1)))
         assertTrue(Persistence.replySeenAt(d, fp(1)))
         assertFalse(Persistence.replySeenAt(d, fp(2)))
-        assertFalse(Persistence.recordReplyAt(d, fp(1)))
+        assertEquals(Persistence.LedgerWrite.FAILED, Persistence.recordReplyAt(d, fp(1)))
         assertTrue(Persistence.replySeenAt(d, fp(1)))
     }
 
@@ -149,6 +150,32 @@ class PersistenceReplyLedgerTest {
     }
 
     @Test
+    fun ledgerCapRejectsNewPairingWithoutBurningCode() {
+        /* 三方审计四十二轮 NEXT-01:台账达容量上限(65536 条=1MiB)
+         *  拒新配对;①文件层预填满 16B×MAX 的台账,新指纹报 CAPPED;
+         *  ②CAPPED 不进内存兜底(码未消费:重贴同码不是 REPLAY,
+         *  与 FAILED 的烧码语义相反);③旧指纹查询照常(防重放
+         *  语义无损);④不淘汰旧指纹(不删任何记录) */
+        val d = dir()
+        val f = File(d, "replies")
+        f.parentFile.mkdirs()
+        java.io.RandomAccessFile(f, "rw").use {
+            it.setLength(16L * Persistence.REPLY_LEDGER_MAX)    /* 预填满 */
+        }
+        assertEquals(Persistence.LedgerWrite.CAPPED, Persistence.recordReplyLedger(d, fp(1)))
+        assertEquals(Persistence.LedgerWrite.CAPPED, Persistence.recordReplyAt(d, fp(1)))
+        assertFalse(Persistence.replySeenAt(d, fp(1)))    /* 未烧:重贴不是 REPLAY */
+        assertEquals(    /* 旧台账未被动:仍是 MAX 条 */
+            16L * Persistence.REPLY_LEDGER_MAX, f.length(),
+        )
+        /* 未达限时正常记账(上限-1 条处恰可再记一条) */
+        java.io.RandomAccessFile(f, "rw").use { it.setLength(16L * (Persistence.REPLY_LEDGER_MAX - 1)) }
+        assertEquals(Persistence.LedgerWrite.FULL, Persistence.recordReplyLedger(d, fp(2)))
+        assertEquals(Persistence.LedgerWrite.CAPPED, Persistence.recordReplyLedger(d, fp(3)))
+        d.deleteRecursively()
+    }
+
+    @Test
     fun dirFsyncFailureDegradesToMemFallback() {
         /* SWX-AUDIT-18:首建台账目录 fsync 失败(注入假实现)——
          * ①文件层报 CONTENT_ONLY(字节已上盘,目录项未确认,十三轮
@@ -162,7 +189,10 @@ class PersistenceReplyLedgerTest {
             Persistence.recordReplyLedger(d, fp(1), fail),
         )
         assertTrue(Persistence.replySeenLedger(d, fp(1)))    /* 盘上其实写上了 */
-        assertTrue(Persistence.recordReplyAt(d, fp(2), fail))  /* 字节上盘:true */
+        assertEquals(    /* 字节上盘:CONTENT_ONLY=配对照常 */
+            Persistence.LedgerWrite.CONTENT_ONLY,
+            Persistence.recordReplyAt(d, fp(2), fail),
+        )
         assertTrue(Persistence.replySeenAt(d, fp(1)))         /* 盘上真记录 */
         assertTrue(Persistence.replySeenAt(d, fp(2)))         /* 内存兜底记录 */
         assertFalse(Persistence.replySeenAt(d, fp(3)))        /* 他人不受影响 */

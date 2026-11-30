@@ -471,6 +471,15 @@ object Persistence {
      * 互异,但台账比较的是 16B 截断指纹,碰撞分析必须按 128 bit。 */
     private const val REPLY_FP_LEN = 16
 
+    /** 台账容量上限(三方审计四十二轮 NEXT-01,连续多轮点名后从
+     *  将来项升格落地):16B/条无限追加+查询全文件 readBytes 线性扫,
+     *  诱导门主持续粘贴伪造码可推高账本与查询内存(1 万次 160KB、
+     *  1000 万次 160MB)。达上限拒绝**新配对**(既有所有者裁决方向:
+     *  不淘汰旧指纹——轮转删除会重开旧码重放),删门重建即恢复;
+     *  正常个人门万次配对 160KB,65536 条=1MiB 上限永触不到;
+     *  预记账的"错码也烧"语义不受影响(烧码发生在上限检查之后)。 */
+    internal const val REPLY_LEDGER_MAX = 65_536
+
     /** 写盘失败兜底(三方七轮 SWX-AUDIT-14 增补):recordReply 落盘
      *  失败时指纹进内存集合,replySeen 先查内存再查盘——磁盘满期间
      *  只要进程存活,重放防线不断;进程重启后回到现状(盘上没写上
@@ -497,10 +506,11 @@ object Persistence {
 
     /** 追加一条消费指纹(十二轮 AUDIT-22:记账先于 finish,"记账即
      *  消费",崩溃窗口分析见 SessionManager.completeInvite;十三轮
-     *  审计建议A 裁决:返回字节是否上盘,false 时调用方拒绝配对):
-     *  写盘失败不写任何日志(用户裁决:日志即落盘),失败指纹进
-     *  内存兜底。 */
-    fun recordReply(context: Context, id: String, fp: ByteArray): Boolean =
+     *  审计建议A 裁决:上盘结果交调用方决策):写盘失败不写任何日志
+     *  (用户裁决:日志即落盘),失败指纹进内存兜底。四十二轮起
+     *  返回 LedgerWrite:CAPPED=达容量上限拒绝新配对(码未记账
+     *  未消费,不进内存兜底)。 */
+    internal fun recordReply(context: Context, id: String, fp: ByteArray): LedgerWrite =
         recordReplyAt(sessionDir(context, id), fp)
 
     /** 台账查询(业务组合层,internal 供 JVM 单测直调):内存兜底
@@ -510,34 +520,28 @@ object Persistence {
         return replySeenLedger(dir, fp)
     }
 
-    /** 台账记账(业务组合层,internal 供 JVM 单测直调)。返回**字节
-     *  是否已上盘**(十三轮审计建议A 拆层,所有者裁决拒配对策略):
-     *  FULL/CONTENT_ONLY 都算已上盘(配对继续);FAILED=字节未上盘,
-     *  调用方(completeInvite)拒绝配对(SWX_E_IO)。CONTENT_ONLY
-     *  与 FAILED 都进内存兜底:前者是双保险(断电真丢文件名时盘上
-     *  内容不可达,内存那份仍拦),后者是"码已烧"标记(进程存活
-     *  期间同码重贴按 E_REPLAY 拒)。[syncDir] 注入目录同步实现
-     *  (九轮 AUDIT-18):生产默认 fsyncDir,测试模拟失败路径。 */
+    /** 台账记账(业务组合层,internal 供 JVM 单测直调)。返回上盘
+     *  结果(十三轮审计建议A 拆层,所有者裁决拒配对策略;四十二轮
+     *  起返回枚举,CAPPED 细分):FULL/CONTENT_ONLY 都算已上盘
+     *  (配对继续);FAILED=字节未上盘,调用方(completeInvite)拒绝
+     *  配对(SWX_E_IO);CAPPED=达容量上限,拒绝新配对且**不进内存
+     *  兜底**(码未消费)。CONTENT_ONLY 与 FAILED 都进内存兜底:
+     *  前者是双保险(断电真丢文件名时盘上内容不可达,内存那份仍
+     *  拦),后者是"码已烧"标记(进程存活期间同码重贴按 E_REPLAY
+     *  拒)。[syncDir] 注入目录同步实现(九轮 AUDIT-18):生产默认
+     *  fsyncDir,测试模拟失败路径。 */
     internal fun recordReplyAt(
         dir: File,
         fp: ByteArray,
         syncDir: (File) -> Boolean = ::fsyncDir,
-    ): Boolean {
-        when (recordReplyLedger(dir, fp, syncDir)) {
-            LedgerWrite.FULL -> return true
-            LedgerWrite.CONTENT_ONLY -> {
-                memLedger.computeIfAbsent(dir.path) {
-                    java.util.Collections.synchronizedSet(mutableSetOf())
-                }.add(java.nio.ByteBuffer.wrap(fp))
-                return true    /* 字节已上盘,配对照常 */
-            }
-            LedgerWrite.FAILED -> {
-                memLedger.computeIfAbsent(dir.path) {
-                    java.util.Collections.synchronizedSet(mutableSetOf())
-                }.add(java.nio.ByteBuffer.wrap(fp))
-                return false    /* 字节未上盘:调用方拒绝配对 */
-            }
+    ): LedgerWrite {
+        val w = recordReplyLedger(dir, fp, syncDir)
+        if (w == LedgerWrite.CONTENT_ONLY || w == LedgerWrite.FAILED) {
+            memLedger.computeIfAbsent(dir.path) {
+                java.util.Collections.synchronizedSet(mutableSetOf())
+            }.add(java.nio.ByteBuffer.wrap(fp))
         }
+        return w
     }
 
     /** 清除该门的内存兜底与目录同步标记(删门随删):门没了防线即
@@ -584,6 +588,12 @@ object Persistence {
         syncDir: (File) -> Boolean = ::fsyncDir,
     ): LedgerWrite {
         val f = File(dir, "replies")
+        /* 容量上限(四十二轮 NEXT-01):达限拒新配对,不淘汰旧指纹
+         *  (重开旧码重放),删门重建恢复;检查在一切写之前,拒绝
+         *  路径零写入零状态 */
+        if (f.length() >= REPLY_FP_LEN.toLong() * REPLY_LEDGER_MAX) {
+            return LedgerWrite.CAPPED
+        }
         val fresh = !f.exists()    /* 新建文件:记账后需补父目录 fsync */
         val wrote = runCatching {
             dir.mkdirs()
@@ -612,9 +622,10 @@ object Persistence {
         return LedgerWrite.FULL
     }
 
-    /** 台账追加结果(十三轮审计建议A 拆层):FULL=字节上盘且目录项
-     *  已确认;CONTENT_ONLY=字节上盘但目录 fsync 未确认(标记链
-     *  兜底+内存兜底双保险,配对照常);FAILED=字节未上盘(调用方
-     *  拒绝配对)。 */
-    internal enum class LedgerWrite { FULL, CONTENT_ONLY, FAILED }
+    /** 台账追加结果(十三轮审计建议A 拆层;四十二轮加 CAPPED):
+     *  FULL=字节上盘且目录项已确认;CONTENT_ONLY=字节上盘但目录
+     *  fsync 未确认(标记链兜底+内存兜底双保险,配对照常);FAILED
+     *  =字节未上盘(调用方拒绝配对,内存兜底烧码);CAPPED=容量
+     *  上限已达(拒绝新配对,码未消费)。 */
+    internal enum class LedgerWrite { FULL, CONTENT_ONLY, FAILED, CAPPED }
 }

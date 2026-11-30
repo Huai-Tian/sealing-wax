@@ -229,8 +229,17 @@ object SessionManager {
              *  清零,磁盘修复后旧码仍可用,无死锁。目录 fsync 失败
              *  (字节已上盘)不在此列:recordReplyAt 返回 true,
              *  配对照常,标记链+内存兜底双保险。 */
-            if (!Persistence.recordReply(ctx(), gate, fp)) {
-                throw IllegalStateException("SWX_E_IO")
+            /* 记账结果分流(十三轮审计建议A;四十二轮 CAPPED 细分):
+             *  FULL/CONTENT_ONLY=已上盘,配对继续;FAILED=字节未
+             *  上盘(磁盘满/IO 错)拒绝 finish,"记账即消费"自洽:
+             *  记不上就不消费,码此时已进内存台账(烧,重贴按
+             *  E_REPLAY 拒),磁盘清理后客户重新生成回复码即可重试;
+             *  CAPPED=台账达容量上限(65536 条=1MiB,四十二轮
+             *  NEXT-01),拒绝新配对且码未烧,删门重建即恢复 */
+            when (Persistence.recordReply(ctx(), gate, fp)) {
+                Persistence.LedgerWrite.FULL, Persistence.LedgerWrite.CONTENT_ONLY -> {}
+                Persistence.LedgerWrite.FAILED -> throw IllegalStateException("SWX_E_IO")
+                Persistence.LedgerWrite.CAPPED -> throw IllegalStateException("SWX_E_LIMIT")
             }
             WaxNative.finish(handle, b64e(repWire))
             armedGateId = null    /* 门禁运行时零驻留(§15) */
@@ -930,6 +939,17 @@ object SessionManager {
                     while (true) {
                         val n = i.read(buf)
                         if (n < 0) break
+                        /* 零返回防御(三方审计四十二轮):契约外 provider
+                         *  反复返 0 令循环空转;退回单字节读取消歧义 */
+                        if (n == 0) {
+                            val one = i.read()
+                            if (one < 0) break
+                            o.write(one)
+                            if (++total > IMPORT_MAX_BYTES) {
+                                error("SWX_E_LEN")    /* 超限中止(三十三轮) */
+                            }
+                            continue
+                        }
                         total += n
                         if (total > IMPORT_MAX_BYTES) {
                             error("SWX_E_LEN")    /* 超限中止(三十三轮) */
@@ -1354,6 +1374,17 @@ object SessionManager {
         while (got < want) {
             val n = input.read(buf, got, want - got)
             if (n < 0) error("SWX_E_SRC_SHORT")
+            /* 零返回防御(三方审计四十二轮):契约外 provider 反复
+             *  返 0 令循环空转;退回单字节读取——单字节 read 契约
+             *  返回 -1(EOF)或字节值,0 只能是数据字节 0x00,
+             *  歧义消除,空转终止 */
+            if (n == 0) {
+                val one = input.read()
+                if (one < 0) error("SWX_E_SRC_SHORT")
+                buf[got] = one.toByte()
+                got++
+                continue
+            }
             got += n
         }
     }
@@ -1393,12 +1424,21 @@ private class SwxReader(private val input: InputStream) {
         return frame
     }
 
-    /** 读满 [want] 字节;返回实际读到的字节数(0 = 干净 EOF)。 */
+    /** 读满 [want] 字节;返回实际读到的字节数(0 = 干净 EOF)。
+     *  零返回防御(三方审计四十二轮):契约外 provider 反复返 0 令
+     *  循环空转;退回单字节读取消除歧义,同 [readFully]。 */
     private fun readFully(buf: ByteArray, want: Int): Int {
         var got = 0
         while (got < want) {
             val n = input.read(buf, got, want - got)
             if (n < 0) break
+            if (n == 0) {
+                val one = input.read()
+                if (one < 0) break
+                buf[got] = one.toByte()
+                got++
+                continue
+            }
             got += n
         }
         return got

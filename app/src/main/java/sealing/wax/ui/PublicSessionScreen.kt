@@ -111,6 +111,8 @@ fun PublicSessionScreen(
                 error = when (e.message) {
                     "SWX_E_CRYPTO" -> context.getString(R.string.pair_reply_mismatch)
                     "SWX_E_STATE" -> context.getString(R.string.pair_state_error_new)
+                    /* 台账达限(四十二轮):给出可行动的提示而非泛失败 */
+                    "SWX_E_LIMIT" -> context.getString(R.string.pair_gate_full)
                     else -> SessionManager.stableError(
                         context.getString(R.string.pair_fail_new), e,
                     )

@@ -2197,6 +2197,40 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 三方审计四十二轮(2026-11-30,同一快照补审,审计方首次完整
+  ASan+UBSan 15/15 全跑(不再部分结果),实跑 JniSmoke+vectors;
+  三项内容:一项修复落地,一项健壮性修复,一项审计自我纠正):
+  **NEXT-01 台账无容量上限(P3,连续多轮点名后从将来项升格落地,
+  已修)**:16B/条无限追加+查询全文件 readBytes 线性扫,诱导门主
+  粘贴伪造码可推高账本(审计方本轮补充分析:预记账语义下错码
+  也记账,每条都烧,无需配对成功;审计方同时认可预记账本身
+  不该改——改回"验证后记账"会重开 AUDIT-22 崩溃窗口)。修复=
+  REPLY_LEDGER_MAX=65536 条(1MiB)上限:recordReplyLedger 追加前
+  检查达限报 CAPPED(检查在一切写之前,拒绝路径零写入),达限
+  拒新配对且**不进内存兜底**(码未消费,与 FAILED 的烧码语义
+  相反——重贴同码不是 REPLAY),不淘汰旧指纹(既有裁决方向:
+  轮转删除重开旧码重放),删门重建恢复;recordReply/recordReplyAt
+  返回 Boolean 改 LedgerWrite 枚举(单调用方 completeInvite
+  分流:FAILED→E_IO 既有,CAPPED→SWX_E_LIMIT 新串 pair_gate_full
+  双语,"删除后重建"可行动提示;两屏错误映射同步);正常个人门
+  万次配对 160KB,上限永触不到。JVM 用例 27→28(达限拒/不烧
+  /不动旧台账/未达限恰可记一条四断言)。
+  **零长度读取(P4 健壮性,已修)**:readFully 两变体/snapshotSwx
+  遇契约外 provider 反复返 0 时空转;修法=审计建议的单字节退路
+  (n==0 时 input.read() 单字节探测,契约上单字节 0 只能是数据
+  字节 0x00,歧义消除,空转终止),三处统一。
+  **尾随数据定性撤销(审计方自我纠正,与四十一轮我方裁决一致,
+  如实入册)**:审计方独立复读 dsg_seal_stream 后撤销四十一轮的
+  P3 缺陷定性——"追加词语仍可解码"是充盈设计合法行为,
+  PIN_SLACK 是编码终止余量而非文本附加词上限,解码器不知发送
+  端 target_chars 故无法收紧;与四十一轮我方实修验证(+8 上界
+  杀死充盈,host 测试当场炸)殊途同归,维持 1.2.0 流头升级候选。
+  审计方"不把合法设计行为误报成漏洞"的纠错纪律入册。
+  SPAKE2 vendored 实现/JNI 全接口族/公共会话生命周期本轮正面
+  复核通过(未发现新绕过);审计方建议的下一轮公共门专项攻击
+  链(错误码/并发/账本增长/断电恢复/状态转移)留档。验证:
+  assembleDebug、testDebugUnitTest 28/28(纯 Kotlin 改动,C 核
+  零触碰,host/vectors/JniSmoke 不涉)
 * 三方审计四十一轮(2026-11-30,基线含四十轮修复,审计方实际构造
   异常输入复现(非注释推测),实跑 CTest/UBSan 5/5+JniSmoke+vectors
   逐字节比对;两项发现,一裁决一修复,版本规划同步修正):
