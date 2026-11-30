@@ -259,8 +259,10 @@ fun ChatScreen(
      *  目标)。明文在应用目录零落盘;核验失败用户目标零触碰(五轮
      *  AUDIT-08 语义保留);交付中途 IO 错的半截处理姿态与原复制失败
      *  一致(REC-02 尽力删目标)。两遍都读 pass 1 的私有快照(09:三
-     *  读同源不变)。核验遍记账并出气泡,交付遍同 hash 去重返回 null
-     *  (重复解密不产生新历史,账本层既有裁决)。 */
+     *  读同源不变)。账本时序(四十一轮发现二):验证与提交分离,
+     *  核验遍只验证暂存,交付遍/交付成功点入账并出气泡;同 hash
+     *  重复导入去重返回 null(重复解密不产生新历史,账本层既有
+     *  裁决);交付失败=无气泡无账本,历史与交付一致。 */
     val pickTarget = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
@@ -279,22 +281,28 @@ fun ChatScreen(
                         val sink = SessionManager.MemSink(size.toInt())
                         try {
                             val b = src.inputStream().use { i ->
-                                SessionManager.decryptSwx(i, sink, hash)
+                                /* 验证暂存(四十一轮发现二):交付(写用户目标)
+                                 *  成功后才 commitPendingFile 入账;写失败
+                                 *  则无气泡无账本,重导自愈 */
+                                SessionManager.decryptSwx(i, sink, hash, commit = false)
                             }
                             context.contentResolver.openOutputStream(uri)!!.use { o ->
                                 o.write(sink.buf, 0, sink.pos)
                             }
+                            SessionManager.commitPendingFile()
                             b
                         } finally {
                             sink.buf.fill(0)
                         }
                     } else {
-                        /* 大文件:先核后写两遍。核验遍明文即扔(丢弃池);
-                         * 交付遍直写用户目标 */
-                        val b = src.inputStream().use { i ->
-                            SessionManager.decryptSwx(i, SessionManager.DiscardSink, hash)
+                        /* 大文件:先核后写两遍。核验遍明文即扔(丢弃池),
+                         * 只验证不记账(四十一轮发现二,气泡由交付遍
+                         * 产出);交付遍直写用户目标,交付完成即入账 */
+                        src.inputStream().use { i ->
+                            SessionManager.decryptSwx(i, SessionManager.DiscardSink, hash,
+                                                      commit = false)
                         }
-                        context.contentResolver.openOutputStream(uri)!!.use { o ->
+                        val b = context.contentResolver.openOutputStream(uri)!!.use { o ->
                             src.inputStream().use { i ->
                                 SessionManager.decryptSwx(i, o, hash)
                             }

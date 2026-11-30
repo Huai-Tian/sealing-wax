@@ -849,6 +849,21 @@ object SessionManager {
         }
     }
 
+    /** 验证暂存(三方审计四十一轮发现二):decryptSwx(commit=false) 验证
+     *  通过的 entry 暂存于此,调用方交付成功后调 [commitPendingFile]
+     *  真正入账;交付失败不调,暂存被下一次 decryptSwx 覆盖,不产生
+     *  幽灵条目。sessionDispatcher 串行保证无并发触碰 */
+    private var pendingFileEntry: LedgerEntry? = null
+
+    /** 交付提交(四十一轮发现二):核验遍即 recordLedger 曾令交付失败
+     *  (写用户目标出错)后账本已提交而无气泡,fileSeen 去重令重导
+     *  永无新条目,历史与交付不一致——验证与提交分离后此处是唯一
+     *  的交付完成入账点 */
+    internal fun commitPendingFile() {
+        pendingFileEntry?.let { recordLedger(it) }
+        pendingFileEntry = null
+    }
+
     /** True when this exact .swx byte stream was already received (either
      *  ledger) — a re-import then decrypts and exports again but adds no
      *  second history entry. */
@@ -1128,6 +1143,11 @@ object SessionManager {
         out: OutputStream,
         hash: ByteArray,
         onProgress: (Long) -> Unit = {},
+        /* 验证与提交分离(三方审计四十一轮发现二):commit=false 只验证
+         *  并暂存 entry(pendingFileEntry),气泡照常构造返回;调用方
+         *  交付成功后 commitPendingFile() 入账。默认 true=交付完成
+         *  即入账(交付遍即最终遍的形态) */
+        commit: Boolean = true,
     ): UiMessage? {
         require(handle != 0L) { "没有活跃会话" }
         val blob = WaxNative.exportState(handle)
@@ -1235,7 +1255,17 @@ object SessionManager {
             if (fileSeen(hash)) return null    /* re-import: export again, no new entry */
             val entry = LedgerEntry(m.name, hash, fp, m.size, DIR_RECEIVED, counter,
                                     System.currentTimeMillis())
-            recordLedger(entry)
+            if (commit) {
+                recordLedger(entry)
+                /* 本条已直接入账,此前暂存的旧 entry 作废(四十一轮) */
+                pendingFileEntry = null
+            } else {
+                /* 暂存待交付(四十一轮发现二):核验遍/快路解密完成时
+                 *  交付尚未发生;此前核验遍即记账,交付失败(写用户
+                 *  目标出错)时账本已提交而无气泡,fileSeen 去重令
+                 *  重导永无新条目 */
+                pendingFileEntry = entry
+            }
             return fileUi(entry)
         } finally {
             WaxNative.freeSession(scratch)
