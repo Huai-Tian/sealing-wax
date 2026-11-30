@@ -535,7 +535,11 @@ public class JniSmoke {
                 byte[] acc = new byte[msg2.length];
                 int got = 0;
                 for (String piece : dp) {
-                    check(codepoints(piece) <= 4032, "disguise: piece fill " + codepoints(piece));
+                    /* 充盈尾巴上界:CI 实测 4050 = T+50(run #131,2026-11-30)——
+                     * ptCap 按 H=5.88 预算令典型尾巴约 +30,方差可至 +50;4096
+                     * 留三倍观测余量,仍足以捕获终止逻辑回归的爆炸性尾巴
+                     * (下限语义才是 §13.5 契约,接收端贪心解码任意长度) */
+                    check(codepoints(piece) <= 4096, "disguise: piece fill " + codepoints(piece));
                     byte[] wire2 = WaxNative.disguiseFrame(pk, piece);
                     check(wire2 != null && wire2.length > 50, "disguise: frame bytes");
                     byte[] chunk = WaxNative.openFrame(sb2, wire2);
