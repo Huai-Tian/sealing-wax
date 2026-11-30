@@ -129,8 +129,8 @@ object WaxNative {
     external fun disguiseSeal(p: Long, frame: ByteArray, targetChars: Int,
                               seed: ByteArray?): String
 
-    /** 接收端: 伪装文本 → 数据帧字节(贪心切分 + 重编码)。 */
-    external fun disguiseOpen(p: Long, text: String): ByteArray
+    /** 接收端伪装解码统一走 [disguiseFrame](原 disguiseOpen 与其实现逐字节
+     *  相同,应用只走 disguiseFrame,重复导出面已移除,见开发期残留清点)。 */
 
     /** 配对码族: 定长载荷(邀请 32B / 回复 64B)→ 伪装文本;
      *  extraChars = 充盈字数上限(实际附加 = 均匀 [8, extraChars])。 */

@@ -471,7 +471,7 @@ public class JniSmoke {
             for (int i = 0; i < fr.length; i++) fr[i] = (byte) (i * 17 + 5);
             String t1 = WaxNative.disguiseSeal(pk, fr, 0, null);
             check(t1 != null && !t1.isEmpty(), "disguise: seal natural");
-            check(java.util.Arrays.equals(WaxNative.disguiseOpen(pk, t1), fr),
+            check(java.util.Arrays.equals(WaxNative.disguiseFrame(pk, t1), fr),
                   "disguise: frame roundtrip");
             String t2 = WaxNative.disguiseSeal(pk, fr, 2500, null);
             /* 充盈上浮口径(2026-11 三方审计四轮):终止条件是
@@ -480,7 +480,7 @@ public class JniSmoke {
              * (实测 +13 字),封顶按拖延期产词尾巴放宽 */
             check(codepoints(t2) >= 2500 && codepoints(t2) <= 2532,
                   "disguise: target fill " + codepoints(t2));
-            check(java.util.Arrays.equals(WaxNative.disguiseOpen(pk, t2), fr),
+            check(java.util.Arrays.equals(WaxNative.disguiseFrame(pk, t2), fr),
                   "disguise: target roundtrip");
             byte[] dseed = new byte[16];
             for (int i = 0; i < 16; i++) dseed[i] = (byte) (i * 3 + 1);
@@ -506,7 +506,7 @@ public class JniSmoke {
 
             /* 错误面: 半角/陌生字符 → 全串校验如实 E_FORMAT */
             try {
-                WaxNative.disguiseOpen(pk, "hello");
+                WaxNative.disguiseFrame(pk, "hello");
                 check(false, "disguise: garbage must throw");
             } catch (IllegalStateException e) {
                 check("SWX_E_FORMAT".equals(e.getMessage()),

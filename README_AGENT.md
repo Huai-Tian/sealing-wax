@@ -2197,6 +2197,35 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 开发期残留清点(2026-11-30,四十七轮收敛后所有者指示全面清点"使命
+  已完成的探针/调试代码"):系统扫描九类(日志/打印/TODO 标记/C 层
+  调试输出/调试开关/JNI 面/构建配置/仓库根散件/资源字符串),唯一
+  实质发现:**disguiseOpen JNI 导出**——与 disguiseFrame 实现逐字节
+  相同(同 65536 缓冲+同 swx_disguise_open 调用+同 to_bytes 转换),
+  应用收片只走 disguiseFrame,该导出仅剩 JniSmoke 引用,属开发期
+  重复面,已移除(WaxNative.kt/wax_jni.cpp/jni-smoke 两文件,
+  JniSmoke 三处调用换名 disguiseFrame,行为不变);C 核
+  swx_disguise_open 双路覆盖(disguiseFrame+host test_disguise)
+  不受影响,JNI 攻击面 41→40。其余清点结论:日志/println/
+  printStackTrace 零残留;唯一 TODO 在 vendored ed25519.h(上游
+  注释非本项目代码);C 核零 printf(早期轮次已清,tests/ 目录输出
+  为宿主测试合法);assert 属 vendored BoringSSL 上游;41 导出与
+  41 声明一一对应无死导出;build 配置无调试残留(compose tooling
+  为 debugImplementation 标准预览依赖,不进 release APK);资源
+  无调试字符串;wordMass/blockedMass 等全部有生产调用方
+  (SettingsScreen 屏蔽词预警)。验证:assembleDebug+单测 28/28+
+  javac 编译通过(jni-smoke 双文件),JniSmoke 实跑归 CI host-tests
+  (本地无 bash)。
+  **补记(所有者质疑后深度复核,"旧版过审计、新版须重证")**:两
+  函数体除符号名外 26 行经机械字符串比对逐字符严格相等(非目测);
+  全仓子串扫描零隐藏引用(无反射/字符串路径);wax_jni.cpp 无
+  RegisterNatives(纯名称解析,删无引用导出不影响其余 40 符号);
+  assembleRelease+host ctest 5/5+vectors 字节级哈希一致
+  (41B03213...)全过;JniSmoke 换名三处绑定已存在符号,
+  disguiseFrame 反获双路测试覆盖(本轮 roundtrip+批次 C 全链路),
+  swx_disguise_open 核心双覆盖不变。附带工具链教训:PS5 的 >
+  重定向默认写 UTF-16 毁字节流,二进制级哈希比对须 Start-Process
+  原样重定向(本轮自摆乌龙一次记档,曾误报 vectors 漂移)。
 * 三方审计四十七轮(2026-11-30,基线 f22ada68,2 文件变化全为构建
   链配置,业务码零改动;审计确认四十六轮两项 P3 事务修复复核成立,
   Native 5/5+UBSan 5/5 复跑通过,零高危,用户判断审计收敛):

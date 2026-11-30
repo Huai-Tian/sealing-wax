@@ -843,36 +843,9 @@ Java_sealing_wax_bridge_WaxNative_disguiseSeal(JNIEnv *env, jclass, jlong p,
     return out;
 }
 
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_sealing_wax_bridge_WaxNative_disguiseOpen(JNIEnv *env, jclass, jlong p,
-                                               jstring text)
-{
-    const char *t = env->GetStringUTFChars(text, NULL);
-    uint8_t *frame = NULL;
-    jbyteArray out = NULL;
-    size_t flen = 0;
-    int ret;
-
-    if (t == NULL) {
-        return NULL;
-    }
-    frame = (uint8_t *) malloc(65536);
-    if (frame == NULL) {
-        env->ReleaseStringUTFChars(text, t);
-        throw_swx(env, SWX_E_LEN);
-        return NULL;
-    }
-    ret = swx_disguise_open((const swx_pack *) (intptr_t) p, t, strlen(t),
-                            frame, 65536, &flen);
-    if (ret == SWX_OK) {
-        out = to_bytes(env, frame, flen);
-    } else {
-        throw_swx(env, ret);
-    }
-    free(frame);
-    env->ReleaseStringUTFChars(text, t);
-    return out;
-}
+/* 接收端伪装解码统一走 disguiseFrame:原 disguiseOpen 导出与 disguiseFrame
+ * 的实现逐字节相同(malloc(65536)+swx_disguise_open+to_bytes),应用只走
+ * disguiseFrame,重复导出面已移除(开发期残留清点,四十七轮后)。 */
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_sealing_wax_bridge_WaxNative_disguiseSealPair(JNIEnv *env, jclass,
