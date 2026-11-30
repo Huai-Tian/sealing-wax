@@ -66,7 +66,12 @@ int swx_disguise_seal(const swx_pack *p, const uint8_t *frame, size_t frame_len,
                       uint32_t target_chars, const uint8_t seed[16],
                       char *text_out, size_t text_cap, size_t *text_len);
 
-/* 接收端:伪装文本 → 数据帧字节(贪心切分 + 重编码 + 流头解析)。 */
+/* 接收端:伪装文本 → 数据帧字节(贪心切分 + 重编码 + 流头解析)。
+ * 输入文本长度上限 SWX_DSG_TEXT_MAX(三方审计四十八轮 P4):超长
+ * 输入在解码管线之前入口即拒 SWX_E_LEN,不依赖调用方限额(UI 粘贴
+ * 上限 100k);1MiB = UI 上限的十倍量级余量,合法产物(分片 T 级
+ * 充盈)远在其下。 */
+#define SWX_DSG_TEXT_MAX ((1u << 20))
 int swx_disguise_open(const swx_pack *p, const char *text, size_t text_len,
                       uint8_t *frame_out, size_t frame_cap, size_t *frame_len);
 

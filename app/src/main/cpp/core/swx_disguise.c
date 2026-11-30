@@ -1421,6 +1421,13 @@ int swx_disguise_open(const swx_pack *p, const char *text, size_t text_len,
         text_len == 0) {
         return SWX_E_ARG;
     }
+    /* 入口长度上限(三方审计四十八轮 P4,常量契约见头文件):
+     * 超长文本在流解码分配之前即拒,防未来新调用路径把异常大
+     * 输入拖进解码管线(现行 UI 粘贴上限 100k,合法产物远在
+     * 1MiB 之下);恰在上限的输入照常进解码,由格式校验处置 */
+    if (text_len > SWX_DSG_TEXT_MAX) {
+        return SWX_E_LEN;
+    }
     if ((ret = dsg_open_stream(p, (const uint8_t *) text, text_len,
                                &stream, &stream_len)) != SWX_OK) {
         return ret;

@@ -36,8 +36,8 @@ planned_stack:
   randomness: "仅操作系统 CSPRNG"
   sas: "HKDF(pake_shared,'sas') 拒绝采样 → 均匀 9 位数字(3-3-3);常驻对话屏顶栏(仪表盘,非关卡)"
   transport_mask: "数据帧固定头 38B([0,14)∪[26,50)) XOR HKDF(session_key,'mask'‖nonce);配对帧=无头 SPAKE2 消息,天然不可识别"
-disguise:                                         # 密文语种伪装,§16(批次 B/C + 收录修订 + 文书已入仓;Release 待真机实测后)
-  status: "shipped-awaiting-device-validation"
+disguise:                                         # 密文语种伪装,§16(批次 B/C + 收录修订 + 文书已入仓)
+  status: "device-validated-2026-11-30"          # 所有者真机回归:两种会话的创建/加入/交流/文件收发/长度混淆/分片乱序重组,全程简体中文模式;未覆盖项(取消三场景/新旧互通观感/市场场景)见 §16.11 四十八轮处置条目
   setting: "全局密文语种(关闭=base64,默认;中文);应用级偏好文件=§6 第三类修正案"
   codec: "词元 bigram 算术编码(整数区间,位精确);编码符号=词元,上下文=前一词,零密钥参与"
   pack: "纯公开数据随 APK;zh-simplified(原样收录,2026-11 收录不变量修订)=1.1.0 唯一中文包,LCCC top-30000 词+20 全角标点;K=32 后继+unigram backoff;用户屏蔽词=发送端重掷"
@@ -2197,6 +2197,40 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 三方审计四十八轮(2026-11-30,发版前终审,基线 7dc4986f"sealing-wax-
+  main (2).zip",12 变化文件=0076~0081 全量):**有条件通过,零新漏洞**
+  ——密码学核心/会话/帧/JNI/文件事务修复全部复核成立、伪装重复导出
+  移除被核实、四十七轮 Actions 升级被确认、依赖校验 469 组件 758 件
+  全哈希且窄信任未回归、Wrapper 正确;CTest 5/5+JNI smoke+vectors
+  字节级一致+UBSan/ASan 子集 4/4(审计如实披露 test_disguise 容器
+  超时未计入)。三项处置(所有者裁决):
+  **①P1 伪装真机验收(状态同步)**:审计只见仓库文档 §0 仍标
+  shipped-awaiting-device-validation,看不到所有者仓库外的真机回归;
+  所有者确认实测范围=两种会话的创建/加入/交流/文件收发/长度混淆/
+  分片乱序重组,全程简体中文模式;§0 更新为 device-validated-
+  2026-11-30,未覆盖项如实挂账:取消回程三场景、新旧互通失败观感、
+  市场场景实测(发布前补测或明示豁免,归所有者)。
+  **②P2 暗号输入法披露(均不做)**:所有者裁决=不加界面提示、不试
+  IME_FLAG_NO_PERSONALIZED_LEARNING、不做剪贴板核查,维持内部已
+  接受残余(多语言增熵与安全键盘不可审计的裁决理由已入册);审计
+  自己亦注明 flag 仅请求性、输入法可忽略。
+  **③P4 Native 入口上限(已做)**:swx_disguise_open 入口加
+  SWX_DSG_TEXT_MAX=1MiB 文本长度上限(头文件契约常量;UI 粘贴上限
+  100k 的十倍量级,合法产物远在其下),超长入口即拒 SWX_E_LEN 不入
+  解码管线;测试两态(超限 E_LEN/恰在上限照常进解码由格式校验处置,
+  排他语义非全拒)。
+  APK 级检查(审计要求发布前补齐,本机完成):merged Manifest 无
+  新增暴露面(exported=true 仅 MainActivity+androidx ProfileInstaller
+  标准组件且 DUMP 系统权限守门,FileProvider 均 false,uses-permission
+  仅 androidx 自动注入的动态 receiver 保护权限);16KB 三重满足(ELF
+  LOAD 段 Align=0x4000/.so 未压缩存储/zipalign -c -P 16 全过);发现
+  并消除陈旧产物(旧 APK versionName=1.0 系升版本前构建,已用最终
+  代码重建:versionCode=2/versionName=1.1.0,DEX 审计 PASSED 7956 类
+  Tink 2876 全保留,zipalign 复验过)。KGP 矩阵维持 CI 持续证明、
+  取消专项测试维持无 instrumentation 缝结论、六条协议边界披露
+  维持原文。16KB 设备实机启动待所有者(静态证据已齐)。
+  验证:host ctest 5/5(含新上限两态测试)+vectors 字节级哈希一致+
+  全链 assembleDebug/assembleRelease+单测 28/28+新 APK 三项检查。
 * 批次 D 收尾·真机回归+发布文书(2026-11-30,所有者真机回归完成:
   暗号安全键盘一项发现(已修,见上条)之外"没有发现问题"):①发布
   文书裁决(所有者同日):CHANGELOG 不入仓、release note 由所有者

@@ -286,6 +286,19 @@ int main(void)
               == SWX_E_FORMAT);   /* 半角/陌生字符: 全串校验如实失败 */
         CHECK(swx_disguise_open(p, "，。", 6, back, sizeof back, &flen)
               != SWX_OK);         /* 词内符号无法解出合法流(容许 E_FORMAT) */
+        /* 输入长度上限(三方审计四十八轮 P4):1MiB 之上入口即拒
+         * E_LEN 不入解码管线;恰在上限的输入照常进解码,由格式
+         * 校验如实拒绝(门是排他语义非全拒) */
+        {
+            uint8_t *big = (uint8_t *) malloc(SWX_DSG_TEXT_MAX + 2);
+            CHECK(big != NULL);
+            memset(big, 'x', SWX_DSG_TEXT_MAX + 1);
+            CHECK(swx_disguise_open(p, (const char *) big, SWX_DSG_TEXT_MAX + 1,
+                                    back, sizeof back, &flen) == SWX_E_LEN);
+            CHECK(swx_disguise_open(p, (const char *) big, SWX_DSG_TEXT_MAX,
+                                    back, sizeof back, &flen) != SWX_E_LEN);
+            free(big);
+        }
         CHECK(swx_pack_load(pack, pack_len, &q) == SWX_OK);
         swx_pack_free(q);
     }
