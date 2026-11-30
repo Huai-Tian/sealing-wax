@@ -756,6 +756,12 @@ static int seal_text_int(swx_session *s,
     ret = SWX_OK;
 
 out:
+    /* 明文片用毕即清(三方审计三十八轮):piece 持用户文本明文——
+     *  sodium_free 在守护页未启用的构建(见 libsodium CMake 宏)
+     *  退化为普通 free 不擦内容;守护态下亦走 munmap 不擦物理页。
+     *  显式清零两态通吃;成功/失败共用此出口,一次清零覆盖全部
+     *  迭代残留(前几片的明文字节在 seg 之外仍驻留) */
+    sodium_memzero(piece, SWX_MAX_PT_PIECE);
     sodium_free(piece);
     return ret;
 }
@@ -1238,6 +1244,10 @@ int swx_file_seal_chunk(swx_file_sealer *se,
         se->fed += data_len;
         se->emitted++;
     }
+    /* 明文块用毕即清(三方审计三十八轮):pt 持文件内容与首片元数据
+     *  (文件名明文 JSON),同 seal_text_int 的清零理由;成功/失败
+     *  共用此出口 */
+    sodium_memzero(pt, se->chunk_size);
     sodium_free(pt);
     return ret;
 }

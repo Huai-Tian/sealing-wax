@@ -2189,6 +2189,58 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 三方审计三十八轮(2026-11-30,基线含三十七轮修复,审计方实跑
+  CTest 5/5 + UBSan 5/5,零旧快照误报;四项发现全处置):
+  **①libsodium 守护分配未启用(P1,属实已修,本轮最重要)**:vendored
+  CMakeLists 仅设 CONFIGURED=1、可选宏全默认关——非 Windows 构建的
+  sodium_malloc/free 静默退化为普通 malloc/free,无守护页/canary/
+  mlock,而文档一直描述守护分配器;Windows host 走 WINAPI_DESKTOP
+  天然有保护(host 测试全绿掩盖了缺口),漏洞恰在 Android 产物。
+  修复=链接期功能检测(CheckFunctionExists/CheckIncludeFile,每构建
+  树独立跑,非手工开宏,正合审计要求):HAVE_SYS_MMAN_H/MMAP/
+  MPROTECT/MADVISE/MLOCK/SYSCONF/POSIX_MEMALIGN 七宏,仅 Android
+  (非 WIN32)分支启用,host/JniSmoke 的 WIN32 路径零变化。产物级
+  验证:四 ABI CMakeCache 7/7 宏全检出,build.ninja 的 utils.c
+  DEFINES 携带全部 -DHAVE_*,llvm-nm 符号级确认 utils.c.o 引用
+  mmap/mprotect/mlock/munlock/madvise/sysconf 且**零 malloc/free
+  引用**(退化路径在 Android 产物中彻底消失)。mlock 的
+  RLIMIT_MEMLOCK 失败被上游显式容忍(not a hard error),不破坏
+  分配。
+  **②明文释放前未清零(P1,属实已修)**:seal_text_int 的 piece
+  (用户文本明文)与 swx_file_seal_chunk 的 pt(文件内容+首片元数据
+  含文件名明文)释放前无清零——sodium_free 守护态走 munmap 不擦
+  物理页、退化态走 free 完全不擦,两种构建均残留;补 sodium_memzero
+  于成功/失败共用出口(一次清零覆盖前几片迭代残留)。同类型排查:
+  reasm/session_wipe/file_seal_free 均已有清零纪律,审计点名的
+  正是仅剩两处。
+  **③首建目录父链屏障跳过(P2,属实已修)**:保存序先写计数器,
+  会话目录由 writeCountersAt 的 mkdirs 首建——writeEnvelope 的
+  freshDir=!exists 探测随后恒为否,sessions/ 父目录 fsync 被
+  跳过(AUDIT-13 措施的跨函数漏洞),新目录项无断电保证,保存完成
+  后断电整个会话消失;writeCountersAt 补 freshDir 探测:首建时
+  fsync 父(sessions/,持久化 <id> 目录项)+祖父(filesDir/,持久化
+  sessions/ 目录项;不探测是否本轮新建——读列表等路径也可能先建
+  sessions/,探测有漏网,无条件两个 fsync),尽力而为失败不阻断,
+  对齐 writeEnvelope freshDir 语义。
+  **④删除缺目录同步(P2,属实已修)**:deleteSessionAt 信封斩后
+  无 fsync——返回成功≠删除已持久化,断电幽灵复活;补:信封斩后
+  fsync 会话目录(把"已删"钉死为持久事实,此后断电丢后续清理=
+  孤儿态,启动清扫兜底;同步失败+断电=整目录复活,一致态可重删,
+  两方向都安全),目录树删后 fsync 父目录;syncDir 注入参数与
+  del/delTree 对齐,JVM 用例 25→26(deleteSyncsSessionDirThen
+  Parent 钉调用顺序)。
+  **⑤计数器 fsync 窗口(既有入册,维持)**:审计自认"项目已列为
+  已接受残余",重申窗口可覆盖大文件全程——维持十二轮 AUDIT-21
+  待同步标记裁决;审计建议的"预支未持久化前禁止发送"会把极罕见的
+  fsync 失败(磁盘级故障)升级为可用性阻断,待同步标记+下次写入
+  重试已是同等安全的既有方案。
+  **⑥取证边界明示(入册)**:File.delete=逻辑删除,闪存磨损均衡下
+  无密码学销毁保证,被删数据块可能被取证恢复——与"删除"按钮的
+  用户语义区分,属 §14 设备掌控级边界同族,如实声明不承诺擦除。
+  审计正面确认如实入册:SPAKE2/HKDF/AEAD/帧/计数器/重组/容器/
+  JNI 边界全复核通过,零密码学新发现。验证:host CTest 5/5、
+  assembleDebug 四 ABI、testDebugUnitTest 26/26、Android 产物
+  宏+符号双验证、vectors MATCH、JniSmoke ALL PASSED
 * 三方审计三十七轮(2026-11-30,基线含三十六轮修复——审计明确
   引用"total/chunk 关系在公共解析层检查",快照已同步,零旧快照
   误报;审计方实跑 CTest 5/5 + ASan/UBSan 5/5 + JNI 冒烟全过,

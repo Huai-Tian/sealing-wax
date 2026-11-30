@@ -337,6 +337,24 @@ class PersistenceReplyLedgerTest {
     }
 
     @Test
+    fun deleteSyncsSessionDirThenParent() {
+        /* 三十八轮:删除的目录项持久化——信封斩后同步会话目录
+         *  (钉死"已删"事实,断电后丢后续清理=孤儿态,启动清扫兜底),
+         *  目录树删后同步父目录(否则返回成功≠删除已持久化,
+         *  重启幽灵复活);注入记录调用顺序 */
+        val d = dir()
+        File(d, "envelope").writeBytes(byteArrayOf(1))
+        val calls = mutableListOf<File>()
+        val ok = Persistence.deleteSessionAt(
+            d,
+            syncDir = { f -> calls.add(f); true },
+        )
+        assertTrue(ok)
+        assertEquals(listOf(d, d.parentFile!!), calls)
+        d.deleteRecursively()
+    }
+
+    @Test
     fun envelopeDeleteFailureKeepsEverything() {
         /* 二十轮 AUDIT-58:信封删失败立即整体返回 false(十二轮
          *  AUDIT-23 可重试语义),后续任何删除都不发生 */

@@ -259,12 +259,25 @@ object Persistence {
         dir: File,
         del: (File) -> Boolean = { it.delete() },
         delTree: (File) -> Boolean = { it.deleteRecursively() },
+        syncDir: (File) -> Boolean = ::fsyncDir,
     ): Boolean {
         val env = File(dir, "envelope")
         if (env.exists() && !del(env)) return false
+        /* 信封删除目录项持久化(三方审计三十八轮):先斩信封后同步
+         *  会话目录,把"信封已删"钉死为持久事实——此后断电丢掉
+         *  后续清理,残留是孤儿态(无信封,列表不可见,启动清扫
+         *  兜底);同步失败+断电丢信封删除=整目录原样复活(一致
+         *  态,用户可重删)。两个方向都安全,但无 fsync 时
+         *  deleteSession 返回成功≠删除已持久化,重启可能幽灵复活;
+         *  尽力而为,失败不阻断清理(JVM 无 Os 时安全降级) */
+        syncDir(dir)
         del(File(dir, "summary"))    /* 摘要锚点尽力斩:失败与递归清理同残余级 */
         forgetRepliesAt(dir)
         delTree(dir)
+        /* 会话目录删除后的父目录同步(三十八轮):目录项删除也要
+         *  fsync 才有断电保证,否则 deleteSession 返回成功≠删除
+         *  已持久化,重启幽灵复活;尽力而为 */
+        dir.parentFile?.let(syncDir)
         return true
     }
 
@@ -391,6 +404,16 @@ object Persistence {
         recvHwm: Long,
         syncDir: (File) -> Boolean = ::fsyncDir,
     ) {
+        /* 首建目录的父链屏障(三方审计三十八轮):保存序先写计数器,
+         *  会话目录由这里的 mkdirs 首建——writeEnvelope 的
+         *  freshDir=!exists 探测随后恒为否,sessions/ 的 fsync 曾被
+         *  跳过,新目录项无断电保证(保存完成后断电,重启新会话
+         *  整个消失)。首建时在此补链:父目录(sessions/,含 <id>
+         *  目录项)+祖父(filesDir,含 sessions/ 目录项;不探测
+         *  sessions/ 是否本轮新建——首启动的读列表等路径也可能先
+         *  建它,探测有漏网;建会话是低频事件,无条件补两个 fsync)。
+         *  尽力而为,失败回到既有 pendingDirSync 残余同级 */
+        val freshDir = !dir.exists()
         dir.mkdirs()
         val b = ByteBuffer.allocate(16).putLong(sendNext).putLong(recvHwm).array()
         val tmp = File(dir, "counters.tmp")
@@ -408,6 +431,10 @@ object Persistence {
         }
         /* 目录 fsync(十二轮 AUDIT-21):失败进待同步标记,不再静默 */
         if (syncDir(dir)) pendingDirSync.remove(dir.path) else pendingDirSync.add(dir.path)
+        if (freshDir) {
+            dir.parentFile?.let(::fsyncDir)
+            dir.parentFile?.parentFile?.let(::fsyncDir)
+        }
     }
 
     /** 目录 fsync 持久化屏障(REC-01 首用,八轮 SWX-AUDIT-16 提共用):
