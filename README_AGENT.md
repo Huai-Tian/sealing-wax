@@ -2226,6 +2226,15 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   (网络可达已验证),升级时注意 --gradle-distribution-sha256-sum
   参数(现有 properties 带 SHA 校验,wrapper 任务拒绝无 SHA 覆写,
   过程记录备所有者参考)。
+  **升级闭环(2026-11-30,所有者提交 dab1044)**:properties 双行
+  更新(URL→腾讯镜像 9.9.3;SHA→官方权威值 4f2135b7...——镜像
+  文件经 gradle.org/release-checksums 比对为官方原件,用户首验
+  失败系旧 9.6.0 SHA 未同步换,非篡改);本仓对齐远端后全链重验:
+  Gradle 9.9.3 全量构建 SUCCESSFUL(51 任务全新执行,配置缓存
+  重建)、testDebugUnitTest 28/28、--warning-mode all 无弃用
+  警告(审计担心的 KGP 2.4.21 超矩阵兼容性未现异常);本仓 main
+  已 reset 对齐远端权威历史(内容 diff 仅 Gradle 双行,零丢失)。
+  Release DEX 审计随批次 D。
   **③README 在线猜测表述(P3 文档,已修)**:"PAKE forces every
   guess to happen online"未区分普通配对与公共门——补例外段:
   普通一次性配对在线猜测保证成立;公共门静态邀请码由种子确定性
