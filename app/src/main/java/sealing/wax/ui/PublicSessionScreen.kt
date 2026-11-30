@@ -53,6 +53,11 @@ import sealing.wax.SessionManager
  *  会话并直接进对话(SAS 顶栏常驻),幕后再武装由下次打开完成;暗号错
  *  则如实报错,3ee0222 回滚令武装原地再战。退出(返回/系统返回)由
  *  MainActivity 焚毁武装——门禁运行时零驻留状态。 */
+/** 客户回复码输入上限(三方审计三十七轮,同 PairingScreen
+ *  CODE_MAX_CHARS 的 autofill 物理边界理由):base64 回复码 88 字符,
+ *  伪装形态 ≤1024 恰为 undressPair 上限 */
+private const val REPLY_MAX_CHARS = 1024
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PublicSessionScreen(
@@ -162,7 +167,7 @@ fun PublicSessionScreen(
                 )
                 OutlinedTextField(
                     value = reply,
-                    onValueChange = { reply = it },
+                    onValueChange = { if (it.length <= REPLY_MAX_CHARS) reply = it },
                     modifier = Modifier.fillMaxWidth(),
                     /* 提示即「回复码」(文案修正):字段上下文自明,
                      * 与加入会话屏的码卡标题同串(pair_reply_code) */

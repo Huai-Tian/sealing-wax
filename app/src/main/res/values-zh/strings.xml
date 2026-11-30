@@ -52,6 +52,10 @@
     <string name="public_switch">公共会话</string>
     <string name="public_unnamed">未命名公共会话</string>
     <string name="public_name_label">名称</string>
+    <!-- 三方审计三十七轮:公共门高熵暗号提示(wire-spec §4 残余的界面
+         对齐)——种子泄露时静态邀请码可离线验证候选暗号,低熵共同记忆
+         不适用于公共门 -->
+    <string name="public_secret_hint">请使用长而随机的高强度暗号。公共会话的静态邀请码在门种子泄露时可用于离线验证候选暗号,短词、生日等易猜内容在此不安全。</string>
     <string name="public_create_btn">创建公共会话</string>
     <string name="public_static_code">静态邀请码</string>
     <string name="pair_reply_mismatch">暗号不一致</string>

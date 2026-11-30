@@ -171,6 +171,11 @@ fun CodeCard(
     }
 }
 
+/** 会话名输入上限(三方审计三十七轮,同 PairingScreen NAME_MAX_CHARS
+ *  理由):名称进摘要与信封,64 字符足够命名,防超大粘贴进 autofill
+ *  上报与信封体积 */
+private const val NAME_MAX_CHARS = 64
+
 /** 重命名会话弹窗(§5):首页长按与对话屏点标题共用。命名的对象是
  *  会话(一把钥匙),不是联系人。空名不确认。 */
 @Composable
@@ -187,7 +192,7 @@ fun RenameSessionDialog(
             Column {
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = { if (it.length <= NAME_MAX_CHARS) name = it },
                     singleLine = true,
                 )
             }

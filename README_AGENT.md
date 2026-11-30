@@ -2189,6 +2189,40 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 三方审计三十七轮(2026-11-30,基线含三十六轮修复——审计明确
+  引用"total/chunk 关系在公共解析层检查",快照已同步,零旧快照
+  误报;审计方实跑 CTest 5/5 + ASan/UBSan 5/5 + JNI 冒烟全过,
+  GCC 静态分析一处"资源泄漏"自鉴别为调用者统一释放的误报;
+  未确认任何新的密码学/原生层漏洞,两项应用层发现全处置):
+  **①暗号明文显示(P2,已修)**:FLAG_SECURE 只拦截图/录屏/任务
+  预览,不改变输入框形态——两屏暗号框(新建/加入)此前普通明文
+  显示且输入法无密码提示(联想/个性化学习可触及);补
+  PasswordVisualTransformation + KeyboardType.Password +
+  autoCorrectEnabled=false(SecretKeyboard 统一收口);配对成功
+  即清暗号串(completeInvite onSuccess/公共创建成功/进入对话
+  按钮三处;不可变 String 本体待 GC,引用先断;goBackToForm
+  "改暗号重新生成回复码"重试闭环保留暗号,不受影响)。
+  **②配对输入无长度限制(P3,已修)**:同 ChatScreen
+  INPUT_CHAR_LIMIT 的 autofill 物理边界(超大粘贴经 Binder 上报
+  系统 autofill 服务,TransactionTooLargeException;Kotlin 层先建
+  大字符串副本),而 native 检查(SWX_PAIR_SECRET_MAX=256、
+  undressPair 1024)都在转换/解码之后,护不到输入阶段——暗号按
+  UTF-8 字节数 ≤256(与核心层对齐,约 85 汉字,按字节防多字节
+  歧义)、邀请/回复码 1024 字符(base64 邀请 44/回复 88,伪装
+  形态恰为 undressPair 上限)、门名 64(RenameSessionDialog
+  审计未点名但同类,一并收口;超限不进状态,拒绝粘贴)。
+  **③公共门高熵暗号提示(审计建议,已做)**:公共态创建界面
+  supportingText 换 public_secret_hint——种子泄露时静态邀请码可
+  离线验证候选暗号,公共门不适用低熵共同记忆(wire-spec §4 既披露
+  残余,界面对齐明示)。
+  **台账无界增长+读取 fail-open**:维持 wire-spec §11/§13 既有
+  披露(审计自查自证非新发现,不入缺陷)。审计正面确认如实入册:
+  SPAKE2/HKDF/AEAD/帧/计数器/高水位/乱序重组/A0→B→A1/文件容器
+  (尺寸一致/分片一致/末片填充/两段交付)/Manifest/FileProvider/
+  备份/Tink 信封/删除锚点/fromJson 失败清理全部复核通过;审计方
+  总结"原生协议核心、文件处理和持久化设计表现出相当高的工程
+  严谨度"。验证:assembleDebug、testDebugUnitTest 25/25(纯 UI
+  改动,C 核零触碰,host/vectors/JniSmoke 不涉)
 * 三方审计三十六轮(2026-11-30,基线 zip 与三十五轮同 SHA-256
   (ba0e9a5f)——审计方未更新快照,Base64 溢出饱和与 create 角色校验
   两项为旧快照误报(均 301099c 已修,审计引用旧代码);本轮审计方

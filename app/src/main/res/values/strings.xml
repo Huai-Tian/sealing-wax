@@ -54,6 +54,10 @@
     <string name="public_switch">Public session</string>
     <string name="public_unnamed">Unnamed public session</string>
     <string name="public_name_label">Name</string>
+    <!-- 三方审计三十七轮:公共门高熵暗号提示(wire-spec §4 残余的界面
+         对齐)——种子泄露时静态邀请码可离线验证候选暗号,低熵共同记忆
+         不适用于公共门 -->
+    <string name="public_secret_hint">Use a long, random, high-entropy passphrase. A public session\'s static invite code allows offline guessing of weak passphrases if the gate seed ever leaks; short words or birthdays are not safe here.</string>
     <string name="public_create_btn">Create public session</string>
     <string name="public_static_code">Static invite code</string>
     <string name="pair_reply_mismatch">Passphrase mismatch</string>

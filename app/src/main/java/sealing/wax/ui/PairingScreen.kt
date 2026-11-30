@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -50,12 +51,36 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sealing.wax.R
 import sealing.wax.LangPacks
 import sealing.wax.SessionManager
+
+/** 配对输入前置上限(三方审计三十七轮):Compose 语义树每次文本变化
+ *  都把输入框全文经 Binder 上报系统 autofill 服务,超大粘贴在 Kotlin
+ *  层即先建大字符串副本,超 parcel 上限 TransactionTooLargeException
+ *  (同 ChatScreen INPUT_CHAR_LIMIT 的物理边界);native 层检查
+ *  (SWX_PAIR_SECRET_MAX=256、undressPair 1024)都在解码/转换之后,
+ *  不能保护输入阶段。暗号按 UTF-8 字节数限(256B ≈ 85 个汉字,与
+ *  核心层对齐;按字节而非字符数,防多字节歧义);邀请/回复码 1024
+ *  字符(base64 邀请码 44、回复码 88,伪装形态恰为 undressPair 的
+ *  1024 上限);门名 64(名称进摘要与信封,短命名足够)。 */
+private const val SECRET_MAX_BYTES = 256
+private const val CODE_MAX_CHARS = 1024
+private const val NAME_MAX_CHARS = 64
+
+/** 暗号输入框密码模式(三十七轮):FLAG_SECURE 只拦截图/录屏/任务
+ *  预览,不改变输入框形态;此前暗号明文显示且输入法无密码提示,
+ *  联想/个性化学习均可触及。此处统一收口(密码视觉变换 + 密码键盘
+ *  + 关联想)。 */
+private val SecretKeyboard = KeyboardOptions(
+    keyboardType = KeyboardType.Password,
+    autoCorrectEnabled = false,
+)
 
 /** 配对两屏(§5,PAKE 化):发起方(暗号→邀请码→粘回复→直接进对话)、
  *  接收方(粘邀请→同一暗号→回复码→直接进对话)。SAS 不再有独立确认页:
@@ -98,7 +123,12 @@ fun NewSessionScreen(
                 SessionManager.completeInvite(t)
             }
         }
-            .onSuccess { onPaired() }
+            /* 暗号串及时清空(三十七轮):配对完成即弃,减少明文暗号在
+             *  Compose 状态的驻留面;不可变 String 本体待 GC,引用先断 */
+            .onSuccess {
+                secret = ""
+                onPaired()
+            }
             .onFailure { e ->
                 error = when (e.message) {
                     "SWX_E_CRYPTO" -> context.getString(R.string.pair_reply_mismatch)
@@ -154,7 +184,7 @@ fun NewSessionScreen(
                 if (publicMode) {
                     OutlinedTextField(
                         value = name,
-                        onValueChange = { name = it },
+                        onValueChange = { if (it.length <= NAME_MAX_CHARS) name = it },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text(stringResource(R.string.public_name_label)) },
                         singleLine = true,
@@ -163,11 +193,27 @@ fun NewSessionScreen(
                 }
                 OutlinedTextField(
                     value = secret,
-                    onValueChange = { secret = it },
+                    onValueChange = {
+                        if (it.toByteArray(Charsets.UTF_8).size <= SECRET_MAX_BYTES) {
+                            secret = it
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.pair_secret_label)) },
-                    supportingText = { Text(stringResource(R.string.pair_secret_hint)) },
+                    /* 公共态提示高熵要求(三十七轮):静态邀请码 + 种子
+                     *  泄露可离线验证候选暗号,公共门不适用低熵共同
+                     *  记忆(wire-spec §4 已披露,界面对齐明示) */
+                    supportingText = {
+                        Text(
+                            stringResource(
+                                if (publicMode) R.string.public_secret_hint
+                                else R.string.pair_secret_hint,
+                            ),
+                        )
+                    },
                     singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = SecretKeyboard,
                     trailingIcon = { ClearFieldIcon(secret) { secret = "" } },
                 )
                 Row(
@@ -190,6 +236,7 @@ fun NewSessionScreen(
                             val sec = secret.toByteArray(Charsets.UTF_8)
                             try {
                                 SessionManager.createPublicSession(name, sec)
+                                secret = ""
                                 onPublicCreated()
                             } catch (e: Exception) {
                                 error = SessionManager.stableError(
@@ -251,7 +298,7 @@ fun NewSessionScreen(
                 )
                 OutlinedTextField(
                     value = reply,
-                    onValueChange = { reply = it },
+                    onValueChange = { if (it.length <= CODE_MAX_CHARS) reply = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.pair_reply_label)) },
                     singleLine = true,
@@ -335,7 +382,7 @@ fun JoinSessionScreen(
                 )
                 OutlinedTextField(
                     value = invite,
-                    onValueChange = { invite = it },
+                    onValueChange = { if (it.length <= CODE_MAX_CHARS) invite = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.pair_invite_code)) },
                     singleLine = true,
@@ -343,10 +390,16 @@ fun JoinSessionScreen(
                 )
                 OutlinedTextField(
                     value = secret,
-                    onValueChange = { secret = it },
+                    onValueChange = {
+                        if (it.toByteArray(Charsets.UTF_8).size <= SECRET_MAX_BYTES) {
+                            secret = it
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.pair_secret_label)) },
                     singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = SecretKeyboard,
                     trailingIcon = { ClearFieldIcon(secret) { secret = "" } },
                 )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -391,7 +444,16 @@ fun JoinSessionScreen(
                         }
                     },
                 )
-                Button(onClick = onJoined, modifier = Modifier.fillMaxWidth()) {
+                /* 暗号串及时清空(三十七轮):进入对话=加入流程定局,
+                 *  此后才清;goBackToForm 的"改暗号重新生成回复码"
+                 *  重试闭环(暗号保留)不受影响 */
+                Button(
+                    onClick = {
+                        secret = ""
+                        onJoined()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Text(stringResource(R.string.pair_enter_chat))
                 }
             }
