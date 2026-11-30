@@ -2197,6 +2197,22 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* CI 排障(2026-11-30,远端 df6085b 两工作流三任务全红于 Gradle 构建步
+  且"红了很久"=自校验元数据上线起):根因=verification-metadata
+  在 Windows 生成,aapt2 只录了 windows 平台构件,Linux runner
+  解析 aapt2-...-linux.jar 时无校验和(四十五轮 aapt2 detached
+  坑的跨平台面)。本地 --refresh-dependencies 全链复现通过
+  (Windows 条目齐,掩住缺口),故以探针(configuration 显式
+  classifier=linux)复现:补录前失败、补录后 PROBE OK。
+  linux 条目哈希双源交叉验证(dl.google.com 与腾讯镜像逐字一致,
+  fa1014cb...),origin 字段如实标注手工来源。教训入册:**平台
+  专属构件必须按目标平台补录**(校验和生成只覆盖本机平台:
+  CI=linux 已录,开发机=windows 原有,osx 未录待出现 mac 贡献者
+  再加)。附带发现:patch 流程缺口=两笔纯台账提交未生成 patch,
+  用户侧 README 缺上下文令 0074 无法 am(此即"无法am"根因);
+  0075 起改从远端树生成交敛 patch(javadoc 信任+linux 校验和+
+  台账全量一并),两侧内容自此收敛,后续 patch 不再有上下文缺口。
+  验证:探针 PROBE OK+普通模式 assembleDebug+单测 28/28。
 * 三方审计四十六轮(2026-11-30,基线 f733bf3e,8 个变化文件全为
   构建链配置、业务码零改动——审计对未变更代码全量复审揪出两项
   既存文件事务缺陷;四十五轮 Wrapper JAR/发行包 SHA/依赖校验
@@ -2266,14 +2282,44 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   help 任务生成漏 aapt2 detached 配置,按完整构建任务重生成补齐);
   校验模式全链绿:assembleDebug+assembleRelease(58 任务全新执行)
   +单测 28/28——依赖解析全部对 SHA 清单核验,Maven 镜像投毒
-  路径关闭。**sources jar 例外(所有者真机 IDE sync 实测反馈)**:
+  路径关闭。**sources jar 例外(所有者真机 IDE sync 实测反馈,两轮修复)**:
   元数据上线即在其机器暴露 106 个 -sources.jar 校验失败
   (detachedConfiguration3=Android Studio sync 的源码解析配置;
   CLI 构建从不下载 sources 故无法枚举,IDE 显示用的源码包与
-  构建产物无关)——按官方 trusted-artifacts 机制按 classifier
-  信任(不进编译/运行 classpath、不打包进 APK,信任面=IDE 文本
-  显示;逐个枚举 106+ 校验和的替代方案被否:未来 IDE sync 拉
-  新源码包仍会炸,枚举永远追不上)。CI 不受影响(纯 CLI)。
+  构建产物无关)。第一版按 classifier 信任无效,追查出三个叠加
+  真相:①trust 元素根本没有 classifier 属性(发行版内置 XSD
+  实证:信任坐标仅 group/name/version/regex/file,写了被静默
+  忽略);②file 模式必须加 regex="true",否则按字面量匹配
+  永不命中,最终写法 file=".*-sources[.]jar" regex="true"
+  (与 Android 官方 dependency-verification 文档同款);③校验
+  结果被 Gradle 缓存,改规则后必须 --refresh-dependencies 才
+  重验(第一版本地探针"通过"是假阴性,真机两轮失败同因)。
+  附带两个重生成陷阱入册:--write-verification-metadata 会改写
+  既有 trust 规则(窄规则被改写为 file=".*" 全通配,重生成后
+  必须 diff 核对 trust 段)且顺带记录探针拉的 sources 校验和
+  (需清理残留)。信任面论证:仅匹配文件名以 -sources.jar 结尾
+  的件,不进编译/运行 classpath、不打包进 APK,信任面=IDE
+  文本显示(逐个枚举 106+ 校验和的替代方案被否:未来 IDE sync
+  拉新源码包仍会炸,枚举永远追不上)。顺带补全刷新后暴露的
+  8 件 BOM 元数据校验和(guava-parent/bc-jdk18on-bom.module/
+  junit-bom 两版 module/kotlin-gradle-plugins-bom 2.2.10/
+  kotlinx-coroutines-bom 1.8.0+1.8.1)。CI 不受影响(纯 CLI)。
+  本段验证:探针带 --refresh-dependencies PROBE OK(规则真实
+  生效)+普通模式 assembleDebug+单测 28/28。**补记(第三轮真机
+  反馈)**:106 件 sources jar 全过(信任规则实测生效),暴露最后
+  一件:IDE 从 Gradle custom 仓库拉 gradle-9.9.3-src.zip
+  (gradle:gradle 组件,IDE 浏览 Gradle 源码用,非 -sources.jar
+  命名故原规则未罩住),补 trust group=gradle name=gradle
+  regex=true 规则(Android 官方 dependency-verification 文档
+  同款条目);发行版本体完整性由 wrapper distributionSha256Sum
+  独立保护,src.zip 信任面与 sources jar 同级=IDE 文本显示。
+  **再补记(第四轮真机反馈)**:androidTest classpath 又暴露 8 件
+  -javadoc.jar(同族第三子类)——至此收口为 Android 官方文档的
+  完整三件套:.*-sources[.]jar + .*-javadoc[.]jar + gradle:gradle
+  组件规则,覆盖 IDE 文档附件的全部类别(sources/javadoc/发行版
+  源码),后续 sync 不应再冒出该族新成员;CLI 构建永不拉取这些
+  件,枚举校验和不可能,信任面=IDE 文本显示是官方文档背书的
+  稳态。
   **Release DEX 审计本机补跑 PASSED**(7920 类,Tink
   2876 类 R8 保留确认;批次 D 的"Release DEX 审计"项提前闭环,
   dexdump 本机 PATH 定位后直跑)。
