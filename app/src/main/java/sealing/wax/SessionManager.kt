@@ -873,6 +873,16 @@ object SessionManager {
         recordLedger(e)
     }
 
+    /** 发送提交(三方审计四十六轮发现一,与接收侧 [commitFile] 对称):
+     *  sealFile 只加密并返回待提交 entry,调用方待输入/输出流全部
+     *  关闭后才调用本函数——计数器持久化检查成功 + 账本入账同点,
+     *  此前 recordLedger 在 use 块内执行,外层 close() 失败会删
+     *  .swx 而历史已入账 */
+    internal fun commitSentFile(e: LedgerEntry) {
+        ensurePrepaid()
+        recordLedger(e)
+    }
+
     /** True when this exact .swx byte stream was already received (either
      *  ledger) — a re-import then decrypts and exports again but adds no
      *  second history entry. */
@@ -967,7 +977,9 @@ object SessionManager {
 
     /**
      * Streams [input] into a sealed .swx at [out], hashing the container as
-     * it is written. Returns the ledger entry to record.
+     * it is written. Returns the pending ledger entry to commit AFTER both
+     * streams have been closed by the caller (via [commitSentFile]); does
+     * NOT record the ledger itself.
      */
     fun sealFile(
         input: InputStream,
@@ -1058,8 +1070,10 @@ object SessionManager {
         val counter = WaxNative.lastFrame(handle)[0]
         val entry = LedgerEntry(meta.name, hash, fp, meta.size, DIR_SENT, counter,
                                 System.currentTimeMillis())
-        recordLedger(entry)
-        ensurePrepaid()
+        /* 待提交返回(三方审计四十六轮发现一):不再在此入账——
+         * recordLedger/ensurePrepaid 移交 commitSentFile,由调用方
+         * 在两个流都安全关闭后调用,提交点与 decryptSwx 的
+         * FileDeliver 携带式同一事务语义 */
         return entry
     }
 

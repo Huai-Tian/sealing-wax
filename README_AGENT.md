@@ -2197,6 +2197,44 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 三方审计四十六轮(2026-11-30,基线 f733bf3e,8 个变化文件全为
+  构建链配置、业务码零改动——审计对未变更代码全量复审揪出两项
+  既存文件事务缺陷;四十五轮 Wrapper JAR/发行包 SHA/依赖校验
+  三项供应链复审全过,ASan 5/5 补齐上轮欠账):
+  **①发送文件账本早于流关闭与预支持久化(P3,已修)**:sealFile
+  内 recordLedger 在调用方 use 块内执行(输出流未 close)、且
+  先于 ensurePrepaid——外层 close() 抛错或预支落盘失败时,
+  .swx 被错误清理而历史已入账。修法与四十一/四十三/四十四轮
+  接收侧携带式对称:sealFile 只加密返回待提交 entry,新增
+  commitSentFile(ensurePrepaid 成功+入账同点),调用方在
+  输入/输出流全部关闭后于 sessionDispatcher 内提交。
+  **②withContext 取消回程撤销已提交交付(P3,已修)**:协程在
+  回程恢复点抛 CancellationException(kotlinx 取消及时性保证),
+  两条文件路径的 catch(Exception) 把它当普通失败:发送删已
+  封缄 .swx、接收删已导出用户目标,账本却已提交。修法=明确
+  事务完成状态(committed/delivered 标志,sessionDispatcher
+  块内提交点置位)+两级 catch 拆分 CancellationException(如实
+  传播,不弹失败 Toast),清理动作统一加未完成守卫;块内无
+  挂起点,取消只能落在回程,标志先于恢复检查置位,无竞态。
+  审计建议的专项测试(注入取消时序)在无 instrumentation 下
+  不可达(UI 协程竞态无单测缝),记入真机回归清单(发送/
+  接收/中途旋转三场景)。
+  **③CodeQL 辅助 Action SHA 固定(P4,已做)**:codeql.yml 的
+  checkout/setup-java/setup-gradle 三处 @v4 改完整 SHA(与
+  ci.yml 四十五轮同款加固+对照表注释);codeql-action 本体按
+  GitHub 官方建议保留主版本标签(自动获取该大版查询包更新,
+  不机械固定);顺带修头部注释 Gradle 9.6→9.9.3 过期表述。
+  **④CI 注释用例计数过期(P4,已做)**:ci.yml 注释 24→28
+  (三十四轮立注释后历轮增用例未同步)。
+  维持项(审计同判):Lifecycle 2.11.1/Compose BOM 2026.11.01
+  (后者需 compileSdk 37.1,与前者同归批次 D 依赖巡检一起动)、
+  KGP/AGP/Gradle 超官方矩阵持续验证(每次升级后真机回归)、
+  静态分析噪声(SPAKE2 dead-store/伪装空指针提示,审计已核
+  不可达)留观察暂不清理(动 C 核需全套 host/vectors 回归,
+  噪声不影响告警可见性为由推后,与审计"避免淹没真新告警"
+  建议反向权衡记档)。
+  验证:assembleDebug+单测 28/28(纯 Kotlin/CI 改动,C 核
+  零触碰,host/vectors/JniSmoke 不涉)。
 * 三方审计四十五轮(2026-11-30,第三版复审:基线含四十四轮修复+
   Gradle 升级,前三项复审全过——大文件提交时序("提交边界放到正确
   位置")/README 说明/Gradle 升级(审计独立核对官方 checksums 页

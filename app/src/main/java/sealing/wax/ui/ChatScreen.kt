@@ -81,6 +81,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -209,19 +210,30 @@ fun ChatScreen(
                  * cache/share;展示名走加密元数据,暂存文件名与应用
                  * 文件名解耦,FileProvider 分享照常 */
                 val outFile = File.createTempFile("send-", ".swx", SessionManager.shareDir(context))
+                /* 事务状态(三方审计四十六轮发现二):提交后即使协程
+                 * 在 withContext 回程被取消,已成立的交付也不再按
+                 * 失败清理 */
+                var committed = false
                 val sentEntry = try {
                     withContext(SessionManager.sessionDispatcher) {
-                        resolver.openInputStream(uri)!!.use { i ->
+                        val entry = resolver.openInputStream(uri)!!.use { i ->
                             outFile.outputStream().use { o ->
                                 SessionManager.sealFile(i, FileMeta(name, size), o)
                             }
                         }
+                        /* 提交点(三方审计四十六轮发现一):输入/输出流
+                         * 全部关闭+计数器持久化检查成功后才入账,与
+                         * 接收侧 FileDeliver 携带式同一事务语义——
+                         * 此前 recordLedger 在 use 块内执行,外层
+                         * close() 失败会删 .swx 而历史已入账 */
+                        SessionManager.commitSentFile(entry)
+                        committed = true
+                        entry
                     }
                 } catch (e: Exception) {
-                    /* 封缄失败即删半成品 .swx(三方审计十六轮 AUDIT-36
-                     * 伴随建议):尺寸不符/IO 错的残留暂存不该等下次启动
-                     * 的 share 清扫 */
-                    outFile.delete()
+                    /* 未提交才清理半成品 .swx(十六轮 AUDIT-36 伴随
+                     * 建议语义保留):已提交的交付不可撤销 */
+                    if (!committed) outFile.delete()
                     throw e
                 }
                 /* [文件] 气泡(§7,收发对称):封缄完成即记录——一个 .swx 一条,
@@ -239,6 +251,11 @@ fun ChatScreen(
                 context.startActivity(
                     Intent.createChooser(intent, context.getString(R.string.share_chooser))
                 )
+            } catch (e: CancellationException) {
+                busy = null
+                /* 取消非失败(三方审计四十六轮发现二):页面销毁/旋转
+                 * 的取消如实传播,已提交的交付保持一致,不弹失败提示 */
+                throw e
             } catch (e: Exception) {
                 busy = null
                 Toast.makeText(
@@ -274,6 +291,9 @@ fun ChatScreen(
         val hash = swxHash
         val size = swxSize
         if (uri != null && src != null && hash != null && size != null) scope.launch {
+            /* 事务状态(三方审计四十六轮发现二):交付完成(目标写毕+
+             * 账本提交)后,失败/取消回程都不得再按失败清理用户目标 */
+            var delivered = false
             try {
                 busy = context.getString(R.string.busy_decrypting)
                 val deliver = withContext(SessionManager.sessionDispatcher) {
@@ -296,6 +316,7 @@ fun ChatScreen(
                                 o.write(sink.buf, 0, sink.pos)
                             }
                             d.pending?.let { SessionManager.commitFile(it) }
+                            delivered = true
                             d
                         } finally {
                             sink.buf.fill(0)
@@ -323,6 +344,7 @@ fun ChatScreen(
                             }
                         }
                         d.pending?.let { SessionManager.commitFile(it) }
+                        delivered = true
                         d
                     }
                 }
@@ -334,12 +356,24 @@ fun ChatScreen(
                 Toast.makeText(
                     context, context.getString(R.string.decrypted_exported), Toast.LENGTH_SHORT,
                 ).show()
+            } catch (e: CancellationException) {
+                busy = null
+                /* 取消非失败(三方审计四十六轮发现二):交付已完成的
+                 * 目标不删,取消如实传播;未交付才清半成品 */
+                if (!delivered) {
+                    runCatching { context.contentResolver.delete(uri, null, null) }
+                }
+                throw e
             } catch (e: Exception) {
                 busy = null
-                /* 发布失败清理目标(SWX-REC-02):CreateDocument 已在目标位
-                 * 置造出文件,解密或交付任一失败都删掉,不给用户留下空/
-                 * 半成品;SAF delete 对自建文档有效,失败静默(尽力而为) */
-                runCatching { context.contentResolver.delete(uri, null, null) }
+                /* 发布失败清理目标(SWX-REC-02,未交付守卫=四十六轮
+                 * 发现二):CreateDocument 已在目标位置造出文件,解密
+                 * 或交付任一失败都删掉,不给用户留下空/半成品;交付
+                 * 完成的目标不在此列;SAF delete 对自建文档有效,
+                 * 失败静默(尽力而为) */
+                if (!delivered) {
+                    runCatching { context.contentResolver.delete(uri, null, null) }
+                }
                 Toast.makeText(
                     context,
                     SessionManager.stableError(context.getString(R.string.err_decrypt_failed), e),
