@@ -5,6 +5,7 @@
       <verify-signatures>false</verify-signatures>
       <trusted-artifacts>
          <trust file=".*-sources[.]jar" regex="true" reason="sources jars are IDE-only documentation: never on a compile/runtime classpath, never packaged into the APK (CLI builds never download them, so they cannot be checksum-enumerated; an IDE sync fetching new ones must not fail the build; classifier attr does not exist in the trust schema and file patterns need regex=true, verified against bundled XSD on Gradle 9.9.3)"/>
+         <trust group="gradle" name="gradle" regex="true" reason="IDE-only Gradle distribution sources (gradle-X.Y.Z-src.zip, fetched by IDE sync from its 'Gradle custom' repo for browsing Gradle internals; observed live: gradle-9.9.3-src.zip after the -sources.jar rule passed): the distribution itself is integrity-protected by the wrapper's distributionSha256Sum, and this sources zip is never a build input; documented as the standard trust entry in the Android dependency-verification guide"/>
       </trusted-artifacts>
    </configuration>
    <components>
