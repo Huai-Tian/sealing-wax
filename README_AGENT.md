@@ -2175,7 +2175,16 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   发送协程(sessionDispatcher IO 线程)里三处 Toast(重掷上限提示/
   单片已复制/多片已复制)未回主线程,与上次保存闪退同款(0x45 修了
   保存路径,发送路径漏网);三处全部 withContext(Dispatchers.Main)。
-  全仓再排查:其余 Toast 均在主线程上下文,收口完毕
+  **全仓同类型隐患收口排查(2026-11-30)**:15 处 Toast 逐一判定
+  执行上下文(5 处已修,10 处本在主线程:MainActivity 三处删除/
+  打开失败=launch 主体,HomeScreen 删除成功=onClick,ChatScreen
+  封缄/收件/读名失败=launch 主体,输入超限=onValueChange);
+  startActivity 两处(AboutScreens 链接/ChatScreen 分享)均 Main;
+  无命令式 Dialog.show(全 Compose 声明式);ActivityResultLauncher
+  .launch 三处均 Main;clipboard/keyboard 均 Main 或线程安全 API;
+  launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
+  导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
+  无残余隐患,此类收口完毕
 * 三方审计三十四轮(2026-11,基线含三十三轮修复,七项全处置):
   **NEW-01(预支时序,审计自降级为设计一致性,已修)**:此前预支只在
   操作后扩展,大文件/多片文本可在操作中途把实际计数器推过磁盘
