@@ -155,6 +155,16 @@ static int test_b64(void)
     /* output cap too small */
     CHECK(swx_b64_decode(back, 2, &dn, "AAEC/v//", 8) == SWX_E_LEN);
 
+    /* 三方审计三十四轮 NEW-06:末组未用位须零(RFC 4648 canonical)
+     * ——AA==(v1='A'=0)合法;AB==(v1 低 4 位非零)拒;AAA=(v2='A'=0)
+     * 合法;AAB=(v2 低 2 位非零)拒;此前非规范编码静默解出同一字节 */
+    CHECK(swx_b64_decode(back, sizeof back, &dn, "AA==", 4) == SWX_OK);
+    CHECK(dn == 1 && back[0] == 0x00);
+    CHECK(swx_b64_decode(back, sizeof back, &dn, "AB==", 4) == SWX_E_FORMAT);
+    CHECK(swx_b64_decode(back, sizeof back, &dn, "AAA=", 4) == SWX_OK);
+    CHECK(dn == 2 && back[0] == 0x00 && back[1] == 0x00);
+    CHECK(swx_b64_decode(back, sizeof back, &dn, "AAB=", 4) == SWX_E_FORMAT);
+
     return failures ? 1 : 0;
 }
 

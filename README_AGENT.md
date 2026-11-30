@@ -2171,6 +2171,42 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   审计方如实引注既有入册未重报。C 核零改动。验证:assembleDebug、
   testDebugUnitTest 24/24、CTest 5/5、JniSmoke ALL PASSED、
   vectors 逐字节不变
+* **真机反馈修复 2**(2026-11-30,logcat 实锤):发送密文闪退——
+  发送协程(sessionDispatcher IO 线程)里三处 Toast(重掷上限提示/
+  单片已复制/多片已复制)未回主线程,与上次保存闪退同款(0x45 修了
+  保存路径,发送路径漏网);三处全部 withContext(Dispatchers.Main)。
+  全仓再排查:其余 Toast 均在主线程上下文,收口完毕
+* 三方审计三十四轮(2026-11,基线含三十三轮修复,七项全处置):
+  **NEW-01(预支时序,审计自降级为设计一致性,已修)**:此前预支只在
+  操作后扩展,大文件/多片文本可在操作中途把实际计数器推过磁盘
+  预支上界,中途崩溃=上界内已耗号重号;审计自校(密文交付在
+  ensurePrepaid 之后,不构成已证实远程重用)如实入册——prepayReserve
+  新函数:操作前按最坏消耗预支落盘(sealText=256 片×9 重掷=2304 号;
+  sealFile=帧数公式 ceil((4+元数据+size)/8MiB)+1 容错),ensurePrepaid
+  留作兜底。**NEW-02(CI 缺口)**:testDebugUnitTest 入 ci.yml apk job
+  (24 用例此前未成提交门槛)。**NEW-03(openSaved 半开态,P2)**:
+  导入成功后 writeCounters 等失败时 handle/saved 留原地,随后 onStop
+  的 syncNow 把 prepaidEnd(仍为 0)写进计数器文件,正确状态被 0 覆盖
+  会话无法再打开——openSavedTail 拆分+事务化:后半段任一步失败
+  freeConversation 回滚。**NEW-04(容器合约④,P2,审计独立程序
+  复现)**:接收端缺分片数/长度约束,恶意认证对端可追加零长帧
+  (片序/总量/指纹全过,remaining 归零不触发填充检查)=片数无界+
+  同文件多形态绕过账本 hash 去重——expectTotal=ceil((4+metaLen+
+  size)/8MiB)(与发送端 swx_file_chunks 同式,不误拒合法容器)+
+  非末片满块检查(发送端 file_room 保证非末片恒 8MiB)。
+  **NEW-05(HKDF PRK 截断,纯文档)**:SPAKE2 出 64B 直传 32B PRK
+  的 libsodium Expand(实际用前 32B),wire-spec §5 明示 prk=
+  pake_shared[0..32) 无 Extract 步骤(审计认可选项一;选项二改
+  派生结果需协议版本,不动)。**NEW-06(Base64 未用位,P3)**:
+  末组非规范编码(AA==/AB== 同字节)静默通过——双填充 v1 低 4 位/
+  单填充 v2 低 2 位须零(RFC 4648 canonical),test_frame 加四断言
+  (合法双例+非法双例);编码器产物恒规范,往返与 vectors 不受影响。
+  **NEW-07(saveLiveAs 保护域)**:exportState 到写盘 try 之间的
+  构造段(计数器/对象构造/历史遍历/账本复制)异常时 blob 无人清
+  ——构造段入 try/catch 就地清零。C 核改动=swx_frame.c 解码校验
+  (拒绝面收紧,编码输出不变)。验证:assembleDebug、testDebugUnitTest
+  24/24、CTest 5/5(host 重建,test_frame 含新规范断言)、JniSmoke
+  ALL PASSED、vectors 逐字节不变
 * 三方审计三十三轮(2026-11,七项):**①发送计数器持久化时序
   (高优先级,属实)**:接收路径(AUDIT-38 交付顺序)与 syncNow
   均写实际 c[0],把磁盘预支段降回实际——随后的发送中途崩溃

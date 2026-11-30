@@ -200,10 +200,15 @@ aad = magic(4) || type(1) || suite(1) || counter(8) || fingerprint(16)
 ## 5. 密钥编排
 
 ```
-pake_shared = SPAKE2(暗号)                      # 64B;暗号错 ⇒ 输出不一致
-session_key = HKDF-SHA256-Expand(pake_shared, "session" || suite, 32)
-sas_raw     = HKDF-SHA256-Expand(pake_shared, "sas", 64)
-confirm     = HKDF-SHA256-Expand(pake_shared, "confirm", 32)   (回复帧)
+pake_shared = SPAKE2(暗号)                      # 64B SHA-512;暗号错 ⇒ 输出不一致
+prk         = pake_shared[0..32)                # PRK 取前 32B 截断(SHA-512 输出
+                                                # 对齐 HKDF-SHA256 的 32B PRK 域,
+                                                # 三方审计三十四轮 NEW-05 明示:
+                                                # 无 HKDF-Extract 步骤,后 32B
+                                                # 不参与派生——独立实现须一致)
+session_key = HKDF-SHA256-Expand(prk, "session" || suite, 32)
+sas_raw     = HKDF-SHA256-Expand(prk, "sas", 64)
+confirm     = HKDF-SHA256-Expand(prk, "confirm", 32)   (回复帧)
 msg_key     = HKDF-SHA256-Expand(session_key,
                                   "msg" || dir(1) || counter(8 BE), 32)
 mask_ks     = HKDF-SHA256-Expand(session_key, "mask" || nonce(12), 38)

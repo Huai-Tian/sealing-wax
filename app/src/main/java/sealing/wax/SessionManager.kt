@@ -373,6 +373,22 @@ object SessionManager {
             throw t
         }
         saved = s
+        /* 事务式打开(三方审计三十四轮 NEW-03):导入成功后的任一步
+         *  (计数器预支写盘/setPadding/历史装载)失败,须回滚释放——
+         *  此前 writeCounters 抛异常时 handle/saved 半初始化留在原地,
+         *  随后 onStop 的 syncNow 会把 prepaidEnd(此时仍为 0)写进
+         *  计数器文件,正确的持久化状态被 0 覆盖,会话从此无法打开 */
+        try {
+            openSavedTail(context, id, s, c)
+        } catch (t: Throwable) {
+            freeConversation()    /* 释放本次 handle 并清 saved.stateBlob */
+            throw t
+        }
+    }
+
+    /** openSaved 的后半段(计数器预支/混淆恢复/历史装载),
+     *  由 [openSaved] 事务式调用:任一步失败即回滚整个打开。 */
+    private fun openSavedTail(context: Context, id: String, s: SavedSession, c: LongArray) {
         /* 摘要打开即自愈(十七轮 AUDIT-47):打开必解完整信封,顺手以
          *  其为权威回填 summary——改名后断电停在旧摘要(写 envelope 与
          *  写 summary 之间)的漂移至此修复,残余=断电后到首次打开之间
@@ -417,6 +433,22 @@ object SessionManager {
         Persistence.writeCounters(ctx(), s.id, prepaidEnd, c[1])
     }
 
+    /** 操作前按最坏情况预支(三方审计三十四轮 NEW-01):此前预支只在
+     *  操作完成后扩展——单次文本(256 片×9 次重掷=2304 号)或大文件
+     *  可在操作中途把实际计数器推过磁盘预支上界,中途崩溃则重开从
+     *  上界恢复,上界之内的已耗号被重号。操作开始前先把 prepaidEnd
+     *  推过本操作最坏消耗并落盘,§6"预支区间覆盖单次消耗"自此成立
+     *  (ensurePrepaid 仍留作兜底)。 */
+    private fun prepayReserve(count: Long) {
+        val s = saved ?: return
+        val c = WaxNative.counters(handle)
+        val need = c[0] + count + PREPAY_MARGIN
+        while (prepaidEnd < need) {
+            prepaidEnd += PREPAY
+        }
+        Persistence.writeCounters(ctx(), s.id, prepaidEnd, c[1])
+    }
+
     /** §4 sync moments: entering background / leaving the conversation.
      *  发送侧写预支上界(三十三轮,同 openPasted 接收路径):写实际
      *  c[0] 曾把磁盘预支段降回实际,恢复后发送中途崩溃=已耗计数器
@@ -453,25 +485,36 @@ object SessionManager {
     fun saveLiveAs(name: String, context: Context = ctx()) {
         require(handle != 0L) { "没有活跃会话" }
         val blob = WaxNative.exportState(handle)
-        val c = WaxNative.counters(handle)
-        val s = SavedSession(
-            id = UUID.randomUUID().toString().replace("-", "").substring(0, 16),
-            name = name,
-            role = WaxNative.sessionRole(handle),
-            sas = sas ?: "",
-            padOn = paddingEnabled,
-            padThreshold = paddingThreshold,
-            createdMs = System.currentTimeMillis(),
-            lastUsedMs = System.currentTimeMillis(),
-            stateBlob = blob,
-        )
-        messages.forEach { m ->
-            /* file entries ride in the ledger, not in the ciphertext history */
-            if (m.fileHash == null) {
-                s.history.add(HistoryEntry(m.dir, m.ts, ByteArray(16), m.pieces))
+        val c: LongArray
+        val s: SavedSession
+        /* 导出即入保护域(三方审计三十四轮 NEW-07):构造段(计数器/
+         *  会话对象/历史遍历/账本复制)任一步异常,blob 含会话密钥
+         *  而无人清——构造完成前失败就地清零;成功后所有权随
+         *  stateBlob 进 s,由写盘失败清理与 freeConversation 接管 */
+        try {
+            c = WaxNative.counters(handle)
+            s = SavedSession(
+                id = UUID.randomUUID().toString().replace("-", "").substring(0, 16),
+                name = name,
+                role = WaxNative.sessionRole(handle),
+                sas = sas ?: "",
+                padOn = paddingEnabled,
+                padThreshold = paddingThreshold,
+                createdMs = System.currentTimeMillis(),
+                lastUsedMs = System.currentTimeMillis(),
+                stateBlob = blob,
+            )
+            messages.forEach { m ->
+                /* file entries ride in the ledger, not in the ciphertext history */
+                if (m.fileHash == null) {
+                    s.history.add(HistoryEntry(m.dir, m.ts, ByteArray(16), m.pieces))
+                }
             }
+            s.ledger.addAll(liveLedger)
+        } catch (t: Throwable) {
+            blob.fill(0)
+            throw t
         }
-        s.ledger.addAll(liveLedger)
         /* 账本事务(三方审计二十七轮):清空移到保存成功后——此前
          *  clear() 在计数器/信封写入之前,写失败后重试保存=文件
          *  气泡被跳过(fileHash!=null 不进 history)+账本已空=
@@ -570,6 +613,9 @@ object SessionManager {
      *  最多 [REROLL_MAX] 次。 */
     fun sealText(text: String): List<String> {
         require(handle != 0L) { "没有活跃会话" }
+        /* 最坏情况预支(三十四轮 NEW-01):256 片×(1+8 重掷)=2304 号,
+         *  操作前先落盘覆盖 */
+        prepayReserve(MAX_PENDING_PIECES * (REROLL_MAX + 1).toLong())
         val pack = LangPacks.current(ctx())
         val pt = text.toByteArray(Charsets.UTF_8)
         var pieces: List<String> = emptyList()
@@ -872,6 +918,11 @@ object SessionManager {
         onProgress: (Long) -> Unit = {},
     ): LedgerEntry {
         require(handle != 0L) { "没有活跃会话" }
+        /* 最坏情况预支(三十四轮 NEW-01):帧数 = ceil((4+元数据+文件
+         *  字节)/8MiB),+1 容错;操作前先落盘覆盖,大文件中途崩溃
+         *  不再重号 */
+        val frames = (4L + FILE_META_MAX + meta.size + (8L shl 20) - 1) / (8L shl 20) + 1
+        prepayReserve(frames)
         val metaJson = JSONObject()
             .put("name", meta.name)
             .put("size", meta.size)
@@ -1095,6 +1146,21 @@ object SessionManager {
                             val mo = JSONObject(String(pt, 4, metaLen, Charsets.UTF_8))
                             FileMeta(mo.getString("name"), mo.getLong("size"))
                         }.getOrElse { error("SWX_E_META") }
+                        /* 合约④(三方审计三十四轮 NEW-04):分片数与声明
+                         *  尺寸严格一致——发送端 total=ceil((4+metaLen+
+                         *  size)/8MiB)(swx_file_chunks),total≠N 即拒:
+                         *  恶意认证对端此前可追加零长帧(片序/总量/指纹
+                         *  全过,remaining 归零不触发填充检查),片数无界
+                         *  (解密资源消耗)+同文件多形态绕过账本 hash 去重 */
+                        val expectTotal =
+                            (4L + metaLen + m.size + (8L shl 20) - 1) / (8L shl 20)
+                        require(total == expectTotal) { "SWX_E_ORDER" }
+                        /* 合约④纵深:非末片必须满块(发送端 file_room 保证,
+                         *  首片 head+数据、后续片数据,非末片 pt.size 恒
+                         *  =8MiB)——短块+后续补齐的畸形组合一并拒 */
+                        if (info[1] < total - 1) {
+                            require(pt.size == (8L shl 20).toInt()) { "SWX_E_ORDER" }
+                        }
                         val start = 4 + metaLen
                         remaining = m.size
                         /* 合约②:真实数据边界后的余量必须是合法填充(仅末片,

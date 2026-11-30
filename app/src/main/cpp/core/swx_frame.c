@@ -295,6 +295,17 @@ int swx_b64_decode(uint8_t *out, size_t out_cap, size_t *out_len,
         if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) {
             return SWX_E_FORMAT;
         }
+        /* 规范编码校验(三方审计三十四轮 NEW-06,RFC 4648 canonical):
+         *  末组未用位须零——双填充 v1 低 4 位、单填充 v2 低 2 位;
+         *  此前 AA== 与 AB== 解出同一字节,非规范编码静默通过 */
+        if (g == groups - 1) {
+            if (pad == 2 && (v1 & 0xF) != 0) {
+                return SWX_E_FORMAT;
+            }
+            if (pad == 1 && (v2 & 0x3) != 0) {
+                return SWX_E_FORMAT;
+            }
+        }
         uint32_t v = ((uint32_t) v0 << 18) | ((uint32_t) v1 << 12) |
                      ((uint32_t) v2 << 6) | (uint32_t) v3;
         out[o++] = (uint8_t) (v >> 16);
