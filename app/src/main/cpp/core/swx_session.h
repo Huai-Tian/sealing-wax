@@ -135,7 +135,10 @@ int swx_session_seal_text_capped(swx_session *s,
 /* Decrypts one wire frame. Single-piece messages return SWX_OK with the
  * full plaintext; accepted pieces of an incomplete message return
  * SWX_E_PARTIAL (pt untouched). fp_out (nullable) receives the piece's
- * fingerprint. Padding is stripped by marker: [pt][0x80][0x00*]. */
+ * fingerprint. Padding marker [pt][0x80][0x00*] is stripped ONLY on
+ * SWX_TYPE_TEXT_PADDED frames; bare SWX_TYPE_TEXT pieces are delivered
+ * byte-exact (三十六轮 NEW-01: marker presence rides the wire format,
+ * never guessed). */
 int swx_session_open_text(swx_session *s,
                           const uint8_t *wire, size_t wire_len,
                           uint8_t fp_out[SWX_FINGERPRINT_LEN],

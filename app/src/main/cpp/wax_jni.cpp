@@ -366,6 +366,15 @@ Java_sealing_wax_bridge_WaxNative_openText(JNIEnv *env, jclass, jlong h,
         return NULL;
     }
     size_t b64_len = strlen(b64);
+    /* 协议输入上限(三方审计三十六轮):文本片 base64 物理上限
+     *  SWX_MAX_PIECE_B64=4000,超限在 malloc 之前拒——此前缓冲区
+     *  按输入长度先行分配,唯一防线是 UI 输入框限制,未来其他调用
+     *  入口可绕过;native open_text 的 wire_len 检查仍在,双层 */
+    if (b64_len > SWX_MAX_PIECE_B64) {
+        env->ReleaseStringUTFChars(piece_b64, b64);
+        throw_swx(env, SWX_E_FORMAT);
+        return NULL;
+    }
     size_t cap = b64_len / 4 * 3 + 4;
     uint8_t *wire = (uint8_t *) malloc(cap);
     uint8_t *pt = NULL;

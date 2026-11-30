@@ -67,7 +67,8 @@ int swx_frame_encode(uint8_t *out, size_t out_cap, size_t *out_len,
         return SWX_E_FORMAT;
     }
 
-    if (f->type != SWX_TYPE_TEXT && f->type != SWX_TYPE_FILE) {
+    if (f->type != SWX_TYPE_TEXT && f->type != SWX_TYPE_FILE &&
+        f->type != SWX_TYPE_TEXT_PADDED) {
         return SWX_E_TYPE;
     }
     if (f->nonce == NULL || f->fingerprint == NULL ||
@@ -113,7 +114,8 @@ int swx_frame_decode(swx_frame *out, const uint8_t *in, size_t in_len)
         return SWX_E_UNSUPPORTED;
     }
 
-    if (out->type != SWX_TYPE_TEXT && out->type != SWX_TYPE_FILE) {
+    if (out->type != SWX_TYPE_TEXT && out->type != SWX_TYPE_FILE &&
+        out->type != SWX_TYPE_TEXT_PADDED) {
         return SWX_E_TYPE;
     }
     if (in_len < SWX_DATA_FIXED_LEN + SWX_TAG_LEN) {
@@ -124,6 +126,13 @@ int swx_frame_decode(swx_frame *out, const uint8_t *in, size_t in_len)
     out->fingerprint = in + 26;
     out->chunk_index = swx_load32be(in + 42);
     out->total_chunks = swx_load32be(in + 46);
+    /* 分片字段关系=格式不变量(三十六轮):total==0 与 idx>=total 在
+     *  公共解析层统一拒,不再依赖文本重组器/文件 Kotlin 层各自为政
+     *  (合法发送端恒写 total>=1 且 idx<total;认证帧携带非法字段=
+     *  恶意对端或损坏状态,fail-closed) */
+    if (out->total_chunks == 0 || out->chunk_index >= out->total_chunks) {
+        return SWX_E_FORMAT;
+    }
     out->ct = in + SWX_DATA_FIXED_LEN;
     out->ct_len = in_len - SWX_DATA_FIXED_LEN;
     return SWX_OK;
@@ -166,7 +175,8 @@ int swx_frame_parse_data(swx_frame *out, const uint8_t hdr[SWX_DATA_FIXED_LEN],
     if (out->suite != SWX_SUITE_CHACHA) {
         return SWX_E_UNSUPPORTED;
     }
-    if (out->type != SWX_TYPE_TEXT && out->type != SWX_TYPE_FILE) {
+    if (out->type != SWX_TYPE_TEXT && out->type != SWX_TYPE_FILE &&
+        out->type != SWX_TYPE_TEXT_PADDED) {
         return SWX_E_TYPE;
     }
 
@@ -175,6 +185,11 @@ int swx_frame_parse_data(swx_frame *out, const uint8_t hdr[SWX_DATA_FIXED_LEN],
     out->fingerprint = hdr + 26;
     out->chunk_index = swx_load32be(hdr + 42);
     out->total_chunks = swx_load32be(hdr + 46);
+    /* 分片字段关系=格式不变量(三十六轮):同 swx_frame_decode,
+     *  total==0 与 idx>=total 在公共解析层统一拒 */
+    if (out->total_chunks == 0 || out->chunk_index >= out->total_chunks) {
+        return SWX_E_FORMAT;
+    }
     out->ct = wire + SWX_DATA_FIXED_LEN;
     out->ct_len = wire_len - SWX_DATA_FIXED_LEN;
     return SWX_OK;

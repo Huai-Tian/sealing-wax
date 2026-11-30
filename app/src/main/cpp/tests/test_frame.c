@@ -91,6 +91,22 @@ static int test_data_roundtrip(void)
     wire[5] = 0x02;
     CHECK(swx_frame_decode(&g, wire, n) == SWX_E_UNSUPPORTED);
 
+    /* 三方审计三十六轮:填充类型走数据通道合法往返(idx=2 < total=9);
+     * 分片字段关系=格式不变量——total==0 与 idx>=total 在公共解析层
+     * 统一拒,不再依赖各调用方自查(此处钉死解析层行为) */
+    f.type = SWX_TYPE_TEXT_PADDED;
+    CHECK(swx_frame_encode(wire, sizeof wire, &n, &f) == SWX_OK);
+    CHECK(swx_frame_decode(&g, wire, n) == SWX_OK);
+    CHECK(g.type == SWX_TYPE_TEXT_PADDED);
+
+    CHECK(swx_frame_encode(wire, sizeof wire, &n, &f) == SWX_OK);
+    wire[46] = wire[47] = wire[48] = wire[49] = 0;    /* total = 0 */
+    CHECK(swx_frame_decode(&g, wire, n) == SWX_E_FORMAT);
+
+    CHECK(swx_frame_encode(wire, sizeof wire, &n, &f) == SWX_OK);
+    wire[42] = 0; wire[43] = 0; wire[44] = 0; wire[45] = 9;  /* idx == total */
+    CHECK(swx_frame_decode(&g, wire, n) == SWX_E_FORMAT);
+
     return failures ? 1 : 0;
 }
 

@@ -374,4 +374,22 @@ class PersistenceReplyLedgerTest {
         assertTrue(File(d, "summary").exists())    /* 残留=幽灵源 */
         d.deleteRecursively()
     }
+
+    @Test
+    fun staleSummaryInvalidatedOnWriteFailure() {
+        /* 三十六轮 NEW-02:摘要写失败时旧摘要必须失效——快路径只
+         *  校验 kind,信封更新(如改名)后旧摘要残留会无限期以旧名
+         *  面世;删除后下次读取落空,走权威信封兜底自愈回填 */
+        val d = dir()
+        File(d, "summary").writeBytes(byteArrayOf(1))   /* 旧摘要占位 */
+        Persistence.invalidateSummary(d)
+        assertFalse(File(d, "summary").exists())
+        /* 目录级删除失败(非空目录)时尽力而为不抛,漂移回到
+         *  既有残余面(信封权威,打开即自愈) */
+        File(d, "summary").mkdirs()
+        File(File(d, "summary"), "occupied").writeBytes(byteArrayOf(2))
+        Persistence.invalidateSummary(d)
+        assertTrue(File(d, "summary").exists())
+        d.deleteRecursively()
+    }
 }

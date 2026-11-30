@@ -39,6 +39,14 @@ extern "C" {
 
 #define SWX_TYPE_TEXT        0x03
 #define SWX_TYPE_FILE        0x04
+/* 带填充文本片(三方审计三十六轮 NEW-01):0x80 标记充盈只存在于
+ * SWX_TYPE_TEXT_PADDED 帧的明文内,接收端只对该类型执行 pad_strip;
+ * 其余类型(裸文本/伪装/末片无余量)按字节精确交付——此前接收端
+ * 无条件剥离,明文尾部 [.. 0x80 0x00] 被误判为标记(审计以
+ * U+0080 U+0000 = C2 80 00 复现,3 字节解成 1 字节),违反"认证
+ * 成功的明文按字节精确交付"。类型字节在 AAD 内,改类型即破坏
+ * 认证,无法被剥除;无旧用户,旧值不兼容无需迁移 */
+#define SWX_TYPE_TEXT_PADDED 0x05
 /* 0x01/0x02 (invite/reply) retired with the bare X25519 handshake: pairing
  * frames are headerless SPAKE2 messages (README_AGENT.md §4, 2026-11 PAKE
  * 化) and carry no type byte. The values stay reserved, never reused. */

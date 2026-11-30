@@ -122,7 +122,8 @@ temptations:
 
 ```
 magic:  4B  "SWX1"     # 固定魔数,快速识别与版本位
-type:   1B  0x03 文本密文  0x04 文件密文(0x01/0x02 仅存于内部逻辑,不再上线)
+type:   1B  0x03 文本密文  0x04 文件密文  0x05 带填充文本密文(§9,三十六轮;
+            0x01/0x02 仅存于内部逻辑,不再上线)
 suite:  1B  0x01 = SPAKE2(PAKE)+HKDF-SHA256+ChaCha20-Poly1305   # v1 唯一实现
             0x02 = 保留编号(AES-256-GCM,为算法迁移预留;收到即明确拒绝)
 ```
@@ -188,8 +189,11 @@ nonce       = CSPRNG 纯随机 12B(与流水号解耦)
   协商、无需两端一致)。未保存会话:对话屏内开关,内存态,随会话消失;保存会话:
   存入会话配置(§6 信封)。无全局设置。开启后明文填充至阈值再加密——短消息全部
   等长,超阈值照常分段;文件末片同步补齐(.swx 体积只泄露 8MB 桶位)。填充格式
-  [明文][0x80][0x00⁺](标记必带 ≥1 个 0x00——防"呀"=E5 91 80 这类以 0x80
-  结尾的明文被误剥),收方仅在尾部有 0x00 且前一字节为 0x80 时剥离;只剩 1
+  [明文][0x80][0x00⁺](标记必带 ≥1 个 0x00),填充片打 type=0x05,收方只对
+  0x05 剥标记、0x03 裸片按字节精确交付(三十六轮 NEW-01:填充存在性走
+  线格式,不再从明文尾部倒找标记——"呀"=E5 91 80 这类 0x80 尾明文在两种
+  类型下均安全,U+0000 的 UTF-8 编码即单字节 0x00,旧"UTF-8 不含 0x00"
+  假设有洞,审计 C2 80 00 复现 3 字节被剥成 1 字节后残余清零);只剩 1
   字节空间的分片不填充(base64 长度仍恰为阈值)。阈值档位 = 等比数列
   200/364/664/1208/2200/4000(r = 20^⅕ ≈ 1.82,精确命中核心区间端点;
   2026-11 第六批,业界同款设计:码率阶梯/ISO/模块化字阶均为固定比率)。
@@ -2185,6 +2189,51 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 三方审计三十六轮(2026-11-30,基线 zip 与三十五轮同 SHA-256
+  (ba0e9a5f)——审计方未更新快照,Base64 溢出饱和与 create 角色校验
+  两项为旧快照误报(均 301099c 已修,审计引用旧代码);本轮审计方
+  首次实跑 host 测试 5/5 与 ASan/UBSan 独立执行(项目自身 core 代码
+  零告警,告警均出 vendored libsodium),发现与处置如下):
+  **NEW-01 填充剥离歧义(P2 数据完整性,属实已修,所有者裁决方案 A
+  "新帧类型")**:pad_strip 曾无条件调用,而发送侧三种路径不加标记
+  (伪装路径恒不打、padding 关、满片/仅剩 1 字节无余量),明文尾部
+  [.. 0x80 0x00] 被误判为标记——曾以"UTF-8 文本不含 0x00"当文档化
+  残余钉死(wire-spec §9+boundary contract 断言),但 U+0000 的
+  UTF-8 编码恰为单字节 0x00,合法 UTF-8 可含 NUL,审计以
+  C2 80 00 = U+0080 U+0000 原生复现 3 字节解成 1 字节(C2),假设
+  有洞残余漏洞化;修复 = 填充存在性走线格式:新增 SWX_TYPE_TEXT_
+  PADDED=0x05(encode/decode/parse_data 三处白名单同步),填充片打
+  0x05,接收端 open_data 文本通道双类型放行、open_text 只对 0x05
+  剥标记,0x03 按字节精确交付;类型字节在 AAD 内改类型即破坏认证;
+  无旧用户不设迁移。测试:test_session 边界契约断言反转(曾断言
+  a 80 00 剥成 1 字节,现四路径全字节精确:裸片/填充片/无余量满片
+  (尾恰 C2 80 00)/capped 伪装形态),test_frame 加 0x05 往返。
+  **NEW-02 摘要缓存漂移(P3,属实已修)**:readSummary 快路径只校验
+  kind 无信封版本关联,改名+摘要写失败 → 旧名无限期上桌(超出既有
+  入册"断电到首次打开"窗口)——saveSession/savePublicSession 摘要
+  写失败即 invalidateSummary 删旧摘要(文件层 internal 可测),下次
+  读取落空走权威信封兜底自愈;删失败尽力而为回到既有残余面;JVM
+  用例 24→25(staleSummaryInvalidatedOnWriteFailure)。
+  **SPAKE2 栈清零补漏(纵深加固)**:generate_msg 的 mask_cached/
+  Pstar/Pstar_proj 与 process_msg 的 peers_mask_cached/Q_compl 均为
+  秘密派生栈残留未清,补 sodium_memzero;tmp/order 为公开群阶常量
+  副本,块内卫生 memset;十五轮 SWX-AUDIT-27 清点至此闭环。
+  **帧解析分片字段前移(接口健壮性)**:total==0 与 idx>=total 升为
+  公共解析层格式不变量(swx_frame_decode/parse_data 统一拒),不再
+  依赖文本重组器与 Kotlin 文件层各自为政,peekSwxMeta 由此获得前移
+  校验;test_frame 钉死(total=0/idx==total 双拒)。
+  **JNI openText 早期上限(防御性)**:b64_len > SWX_MAX_PIECE_B64
+  (4000) 在 malloc 之前拒 SWX_E_FORMAT——此前缓冲按输入长度先行
+  分配,唯一防线是 UI 输入框 10 万字符限制,未来其他调用入口可绕;
+  native open_text 的 wire_len 检查仍在,双层。
+  **台账无界增长**:三十五轮刚入册维持,本轮审计再核实仍维持既有
+  裁决(容量上限+达限拒新配对属将来项,不淘汰旧指纹)。审计正面
+  确认如实入册:重组高水位/A0→B→A1 时序/文件容器合约/SPAKE2
+  派生与角色反射/JNI ByteArray 边界/Manifest 导出面均复核通过。
+  wire-spec §1 type 表加 0x05、§9 剥离规则重写(残余清零)。
+  vectors 不变(全裸片 0x03,哈希比对一致)。验证:assembleDebug、
+  testDebugUnitTest 25/25、CTest 5/5(host 重建)、JniSmoke ALL
+  PASSED(含填充容器真实路径)、vectors MATCH
 * 三方审计三十五轮(2026-11-30,基线=最新源码 zip 全新独立静态审计,
   审计方环境无网络未能跑 Gradle,三项;两项属实已修,一项维持既有
   入册):**①公共会话回复码台账无界增长(审计自归类可用性建议,

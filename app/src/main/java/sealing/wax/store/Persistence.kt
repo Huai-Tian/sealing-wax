@@ -93,6 +93,16 @@ object Persistence {
     fun saveSession(context: Context, s: SavedSession) {
         writeEnvelope(context, s.id, s.toJson().toString().toByteArray(Charsets.UTF_8))
         runCatching { writeSummary(context, s.id, summaryOf(s)) }
+            .onFailure { invalidateSummary(sessionDir(context, s.id)) }
+    }
+
+    /** 摘要失效(三方审计三十六轮 NEW-02):摘要写失败即删旧摘要。
+     *  快路径只校验 kind,旧摘要会在信封更新后无限期以旧名/旧时间
+     *  面世(改名+摘要写失败即漂移,且不止此前入册的"断电到首次
+     *  打开"窗口);删除后下次读取快路径落空,走权威信封兜底并
+     *  自愈回填。尽力而为:删失败不抛,漂移回到既有残余面 */
+    internal fun invalidateSummary(dir: File) {
+        runCatching { File(dir, "summary").delete() }
     }
 
     /* ---- 公共会话 (§5/§15): same envelope layout, kind-discriminated.
@@ -115,10 +125,12 @@ object Persistence {
             PublicSession.fromJson(id, o)
         }.getOrNull()
 
-    /** 同 [saveSession]:主信封=事务提交点,摘要尽力而为。 */
+    /** 同 [saveSession]:主信封=事务提交点,摘要尽力而为(写失败
+     *  失效旧摘要,同三十六轮 NEW-02)。 */
     fun savePublicSession(context: Context, p: PublicSession) {
         writeEnvelope(context, p.id, p.toJson().toString().toByteArray(Charsets.UTF_8))
         runCatching { writeSummary(context, p.id, summaryOf(p)) }
+            .onFailure { invalidateSummary(sessionDir(context, p.id)) }
     }
 
     /** 公共门重命名(二十一轮 AUDIT-68 收敛到层):改名只该动 name,

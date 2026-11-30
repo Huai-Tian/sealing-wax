@@ -852,16 +852,56 @@ static int test_tail_bytes(void)
     }
     CHECK(swx_session_set_padding(a, 0, 0) == SWX_OK);
 
-    /* boundary contract: an input genuinely ending in [0x80][0x00+] IS
-     * the marker and is stripped — unreachable from UTF-8 text (0x00
-     * never appears in UTF-8), documented residual (wire-spec §9) */
+    /* 边界契约反转(三方审计三十六轮 NEW-01):曾以"UTF-8 不含 0x00"
+     * 为据把 [.. 0x80 0x00] 尾被剥当文档化残余钉死——但 U+0000 的
+     * UTF-8 编码恰是单字节 0x00,合法 UTF-8 可含 NUL(审计以
+     * C2 80 00 = U+0080 U+0000 复现,3 字节解成 1 字节)。现在填充
+     * 存在性走帧类型(0x05 剥标记,0x03 按字节精确交付),残余清零,
+     * 四路径全部逐字节往返 */
     {
-        const uint8_t markerish[] = { 'a', 0x80, 0x00 };
+        const uint8_t markerish[] = { 0xC2, 0x80, 0x00 }; /* U+0080 U+0000 */
+
+        /* ① padding off:裸片(0x03)不剥,字节精确 */
         CHECK(swx_session_seal_text(a, markerish, sizeof markerish, NULL,
                                     (char *) pieces, PIECE_STRIDE,
                                     MAX_PIECES, &np) == SWX_OK);
         CHECK(open_b64(b, pieces[0], out, sizeof out, &out_len) == SWX_OK);
-        CHECK(out_len == 1 && out[0] == 'a');
+        CHECK(out_len == 3 && memcmp(out, markerish, 3) == 0);
+
+        /* ② padding on:带标记片(0x05)只剥标记 */
+        CHECK(swx_session_set_padding(a, 1, 1000) == SWX_OK);
+        CHECK(swx_session_seal_text(a, markerish, sizeof markerish, NULL,
+                                    (char *) pieces, PIECE_STRIDE,
+                                    MAX_PIECES, &np) == SWX_OK);
+        CHECK(np == 1 && strlen(pieces[0]) == 1000);
+        CHECK(open_b64(b, pieces[0], out, sizeof out, &out_len) == SWX_OK);
+        CHECK(out_len == 3 && memcmp(out, markerish, 3) == 0);
+
+        /* ③ padding on + 无余量满片(0x03 裸尾):seg==target 放不下
+         * 标记,片尾恰为 [80 00] 也必须字节精确——修复前这里被
+         * 无条件 pad_strip 吃掉 2 字节 */
+        CHECK(swx_session_set_padding(a, 1, 4000) == SWX_OK);
+        {
+            uint8_t pt[SWX_MAX_PT_PIECE];
+            memset(pt, 0x41, sizeof pt);
+            memcpy(pt + sizeof pt - 3, markerish, 3);
+            CHECK(swx_session_seal_text(a, pt, sizeof pt, NULL,
+                                        (char *) pieces, PIECE_STRIDE,
+                                        MAX_PIECES, &np) == SWX_OK);
+            CHECK(np == 1 && strlen(pieces[0]) == 4000);
+            CHECK(open_b64(b, pieces[0], out, sizeof out, &out_len)
+                  == SWX_OK);
+            CHECK(out_len == sizeof pt && memcmp(out, pt, sizeof pt) == 0);
+        }
+        CHECK(swx_session_set_padding(a, 0, 0) == SWX_OK);
+
+        /* ④ 伪装形态(capped,0x03 无标记):同样字节精确 */
+        CHECK(swx_session_seal_text_capped(a, markerish, sizeof markerish,
+                                           NULL, (char *) pieces,
+                                           PIECE_STRIDE, MAX_PIECES, &np,
+                                           684) == SWX_OK);
+        CHECK(open_b64(b, pieces[0], out, sizeof out, &out_len) == SWX_OK);
+        CHECK(out_len == 3 && memcmp(out, markerish, 3) == 0);
     }
 
     swx_session_free(a);

@@ -1042,6 +1042,10 @@ static int spake2_generate_msg(struct spake2_ctx_st *ctx, uint8_t *out,
     scalar_add(&password_scalar, &tmp);
 
     assert((password_scalar.bytes[0] & 7) == 0);
+    /* 火漆 integration(三十六轮卫生清零):tmp/order 为公开群阶
+     * 常量副本,非秘密材料,块结束前清零防栈残留取证噪声 */
+    memset(&tmp, 0, sizeof(tmp));
+    memset(&order, 0, sizeof(order));
   }
 
   memcpy(ctx->password_scalar, password_scalar.bytes,
@@ -1069,16 +1073,22 @@ static int spake2_generate_msg(struct spake2_ctx_st *ctx, uint8_t *out,
   ctx->state = spake2_state_msg_generated;
 
   /* 火漆 integration(三方审计十五轮 SWX-AUDIT-27 + 十六轮清点
-   * 补全):栈上密钥材料用毕即清——private_tmp(标量材料)、
-   * password_tmp(暗号散列)、password_scalar(暗号标量)都已复制
-   * 进 ctx;sha(累计暗号散列的 SHA-512 状态)、P(标量基点)、
-   * mask(暗号盲化点)同属配对期敏感中间量,一并清零 */
+   * 补全 + 三十六轮补漏):栈上密钥材料用毕即清——private_tmp
+   * (标量材料)、password_tmp(暗号散列)、password_scalar(暗号
+   * 标量)都已复制进 ctx;sha(累计暗号散列的 SHA-512 状态)、
+   * P(标量基点)、mask(暗号盲化点)同属配对期敏感中间量;
+   * 三十六轮补:mask_cached(盲化点缓存表示)、Pstar/Pstar_proj
+   * (P+mask 的中间点)均秘密派生且未清,一并(tmp/order 公开
+   * 常量副本已在块内卫生清零) */
   sodium_memzero(private_tmp, sizeof(private_tmp));
   sodium_memzero(password_tmp, sizeof(password_tmp));
   sodium_memzero(&password_scalar, sizeof(password_scalar));
   sodium_memzero(&sha, sizeof(sha));
   sodium_memzero(&P, sizeof(P));
   sodium_memzero(&mask, sizeof(mask));
+  sodium_memzero(&mask_cached, sizeof(mask_cached));
+  sodium_memzero(&Pstar, sizeof(Pstar));
+  sodium_memzero(&Pstar_proj, sizeof(Pstar_proj));
 
   return 1;
 }
@@ -1193,17 +1203,21 @@ int SPAKE2_process_msg(struct spake2_ctx_st *ctx, uint8_t *out_key, size_t *out_
   ctx->state = spake2_state_key_generated;
 
   /* 火漆 integration(三方审计十五轮 SWX-AUDIT-27 + 十六轮清点
-   * 补全):栈上密钥材料用毕即清——dh_shared_encoded(DH 共享点
-   * 编码)与 key(原始共享密钥);sha(累计配对转录的 SHA-512 状态,
-   * 含 password_hash 分量)、Qstar/peers_mask/Q_ext/dh_shared(由
-   * 暗号标量与私标量派生的 EC 中间量)同属配对期敏感材料,一并
-   * 清零。调用方对 out_key 的清理职责不变 */
+   * 补全 + 三十六轮补漏):栈上密钥材料用毕即清——dh_shared_encoded
+   * (DH 共享点编码)与 key(原始共享密钥);sha(累计配对转录的
+   * SHA-512 状态,含 password_hash 分量)、Qstar/peers_mask/
+   * Q_ext/dh_shared(由暗号标量与私标量派生的 EC 中间量)同属
+   * 配对期敏感材料;三十六轮补:peers_mask_cached(对端盲化点
+   * 缓存表示)、Q_compl(去盲中间点)未清,一并。调用方对
+   * out_key 的清理职责不变 */
   sodium_memzero(dh_shared_encoded, sizeof(dh_shared_encoded));
   sodium_memzero(key, sizeof(key));
   sodium_memzero(&sha, sizeof(sha));
   sodium_memzero(&Qstar, sizeof(Qstar));
   sodium_memzero(&peers_mask, sizeof(peers_mask));
+  sodium_memzero(&peers_mask_cached, sizeof(peers_mask_cached));
   sodium_memzero(&Q_ext, sizeof(Q_ext));
+  sodium_memzero(&Q_compl, sizeof(Q_compl));
   sodium_memzero(&dh_shared, sizeof(dh_shared));
 
   return 1;

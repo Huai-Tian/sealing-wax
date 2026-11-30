@@ -713,6 +713,7 @@ static int seal_text_int(swx_session *s,
         uint8_t wire[SWX_MAX_FRAME_BIN];
         size_t wire_len = 0;
 
+        int padded = 0;
         if (pad_base64 && seg + 2 <= target) {
             /* [pt][0x80][0x00+]: the marker always carries at least one
              * 0x00, so plaintext legitimately ending in 0x80 (UTF-8
@@ -720,6 +721,7 @@ static int seal_text_int(swx_session *s,
              * with room for only the lone 0x80 (or none) goes out
              * unpadded — its base64 still encodes to exactly the
              * threshold, so nothing leaks. */
+            padded = 1;
             piece_pt = target;
             sodium_memzero(piece, piece_pt);
             memcpy(piece, pt + off, seg);
@@ -729,7 +731,12 @@ static int seal_text_int(swx_session *s,
             memcpy(piece, pt + off, seg);
         }
 
-        ret = seal_frame(s, SWX_TYPE_TEXT, piece, piece_pt, fp, i, total,
+        /* 填充存在性走线格式(三十六轮 NEW-01):带标记的片打
+         * SWX_TYPE_TEXT_PADDED,接收端只对该类型剥标记;裸片/伪装片/
+         * 无余量末片保持 SWX_TYPE_TEXT,按字节精确交付,标记歧义
+         * 从根上消除(此前明文尾部恰为 [.. 0x80 0x00] 会被误剥) */
+        ret = seal_frame(s, padded ? SWX_TYPE_TEXT_PADDED : SWX_TYPE_TEXT,
+                         piece, piece_pt, fp, i, total,
                          wire, sizeof wire, &wire_len);
         if (ret != SWX_OK) {
             goto out;
@@ -857,7 +864,12 @@ static int open_data(swx_session *s, uint8_t want_type,
     if ((ret = swx_frame_parse_data(&v, hdr, wire, wire_len)) != SWX_OK) {
         return ret;
     }
-    if (v.type != want_type) {
+    /* 文本通道双类型(三十六轮 NEW-01):SWX_TYPE_TEXT=裸片(明文无
+     * 0x80 标记,按字节精确交付),SWX_TYPE_TEXT_PADDED=带标记充盈片
+     * (接收端剥标记);填充存在性由线格式承载而非猜测。文件通道
+     * 恒 SWX_TYPE_FILE 精确匹配 */
+    if (v.type != want_type &&
+        !(want_type == SWX_TYPE_TEXT && v.type == SWX_TYPE_TEXT_PADDED)) {
         return SWX_E_TYPE;
     }
     /* 保留 counter 拒收(三方审计四轮;三十一轮上限钳位):超过
@@ -946,7 +958,10 @@ int swx_session_open_text(swx_session *s,
         return ret;
     }
 
-    len = pad_strip(scratch, raw_len);
+    /* 只剥带标记的片(三十六轮 NEW-01):填充存在性由帧类型
+     * SWX_TYPE_TEXT_PADDED 携带;裸片/伪装片按字节精确交付,
+     * 明文尾部 [.. 0x80 0x00] 不再被误判(审计 C2 80 00 复现) */
+    len = v.type == SWX_TYPE_TEXT_PADDED ? pad_strip(scratch, raw_len) : raw_len;
 
     if (v.total_chunks == 1) {
         /* 十五轮 SWX-AUDIT-29:单片消息唯一合法 idx=0——原先直接
