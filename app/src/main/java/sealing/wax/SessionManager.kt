@@ -407,9 +407,12 @@ object SessionManager {
         paddingEnabled = s.padOn
         paddingThreshold = s.padThreshold
         WaxNative.setPadding(handle, s.padOn, s.padThreshold)
-        /* prepay a send-number segment; skipping numbers is harmless (§4) */
-        Persistence.writeCounters(context, id, c[0] + PREPAY, c[1])
-        prepaidEnd = c[0] + PREPAY
+        /* prepay a send-number segment; skipping numbers is harmless (§4).
+         *  饱和加法(四十轮):c[0] 可达导入钳位上限 INT64_MAX,朴素 +PREPAY
+         *  回绕成负数写盘,下次 import fail-closed 拒 → 会话无法恢复 */
+        val next = satAdd(c[0], PREPAY)
+        Persistence.writeCounters(context, id, next, c[1])
+        prepaidEnd = next
         messages.clear()
         /* merged transcript: decrypted text history + file entries rendered
          * from the ledger (§7), chronological; stable sort keeps the stored
@@ -439,11 +442,12 @@ object SessionManager {
         Persistence.writeCounters(ctx(), s.id, prepaidEnd, c[1])
     }
 
-    /** 饱和加法(三十九轮):c[0] 可近 INT64_MAX(C 层钳位上限),
+    /** 饱和加法(三十九轮;c[0] 可近 INT64_MAX(C 层钳位上限),
      *  朴素 + 回绕成小值会令预支判定失效(回绕值小于实际消耗);
      *  饱和到 Long.MAX_VALUE,C 层 send_next 超 SWX_COUNTER_MAX 的
-     *  seal 自拒,不产生虚假可发假象。b 须非负(调用方保证) */
-    private fun satAdd(a: Long, b: Long): Long =
+     *  seal 自拒,不产生虚假可发假象。b 须非负(调用方保证);
+     *  internal 供 JVM 边界回归(四十轮发现一的钉死断言) */
+    internal fun satAdd(a: Long, b: Long): Long =
         if (a > Long.MAX_VALUE - b) Long.MAX_VALUE else a + b
 
     /** 操作前按最坏情况预支(三方审计三十四轮 NEW-01):此前预支只在
@@ -545,7 +549,10 @@ object SessionManager {
          * 重号"。预支段把该窗口封死;syncNow/接收路径同写 prepaidEnd
          * (三十三轮:写实际值会把窗口重新打开) */
         try {
-            Persistence.writeCounters(context, s.id, c[0] + PREPAY, c[1])
+            /* 饱和加法(四十轮):同 openSaved 尾部,c[0] 近 INT64_MAX 时
+             *  朴素 +PREPAY 回绕负数写盘=会话不可恢复 */
+            val next = satAdd(c[0], PREPAY)
+            Persistence.writeCounters(context, s.id, next, c[1])
             Persistence.saveSession(context, s)
         } catch (t: Throwable) {
             /* 保存失败的局部密钥副本清理(二十九轮审计):s 无人持有,
@@ -555,7 +562,7 @@ object SessionManager {
             throw t
         }
         liveLedger.clear()    /* 保存成功才清空(二十七轮账本事务) */
-        prepaidEnd = c[0] + PREPAY
+        prepaidEnd = satAdd(c[0], PREPAY)    /* 饱和同上(四十轮) */
         saved = s
         dirty = false
     }

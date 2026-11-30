@@ -394,6 +394,20 @@ class PersistenceReplyLedgerTest {
     }
 
     @Test
+    fun satAddSaturatesAtCounterCeiling() {
+        /* 四十轮发现一钉死:预支加法的饱和边界——c[0] 可达导入钳位
+         *  上限 INT64_MAX(2^63-1 帧),朴素 +PREPAY 回绕成负数写盘,
+         *  下次 import fail-closed 拒 → 会话无法恢复;三处调用
+         *  (openSaved 尾/saveLiveAs 两处)统一 satAdd,此处断言
+         *  四态:常规和/恰好饱和/上限+余量/上限+预支 */
+        assertEquals(3L, SessionManager.satAdd(1L, 2L))
+        assertEquals(Long.MAX_VALUE, SessionManager.satAdd(Long.MAX_VALUE - 1L, 1L))
+        assertEquals(Long.MAX_VALUE, SessionManager.satAdd(Long.MAX_VALUE - 127L, 128L))
+        assertEquals(Long.MAX_VALUE, SessionManager.satAdd(Long.MAX_VALUE, 128L))
+        assertEquals(Long.MAX_VALUE, SessionManager.satAdd(Long.MAX_VALUE, Long.MAX_VALUE))
+    }
+
+    @Test
     fun staleSummaryInvalidatedOnWriteFailure() {
         /* 三十六轮 NEW-02:摘要写失败时旧摘要必须失效——快路径只
          *  校验 kind,信封更新(如改名)后旧摘要残留会无限期以旧名

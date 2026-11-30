@@ -253,6 +253,14 @@ fun NewSessionScreen(
                             scope.launch(SessionManager.sessionDispatcher) {
                                 try {
                                     invite = SessionManager.startInvite(sec)
+                                    /* 邀请码生成即弃暗号串(四十轮发现二):
+                                     *  SPAKE2 状态已驻 native,Kotlin 侧
+                                     *  不再需要;此处到配对完成之间的
+                                     *  等待期(等对方回复码)不再留明文
+                                     *  暗号于 Compose 状态;异常保留
+                                     *  输入方便重试(与三十七轮成功点
+                                     *  清空互补:进对话/公共创建处) */
+                                    secret = ""
                                 } catch (e: IllegalStateException) {
                                     error = SessionManager.stableError(
                                         context.getString(R.string.pair_invite_gen_fail), e,

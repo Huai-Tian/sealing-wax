@@ -2189,6 +2189,31 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 三方审计四十轮(2026-11-30,基线含三十九轮修复(审计直接引用
+  satAdd 与 O(1) 优化的存在),零旧快照误报;审计方自曝 ASan 环境
+  限制不计为通过(不虚报),实跑 CTest/UBSan/JniSmoke/vectors 逐字
+  节比对全过;两项发现全修):
+  **①预支加法溢出路径(P3,真新发现,已修)**:三十九轮 satAdd 只
+  收口了 prepayReserve/ensurePrepaid,openSaved 尾与 saveLiveAs
+  两函数仍走朴素 c[0]+PREPAY(四处计算)——c[0] 可达导入钳位
+  上限 INT64_MAX(C 层允许,test_session 上限行为用例佐证),
+  溢出回绕负数写盘,下次 import fail-closed 拒 → 会话无法恢复;
+  现实不可达(2^63 帧)但可明确证明,四处统一 satAdd,satAdd 升
+  internal,JVM 用例 26→27(satAddSaturatesAtCounterCeiling 四态
+  断言:常规/恰好饱和/上限+余量/上限+预支)。
+  **②暗号生命周期(P3 加固建议,已做)**:startInvite 成功后暗号
+  仍留 Compose 状态直到配对完成——SPAKE2 状态已驻 native,
+  等待期(等对方回复码)不再需要;邀请码生成即清 secret=""(异常
+  保留输入方便重试;与三十七轮成功点清空互补;JoinSessionScreen
+  的 goBackToForm"改暗号重试"闭环保留暗号,不受影响)。
+  维持既有入册(审计自查自证,不重复列为新发现):计数器无 MAC/
+  台账 fail-open/台账无容量上限=§10/§11/§13 既有披露。静态
+  分析 swx_disguise.c 一处空指针告警经审计自查为跨函数不变量
+  (pack_load 强制上下文组非零),分析器证明力所限,非崩溃路径。
+  审计建议的 pack parser fuzzing 锚点已在三十九轮条目定稿
+  (语言包导入立项时升格必做)。验证:assembleDebug、
+  testDebugUnitTest 27/27(纯 Kotlin 改动,C 核/JNI 零触碰,
+  host/vectors/JniSmoke 不涉)
 * 三方审计三十九轮(2026-11-30,基线含三十八轮修复(正面确认引用
   目录 fsync 即证),审计方实跑 CTest 5/5+ASan/UBSan(超时自鉴别
   为环境限制不误报)+JniSmoke 全过;六项发现,一项真新已修,两项
