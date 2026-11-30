@@ -13,16 +13,19 @@ kotlin {
 
 android {
     namespace = "sealing.wax"
-    compileSdk {
-        version = release(37)
-    }
+    // minor SDK 平台(批次 D 依赖巡检):Compose BOM 2026.11.01 要求
+    // compileSdk 37.1;targetSdk 维持 37 不动(编译面升级零运行时行为
+    // 变化,目标面升级属用户裁决)
+    compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         applicationId = "sealing.wax"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        // 1.1.0(批次 D):首个公开发布版本,版本规划见台账
+        versionCode = 2
+        versionName = "1.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")

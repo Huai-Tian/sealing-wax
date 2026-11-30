@@ -2197,6 +2197,19 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 批次 D 启动·依赖巡检+版本(2026-11-30,四十五~四十七轮审计连续
+  点名后的统一动作):Lifecycle 2.6.1→2.11.1、Compose BOM
+  2026.02.01→2026.11.01、compileSdk 升 minor 37.1(BOM 硬前置,
+  compileSdkMinor=1 新 DSL,targetSdk 维持 37 不动——编译面升级
+  零运行时行为变化);校验和清单全任务覆盖重生成(assembleDebug/
+  Release/testDebugUnitTest+--refresh-dependencies,四十五轮纪律),
+  新增 520 行全为 androidx 新栈构件(compose/lifecycle 传递依赖),
+  三条窄信任规则原样保留(上次被改写为全通配的坑未复发),trust 段
+  仅排序位移、校验和零丢失;平台 android-37.1 经 sdkmanager 安装
+  (PS 向 .bat 传分号参数需内嵌引号,记档)。App 版本 1.0→1.1.0
+  versionCode 2(台账既定推迟项:真机实测后收尾)。验证:校验模式
+  全链 assembleDebug/assembleRelease+单测 28/28+DEX 审计 PASSED
+  (7957 类,Tink 2876 全保留,较四十五轮 +37 类属新栈正常增长)。
 * 开发期残留清点(2026-11-30,四十七轮收敛后所有者指示全面清点"使命
   已完成的探针/调试代码"):系统扫描九类(日志/打印/TODO 标记/C 层
   调试输出/调试开关/JNI 面/构建配置/仓库根散件/资源字符串),唯一
