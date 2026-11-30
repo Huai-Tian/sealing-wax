@@ -2228,7 +2228,15 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   help 任务生成漏 aapt2 detached 配置,按完整构建任务重生成补齐);
   校验模式全链绿:assembleDebug+assembleRelease(58 任务全新执行)
   +单测 28/28——依赖解析全部对 SHA 清单核验,Maven 镜像投毒
-  路径关闭。**Release DEX 审计本机补跑 PASSED**(7920 类,Tink
+  路径关闭。**sources jar 例外(所有者真机 IDE sync 实测反馈)**:
+  元数据上线即在其机器暴露 106 个 -sources.jar 校验失败
+  (detachedConfiguration3=Android Studio sync 的源码解析配置;
+  CLI 构建从不下载 sources 故无法枚举,IDE 显示用的源码包与
+  构建产物无关)——按官方 trusted-artifacts 机制按 classifier
+  信任(不进编译/运行 classpath、不打包进 APK,信任面=IDE 文本
+  显示;逐个枚举 106+ 校验和的替代方案被否:未来 IDE sync 拉
+  新源码包仍会炸,枚举永远追不上)。CI 不受影响(纯 CLI)。
+  **Release DEX 审计本机补跑 PASSED**(7920 类,Tink
   2876 类 R8 保留确认;批次 D 的"Release DEX 审计"项提前闭环,
   dexdump 本机 PATH 定位后直跑)。
   维持项(审计复核):静态码/无棘轮/台账降级/响应方确认/闪存

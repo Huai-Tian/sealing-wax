@@ -3,6 +3,9 @@
    <configuration>
       <verify-metadata>true</verify-metadata>
       <verify-signatures>false</verify-signatures>
+      <trusted-artifacts>
+         <trust group=".*" name=".*" version=".*" classifier="sources" reason="sources jars are IDE-only documentation: never on a compile/runtime classpath, never packaged into the APK (CLI builds never download them, so they cannot be checksum-enumerated; an IDE sync fetching new ones must not fail the build)"/>
+      </trusted-artifacts>
    </configuration>
    <components>
       <component group="androidx.activity" name="activity" version="1.13.0">
