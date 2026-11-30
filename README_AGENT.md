@@ -2197,6 +2197,46 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 三方审计四十四轮(2026-11-30,修复版复审:基线含四十三轮修复,
+  审计确认 FileDeliver 携带式修复通过代码复审("废除全局状态比补
+  清理更可靠"),实跑 CTest/UBSan 5/5+ASan 子集 4/4+JniSmoke+
+  vectors 逐字节一致;三项处置):
+  **①大文件交付遍提交过早(P3,属实已修,四十三轮收口遗漏)**:
+  交付遍仍默认 commit=true,recordLedger 在 decryptSwx 返回点
+  执行,而 flush≠close——两层 use 的 close()(内层输入流/外层
+  SAF 输出流)抛 IOException 时账本已提交,UI 报失败并删目标
+  文件,历史与交付不一致(快路四十三轮已改对,大文件路径漏改,
+  与三十九轮 satAdd 漏三处同款"修复收口不全"模式)。修复=交付
+  遍同改 commit=false,提交点移到两个 use 块都成功退出之后
+  (与小文件路径完全同款事务语义);审计建议的 close 抛异常
+  回归测试归真机/仪器批次 D(JVM 层无 SessionManager 面)。
+  **②Gradle 9.6.0 上游安全公告(P2 构建链,所有者自行处理)**:
+  GHSA-3cfg-jpcr-gfp3(版本目录代码注入 CVSS 9.3,影响 9.0.0~
+  9.9.0,修复 9.9.1;执行在构建脚本之前,IDE 同步不可信项目
+  即可触发)、GHSA-mvvg-497x-hmj8+GHSA-xwqc-3h47-hg64(Daemon
+  通信反序列化,修复 9.8.1,主要影响共享构建环境)、GHSA-pcp8-
+  98xm-c6pr(Daemon 注册表端口抢占,修复 9.9.1)——审计建议
+  升 9.9.3(含 9.9.1 修复链),同时核对 AGP 9.5.1(最低 Gradle
+  9.6.0 满足)与 Kotlin 2.4.21 KGP(完整支持矩阵最高 AGP 9.3.1/
+  Gradle 9.7.0,超出部分官方允许但可能有弃用警告);风险面=
+  开发机/CI 构建链非 APK 运行时。所有者 2026-11-30 指示:归其
+  自行处理(wrapper 升级+全链重验),本仓不动;升级后建议重跑
+  assembleDebug+单测+Release DEX 审计(审计方建议照录)。
+  本仓实测 wrapper 任务升级路径需先取官方 release-checksums
+  (网络可达已验证),升级时注意 --gradle-distribution-sha256-sum
+  参数(现有 properties 带 SHA 校验,wrapper 任务拒绝无 SHA 覆写,
+  过程记录备所有者参考)。
+  **③README 在线猜测表述(P3 文档,已修)**:"PAKE forces every
+  guess to happen online"未区分普通配对与公共门——补例外段:
+  普通一次性配对在线猜测保证成立;公共门静态邀请码由种子确定性
+  派生,种子泄露后可对低熵暗号离线验证(wire-spec §4 与 UI 提示
+  串早已明示,README 对齐)。
+  维持项(审计复核确认,连续轮次一致):静态码份额复用/无消息级
+  棘轮/台账 fail-open/响应方确认不对称=既有披露;Tink 1.15.0
+  落后于 1.24.0 属常规依赖升级(审计自检:项目用直接 AES256_GCM
+  非Envelope AEAD,官方已知问题不适用),归批次 D 依赖巡检。
+  验证:assembleDebug、testDebugUnitTest 28/28(纯 Kotlin+文档
+  改动,C 核/JNI 零触碰,host/vectors/JniSmoke 不涉)
 * 三方审计四十三轮(2026-11-30,基线含四十二轮修复,审计方实跑
   CTest 5/5+公开仓库交叉核对(确认 pendingFileEntry 缺陷在公开
   main 同在,非解压异常);一项代码缺陷已修,四项设计风险全为

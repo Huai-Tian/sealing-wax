@@ -129,8 +129,14 @@ dashboard.
   longer work
 
 And the passphrase is the weakest link: a low-entropy one shrinks the
-online-guessing surface. PAKE forces every guess to happen online, one try at
-a time — but a shared memory still beats a short word.
+online-guessing surface. For one-shot pairings, PAKE forces every guess to
+happen online, one try at a time — but a shared memory still beats a short
+word. **Public sessions are the exception**: their static invite code derives
+deterministically from the gate seed, so if that seed ever leaks, an attacker
+can verify passphrase candidates offline against the recorded code — which is
+why the gate creation screen insists on a long, random, high-entropy
+passphrase there (short shared memories are fine for one-shot pairings, not
+for a long-lived door).
 
 ## Getting the app
 

@@ -262,10 +262,11 @@ fun ChatScreen(
      *  读同源不变)。账本时序(四十一轮发现二):验证与提交分离,
      *  核验遍只验证,待提交 entry 装进 FileDeliver 随返回值走(四十三
      *  发现一改携带式:全局暂存曾在"导出失败→切换会话→重导已见
-     *  文件"链上跨会话串线,现由导出协程局部持有),交付成功点
-     *  commitFile 入账并出气泡;同 hash 重复导入去重返回空气泡
-     *  (重复解密不产生新历史,账本层既有裁决);交付失败=无气泡
-     *  无账本,历史与交付一致。 */
+     *  文件"链上跨会话串线,现由导出协程局部持有);两路(快路/
+     *  大文件交付遍)的提交点统一在**流全部安全关闭之后**——
+     *  flush≠close(四十四轮发现二),use 块的 close() 抛异常时
+     *  未提交的 pending 随协程消亡,历史与交付一致;同 hash 重复
+     *  导入去重返回空气泡(重复解密不产生新历史,账本层既有裁决)。 */
     val pickTarget = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
@@ -303,17 +304,26 @@ fun ChatScreen(
                         /* 大文件:先核后写两遍。核验遍明文即扔(丢弃池),
                          * 只验证不记账(四十一轮发现二;核验遍的
                          * FileDeliver 连同 pending 一并丢弃,气泡由
-                         * 交付遍产出);交付遍直写用户目标,交付完成
-                         * 即入账(pending=null) */
+                         * 交付遍产出) */
                         src.inputStream().use { i ->
                             SessionManager.decryptSwx(i, SessionManager.DiscardSink, hash,
                                                       commit = false)
                         }
-                        context.contentResolver.openOutputStream(uri)!!.use { o ->
+                        /* 交付遍同样携带式(四十四轮发现二):commit=false
+                         *  + 两个 use 块都成功退出后才提交——此前默认
+                         *  commit=true 令 recordLedger 在 decryptSwx 返回
+                         *  点执行,而 flush≠close:内层输入流/外层 SAF
+                         *  输出流的 close() 抛 IOException 时账本已提交,
+                         *  UI 报失败并删目标文件,历史与交付不一致
+                         *  (与小文件路径同款事务语义,提交点=流全部
+                         *  安全关闭之后) */
+                        val d = context.contentResolver.openOutputStream(uri)!!.use { o ->
                             src.inputStream().use { i ->
-                                SessionManager.decryptSwx(i, o, hash)
+                                SessionManager.decryptSwx(i, o, hash, commit = false)
                             }
                         }
+                        d.pending?.let { SessionManager.commitFile(it) }
+                        d
                     }
                 }
                 deliver.bubble?.let { SessionManager.messages.add(it) }
