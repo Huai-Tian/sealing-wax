@@ -9,11 +9,14 @@ permissions:
 
 # Actions 版本以完整 commit SHA 固定(三方审计四十五轮供应链加固:
 # @vN 是可变引用,标签被移动/劫持即改写 CI 行为;GitHub 官方建议
-# 安全敏感场景 SHA 锁定)。升级 = 换 SHA 并同步注释里的 tag:
-#   actions/checkout        v4.4.0
-#   actions/setup-java      v4.9.1
-#   gradle/actions/setup-gradle v4.4.4 (仓库为 gradle/actions)
-#   actions/upload-artifact v4.6.2
+# 安全敏感场景 SHA 锁定)。升级 = 换 SHA 并同步注释里的 tag。
+# 四十七轮升级到 Node 24 运行时版本(GitHub 2026-09 移除 Node 20,
+# 旧版 setup-gradle 所在大版另有安全修复 GHSA-chpw-2mqm-95cc;
+# 四个 tag 的 action.yml 均 runs.using: node24 实证):
+#   actions/checkout        v7.0.1
+#   actions/setup-java      v6.3.0
+#   gradle/actions/setup-gradle v6.4.1 (仓库为 gradle/actions)
+#   actions/upload-artifact v7.0.2
 
 jobs:
   # §10: 核心 host 可测——双端互操作、SAS、篡改/截断、重放、nonce 唯一性、
@@ -21,7 +24,7 @@ jobs:
   host-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Host CTest (frame + session + vectors)
         run: |
@@ -42,14 +45,14 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
 
       - name: assembleDebug + assembleRelease (all ABIs)
         run: |
@@ -68,14 +71,14 @@ jobs:
       - name: Release dex audit
         run: python3 tools/dex_audit.py app/build/outputs/apk/release/app-universal-release-unsigned.apk
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: app-debug-apk
           path: app/build/outputs/apk/debug/app-universal-debug.apk
 
       # 全 ABI 分包一个不落:glob 匹配四个 ABI 分片 + universal 通用包,
       # 增删 ABI 时自动跟随,无需回改此处
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: app-release-apks
           path: app/build/outputs/apk/release/app-*-release-unsigned.apk

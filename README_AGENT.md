@@ -2197,6 +2197,33 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 三方审计四十七轮(2026-11-30,基线 f22ada68,2 文件变化全为构建
+  链配置,业务码零改动;审计确认四十六轮两项 P3 事务修复复核成立,
+  Native 5/5+UBSan 5/5 复跑通过,零高危,用户判断审计收敛):
+  **①辅助 Action 仍是 Node 20 运行时(P3,已修)**:四十五轮 SHA
+  固定的四版本 action.yml 均声明 node20,GitHub 2026-09 移除
+  Node 20 后被强制跑在 node24 上(此前 CI 日志有 deprecation
+  警告)。升级到 runs.using=node24 逐一实证的版本并重新固定 SHA:
+  checkout v7.0.1(3d3c42e5)/setup-java v6.3.0(d1374f8a)/
+  setup-gradle v6.4.1(8da46b53)/upload-artifact v7.0.2(cf430e03),
+  提交均 GitHub GPG 签名验证;setup-gradle 所在大版另含安全修复
+  GHSA-chpw-2mqm-95cc(涉本项目未用的 dependency-submission 子
+  action,升级为顺带收益);我们用到的参数跨大版稳定;codeql-
+  action 本体保留 @v4(官方建议跟随主版本)。
+  **②aapt2 osx 校验和缺失(P4,已补)**:与 linux 条目同法双源
+  交叉验证(dl.google.com 与腾讯镜像逐字一致,a43df4c4...),
+  探针 classifier=osx 实际解析核验通过;aapt2 三平台全覆盖。
+  **③jni-smoke JDK 探测符号链接陷阱(P4,已修)**:run.sh 对
+  command -v javac 取两级目录,/usr/bin/javac 为符号链接的容器
+  里推出 /usr 令 jni.h 落空(审计容器实测踩坑;CI runner 预置
+  JAVA_HOME 故未受影响);readlink -f 归一解析,不可用退回原
+  行为。
+  维持项(审计同判):Lifecycle/Compose BOM 归批次 D、KGP 超矩阵
+  持续验证、取消回程专项测试归真机回归清单(无 instrumentation
+  单测缝)。
+  附:0075 推送(276285e)后 CI 与 CodeQL 双绿,CI 排障闭环。
+  验证:探针 PROBE OK(linux+osx 双平台)+普通模式 assembleDebug
+  +单测 28/28。
 * CI 排障(2026-11-30,远端 df6085b 两工作流三任务全红于 Gradle 构建步
   且"红了很久"=自校验元数据上线起):根因=verification-metadata
   在 Windows 生成,aapt2 只录了 windows 平台构件,Linux runner

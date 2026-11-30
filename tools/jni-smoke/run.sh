@@ -16,7 +16,12 @@ if [ -z "$JDK" ]; then
     for c in javac java; do command -v "$c" >/dev/null 2>&1 || {
         echo "error: no JDK found; pass one as argument or set JAVA_HOME" >&2; exit 1; };
     done
-    JDK="$(dirname "$(dirname "$(command -v javac)")")"
+    # 符号链接归一(三方审计四十七轮实测:容器里 /usr/bin/javac 是符号
+    # 链接,直接取两级目录得到 /usr,jni.h 落空;readlink -f 解析真实
+    # 路径后再归位,readlink 不可用时退回原行为)
+    JV="$(command -v javac)"
+    if RL="$(readlink -f -- "$JV" 2>/dev/null)" && [ -n "$RL" ]; then JV="$RL"; fi
+    JDK="$(dirname "$(dirname "$JV")")"
 fi
 [ -f "$JDK/include/jni.h" ] || { echo "error: $JDK/include/jni.h missing" >&2; exit 1; }
 
