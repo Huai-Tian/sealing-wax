@@ -64,10 +64,12 @@ int swx_frame_aad(uint8_t *aad_out, const uint8_t *wire, size_t wire_len);
 
 /* ---- base64: standard alphabet, with padding, never wrapped ---- */
 
-/* Encoded length excluding the NUL terminator. */
+/* Encoded length excluding the NUL terminator. Saturates to SIZE_MAX when
+ * the arithmetic (bin_len + 2, groups * 4) would wrap (三十五轮). */
 size_t swx_b64_encoded_len(size_t bin_len);
 
-/* out_cap must be swx_b64_encoded_len(in_len) + 1 (NUL). */
+/* out_cap must be swx_b64_encoded_len(in_len) + 1 (NUL). A saturated
+ * length always fails the capacity check with SWX_E_LEN. */
 int swx_b64_encode(char *out, size_t out_cap,
                    const uint8_t *in, size_t in_len);
 

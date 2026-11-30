@@ -245,6 +245,14 @@ int swx_session_create(swx_session **out, int as_inviter)
     if (out == NULL) {
         return SWX_E_ARG;
     }
+    /* 角色严格校验(三方审计三十五轮):仅接受 SWX_ROLE_INVITER/
+     * SWX_ROLE_RESPONDER。此前任意非 1 值(0/3/-1/255)静默落入
+     * responder 分支,产生角色字节非法的会话,导出后 import 侧
+     * (in[5] 校验)必拒,无法恢复;拒绝在 session_alloc 之前,
+     * 拒绝路径零分配零泄漏 */
+    if (as_inviter != SWX_ROLE_INVITER && as_inviter != SWX_ROLE_RESPONDER) {
+        return SWX_E_ARG;
+    }
     int ret = session_alloc(&s);
     if (ret != SWX_OK) {
         return ret;

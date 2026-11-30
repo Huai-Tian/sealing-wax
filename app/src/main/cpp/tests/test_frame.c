@@ -165,6 +165,17 @@ static int test_b64(void)
     CHECK(dn == 2 && back[0] == 0x00 && back[1] == 0x00);
     CHECK(swx_b64_decode(back, sizeof back, &dn, "AAB=", 4) == SWX_E_FORMAT);
 
+    /* 三方审计三十五轮:encoded_len 两级溢出(bin_len+2 与 groups*4)
+     * 须饱和为 SIZE_MAX 而非回绕小值;自然值恒为 4 的倍数而
+     *  SIZE_MAX%4==3,故饱和值与自然值域不重叠。临界长度
+     *  3*(SIZE_MAX/4) 是最后一个自然值,再大 1 即进入饱和 */
+    size_t max4 = SIZE_MAX / 4;
+    CHECK(swx_b64_encoded_len(3 * max4) == 4 * max4);
+    CHECK(swx_b64_encoded_len(3 * max4 + 1) == SIZE_MAX);
+    CHECK(swx_b64_encoded_len(SIZE_MAX - 2) == SIZE_MAX);
+    CHECK(swx_b64_encoded_len(SIZE_MAX - 1) == SIZE_MAX);
+    CHECK(swx_b64_encoded_len(SIZE_MAX) == SIZE_MAX);
+
     return failures ? 1 : 0;
 }
 

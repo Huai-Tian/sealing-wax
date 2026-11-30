@@ -37,8 +37,9 @@ typedef struct swx_session swx_session;
 /* ---- lifecycle ---- */
 
 /* Creates a session in the NEW state with a fresh SPAKE2 context bound to
- * the role (inviter = alice blinding, responder = bob). as_inviter:
- * SWX_ROLE_* */
+ * the role (inviter = alice blinding, responder = bob). as_inviter must be
+ * exactly SWX_ROLE_INVITER or SWX_ROLE_RESPONDER; anything else returns
+ * SWX_E_ARG (三十五轮: import already rejects non-canonical role bytes). */
 int swx_session_create(swx_session **out, int as_inviter);
 
 /* Wipes all key material in place and frees the guarded allocation. */

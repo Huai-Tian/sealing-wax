@@ -1665,12 +1665,15 @@ static int test_public_reply_replay_evidence(void)
     return 0;
 }
 
-/* 三方审计二十九轮 NEW-01 + 三十轮 NEW-05:API 空指针防御——
+/* 三方审计二十九轮 NEW-01 + 三十轮 NEW-05 + 三十五轮:API 入参防御——
  * open_data 曾先解引用 s->role 后检查(NULL 句柄 SIGSEGV,
  * 审计独立程序复现);swx_session_create 曾不检查出参 NULL
- * (末尾 *out=s 崩,三十轮复现);参数检查前置后此处钉死回归 */
+ * (末尾 *out=s 崩,三十轮复现);三十五轮 create 曾不校验角色,
+ * 0/3/-1 等非法值静默落入 responder 分支,产生导出后 import 必拒
+ * 的畸形会话;参数检查前置后此处钉死回归 */
 static int test_open_arg_null_safety(void)
 {
+    swx_session *s = NULL;
     uint8_t pt[8];
     size_t pt_len = 0;
 
@@ -1679,6 +1682,11 @@ static int test_open_arg_null_safety(void)
     CHECK(swx_session_open_file_frame(NULL, NULL, 0, NULL, pt, sizeof pt,
                                       &pt_len) == SWX_E_ARG);
     CHECK(swx_session_create(NULL, 1) == SWX_E_ARG);
+    CHECK(swx_session_create(&s, 0) == SWX_E_ARG);
+    CHECK(swx_session_create(&s, 3) == SWX_E_ARG);
+    CHECK(swx_session_create(&s, -1) == SWX_E_ARG);
+    CHECK(swx_session_create(&s, 255) == SWX_E_ARG);
+    CHECK(s == NULL);    /* 全部拒绝路径不得触碰出参 */
     return 0;
 }
 

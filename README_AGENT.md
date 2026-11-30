@@ -2185,6 +2185,34 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 三方审计三十五轮(2026-11-30,基线=最新源码 zip 全新独立静态审计,
+  审计方环境无网络未能跑 Gradle,三项;两项属实已修,一项维持既有
+  入册):**①公共会话回复码台账无界增长(审计自归类可用性建议,
+  无动作)**:错误回复码同样永久记账,replies 文件持续增长(16B/条,
+  查询读全文件)——维持二十八轮入册口径(量级说明:每配对 16B,
+  万次约 160KB,且本项目无自动接收回复码的服务端接口,需诱导用户
+  提交;设置容量上限+达限拒新配对属将来项,淘汰旧指纹释放空间
+  不可取,会重开历史回复码重放)。**②swx_b64_encoded_len 整数
+  溢出(属实,同三十轮 swx_frame_size 溢出类,已修)**:两级回绕
+  ——bin_len+2 在 bin_len>SIZE_MAX-2 时回绕,(groups)×4 在
+  groups>SIZE_MAX/4 时回绕,极端长度缩成小值可令 encode 容量检查
+  失效;饱和到 SIZE_MAX(自然值恒为 4 的倍数而 SIZE_MAX%4==3,
+  饱和值与自然值域不重叠),调用方 need+1 随之回绕成 0 会误过
+  out_cap<need+1 检查,改等价写法 out_cap<=need(对饱和值与自然
+  值均正确拒绝);正常 Android 调用路径无可利用输入(审计亦如此
+  认定),属公开 C API 极端边界防御。**③swx_session_create 角色
+  无校验(属实,同三十轮 NEW-05 入参防御类,已修)**:as_inviter
+  任意非 1 值(0/3/-1/255)静默落入 responder 分支,产生角色字节
+  非法的会话——导出后 import 侧(in[5] 校验)必拒,无法恢复;
+  补 as_inviter 严格校验(仅 SWX_ROLE_INVITER/RESPONDER,余者
+  SWX_E_ARG),拒绝在 session_alloc 之前零分配零泄漏,与 import
+  侧对齐。正面确认(审计方独立复核):配对状态回滚/接收高水位/
+  文件容器合约/Tink 持久化边界/JNI 异常路径清零均通过。测试:
+  test_frame 加饱和断言(临界 3*(SIZE_MAX/4) 恰为最大自然值,
+  +1 即饱和;SIZE_MAX-2/-1/MAX 三例极端值),test_session 角色拒
+  绝四断言(0/3/-1/255)+出参未被触碰断言。验证:assembleDebug、
+  testDebugUnitTest 24/24、CTest 5/5(host 重建)、JniSmoke ALL
+  PASSED、vectors 哈希逐字节一致(线格式无回归)
 * 三方审计三十四轮(2026-11,基线含三十三轮修复,七项全处置):
   **NEW-01(预支时序,审计自降级为设计一致性,已修)**:此前预支只在
   操作后扩展,大文件/多片文本可在操作中途把实际计数器推过磁盘

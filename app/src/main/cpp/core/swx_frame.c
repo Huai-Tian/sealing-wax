@@ -202,7 +202,19 @@ static const char SWX_B64_TAB[] =
 
 size_t swx_b64_encoded_len(size_t bin_len)
 {
-    return ((bin_len + 2) / 3) * 4;
+    /* 溢出饱和(三方审计三十五轮):两级回绕——bin_len+2 在
+     *  bin_len>SIZE_MAX-2 时回绕,(groups)*4 在 groups>SIZE_MAX/4
+     *  时回绕,均会令长度缩成小值;饱和到 SIZE_MAX 使一切现实的
+     *  out_cap 检查必然失败,调用方安全走 SWX_E_LEN。自然值恒为
+     *  4 的倍数而 SIZE_MAX%4==3,饱和值与自然值域不重叠 */
+    if (bin_len > SIZE_MAX - 2) {
+        return SIZE_MAX;
+    }
+    size_t groups = (bin_len + 2) / 3;
+    if (groups > SIZE_MAX / 4) {
+        return SIZE_MAX;
+    }
+    return groups * 4;
 }
 
 int swx_b64_encode(char *out, size_t out_cap,
@@ -212,7 +224,10 @@ int swx_b64_encode(char *out, size_t out_cap,
         return SWX_E_ARG;
     }
     size_t need = swx_b64_encoded_len(in_len);
-    if (out_cap < need + 1) {
+    /* 写 need 字符加 NUL 共需 need+1 字节,等价写法 out_cap<=need;
+     *  need 饱和为 SIZE_MAX 时 need+1 回绕成 0 会误过原检查,
+     *  此写法对饱和值与自然值均正确拒绝 */
+    if (out_cap <= need) {
         return SWX_E_LEN;
     }
 
