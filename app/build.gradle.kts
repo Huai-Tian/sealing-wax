@@ -23,7 +23,8 @@ android {
         applicationId = "sealing.wax"
         minSdk = 24
         targetSdk = 37
-        // 1.1.0(批次 D):首个公开发布版本,版本规划见台账
+        // 1.1.0(批次 D):帧格式升 wire spec 3(与 1.0.0 不互通),
+        // 新增密文伪装体系,详见 CHANGELOG.md
         versionCode = 2
         versionName = "1.1.0"
 
