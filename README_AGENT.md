@@ -2189,6 +2189,49 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 三方审计三十九轮(2026-11-30,基线含三十八轮修复(正面确认引用
+  目录 fsync 即证),审计方实跑 CTest 5/5+ASan/UBSan(超时自鉴别
+  为环境限制不误报)+JniSmoke 全过;六项发现,一项真新已修,两项
+  小加固已做,三项维持入册):
+  **①计数器无密码学完整性认证(P2,维持既有入册)**:攻击路径
+  (写私有目录者把 recv_hwm 改回低值→旧密文重放)与 wire-spec
+  §10 二十八轮明示边界一字不差;三十三轮所有者裁决"伪安全加固
+  不做"——审计自己也承认关键前提:"单纯增加 AEAD 并不能阻止
+  攻击者恢复一份旧的合法密文文件"(加密只防改值不防回滚,
+  抗回滚需硬件单调计数器,可用性/兼容性不现实);攻击前提
+  =root/设备掌控级,属 §14 既有边界。维持,无动作。
+  **②台账无界增长(P3,维持)**:三十五轮入册、连续四轮维持;
+  本轮附量级表(1000 万次 160MB)补入既有条目;容量上限+达限
+  拒新配对仍属将来项,不淘汰旧指纹。
+  **③prepayReserve 线性循环(P3,真新发现,已修)**:while 每次
+  +PREPAY(128),缺口来自 sealFile 帧数(文件越大越大,恶意
+  SAF provider 虚报尺寸可造百万级空转循环,理论极值 2^25 次);
+  修复双管:ensurePrepaid/prepayReserve 均改 O(1) 直达
+  (satAdd 饱和加法防 c[0]+count+16 回绕,128 粒度无下游依赖
+  丢弃),sealFile 头部前置尺寸上限(对齐 C 层
+  UINT32_MAX×8MiB=32PiB 同款,在 frames 公式与预支之前拒,
+  防 Long 溢出;C 层 begin 本会拒但预支先跑,前置对齐两道门)。
+  **④台账 fail-open(维持)**:审计明言不冒充新发现,wire-spec
+  §11/§13 已披露,可用性优先取舍。
+  **⑤门种子 Base64 String 不可擦除(硬化建议,已做)**:武装路径
+  曾把 64B 长期门种子转不可变 String 传 JNI(无法原地清零,GC 前
+  留不可控副本)——inviteSeeded 三端签名同步改原始字节
+  (WaxNative.kt/wax_jni.cpp/JniSmoke 副本),GetByteArrayRegion
+  值拷贝进栈缓冲用毕 memzero,负例同步改错误长度数组(63≠64),
+  死 import(store.b64)一并清;种子自读盘到 native 拷贝全程无
+  String 形态。
+  **⑥derive() 注释 PRK 表述(文档建议,已做)**:"64B = HKDF
+  PRK input" 不严谨——libsodium Expand 的 PRK 槽收 32B,64B 进
+  槽静默用前半;注释同步三十四轮 NEW-05 定稿表述
+  (prk=pake_raw[0..32) 截断无 Extract,owner 决策,改派生需协议
+  版本;前 32B 携带完整共享熵,256 位 PRK 强度非 128)。密码学
+  零改动(线格式不变,vectors 哈希一致佐证)。
+  审计正面确认如实入册:SPAKE2 角色绑定/确认回滚/SAS 拒绝采样/
+  文件容器全边界/伪装解析器结构校验/JNI 资源配对;审计建议的
+  pack parser 专项 fuzzing 与真机验证项留档(见 §16.11 末尾
+  审计方未完成清单,与批次 D 真机周期合流)。验证:host CTest
+  5/5、assembleDebug、testDebugUnitTest 26/26、vectors MATCH、
+  JniSmoke ALL PASSED(inviteSeeded 新签名全桥面)
 * 三方审计三十八轮(2026-11-30,基线含三十七轮修复,审计方实跑
   CTest 5/5 + UBSan 5/5,零旧快照误报;四项发现全处置):
   **①libsodium 守护分配未启用(P1,属实已修,本轮最重要)**:vendored

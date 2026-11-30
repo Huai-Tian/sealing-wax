@@ -209,15 +209,15 @@ public class JniSmoke {
          * against it through the ordinary join path, and a second client
          * against a re-armed gate gets an independent key (cross-open
          * dies at the masked header) and a fresh SAS. */
-        java.util.Base64.Encoder enc = java.util.Base64.getEncoder();
+        /* 种子直传字节数组(三十九轮发现五):不再走 Base64 String 中转,
+         *  与产品 WaxNative 签名对齐 */
         byte[] seed = new byte[64];
         for (int i = 0; i < 64; i++) seed[i] = (byte) (i * 11 + 3);
-        String seedB64 = enc.encodeToString(seed);
         long g1 = WaxNative.createSession(true);
-        String code1 = WaxNative.inviteSeeded(g1, secret, seedB64);
+        String code1 = WaxNative.inviteSeeded(g1, secret, seed);
         check(code1 != null && code1.length() == 44, "static invite len");
         long g2 = WaxNative.createSession(true);
-        check(code1.equals(WaxNative.inviteSeeded(g2, secret, seedB64)),
+        check(code1.equals(WaxNative.inviteSeeded(g2, secret, seed)),
               "static invite reproducible");
         WaxNative.freeSession(g2);
         long c1 = WaxNative.createSession(false);
@@ -226,7 +226,7 @@ public class JniSmoke {
         String sasG1 = WaxNative.sas(g1);
         check(sasG1.equals(WaxNative.sas(c1)), "gate sas equal");
         long g3 = WaxNative.createSession(true);
-        check(code1.equals(WaxNative.inviteSeeded(g3, secret, seedB64)),
+        check(code1.equals(WaxNative.inviteSeeded(g3, secret, seed)),
               "static invite survives graduation");
         long c2 = WaxNative.createSession(false);
         String rep2 = WaxNative.reply(c2, code1, secret);
@@ -243,7 +243,8 @@ public class JniSmoke {
         }
         long gb = WaxNative.createSession(true);
         try {
-            WaxNative.inviteSeeded(gb, secret, "not-base64!");
+            /* 签名改字节后的负例:错误长度(63≠64)的种子数组须拒 */
+            WaxNative.inviteSeeded(gb, secret, new byte[63]);
             check(false, "bad seed must throw");
         } catch (IllegalStateException e) {
             check(e.getMessage() != null && e.getMessage().startsWith("SWX_E_"),

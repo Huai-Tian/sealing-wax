@@ -119,11 +119,17 @@ static int mask_keystream(uint8_t out[SWX_MASK_LEN],
     return SWX_OK;
 }
 
-/* Key schedule from the 64B SPAKE2 output (pake_raw = HKDF PRK input):
+/* Key schedule from the 64B SPAKE2 output (wire-spec §5, 34th audit
+ * NEW-05 wording): the HKDF-SHA256 PRK is pake_raw[0..32) — libsodium's
+ * Expand takes a 32B PRK, so the full 64B in the PRK slot silently uses
+ * only the first half. No HKDF-Extract step (owner decision: an Extract
+ * or full-PRK change would alter derivation and need a protocol version;
+ * truncation is fine, the first 32B carry the full SPAKE2 shared secret
+ * entropy — 256-bit PRK strength, not 128).
  *
- *   session_key = HKDF-Expand(pake_raw, "session" || suite, 32)
- *   sas         = HKDF-Expand(pake_raw, "sas") -> rejection-sampled 9 digits
- *   confirm     = HKDF-Expand(pake_raw, "confirm", 32)   (reply frames only)
+ *   session_key = HKDF-Expand(pake_raw[0..32), "session" || suite, 32)
+ *   sas         = HKDF-Expand(pake_raw[0..32), "sas") -> rejection-sampled 9 digits
+ *   confirm     = HKDF-Expand(pake_raw[0..32), "confirm", 32)   (reply frames only)
  */
 static int derive(swx_session *s, const uint8_t pake_raw[64])
 {

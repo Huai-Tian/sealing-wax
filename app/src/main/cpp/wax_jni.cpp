@@ -143,31 +143,36 @@ Java_sealing_wax_bridge_WaxNative_invite(JNIEnv *env, jclass, jlong h,
 
 /* 公共会话 (§5): deterministic inviter share from a persisted gate seed —
  * the same (seed, 暗号) reproduces a byte-identical static invite code
- * every arming. Key material is zeroed after use. */
+ * every arming. Key material is zeroed after use. The seed arrives as a
+ * raw 64B byte array (三十九轮发现五: the former base64 String detour
+ * left an immutable, un-wipeable copy of the long-term gate seed on the
+ * JVM heap). */
 extern "C" JNIEXPORT jstring JNICALL
 Java_sealing_wax_bridge_WaxNative_inviteSeeded(JNIEnv *env, jclass, jlong h,
-                                               jbyteArray secret, jstring seed_b64)
+                                               jbyteArray secret, jbyteArray seed_arr)
 {
-    const char *sb = env->GetStringUTFChars(seed_b64, NULL);
-    if (sb == NULL) {
-        return NULL;
-    }
-    size_t sb_len = strlen(sb);
     uint8_t seed[SWX_GATE_SEED_LEN];
     uint8_t sec[SWX_PAIR_SECRET_MAX];
     uint8_t wire[SWX_PAIR_MSG_LEN];
     char b64[B64_PAIR_CAP];
-    size_t seed_len = 0, sec_len = 0, n = 0;
+    size_t sec_len = 0, n = 0;
     jstring out = NULL;
     int ret;
 
-    ret = swx_b64_decode(seed, sizeof seed, &seed_len, sb, sb_len);
-    if (ret == SWX_OK && seed_len != SWX_GATE_SEED_LEN) {
-        ret = SWX_E_FORMAT;
+    if (seed_arr == NULL ||
+        env->GetArrayLength(seed_arr) != (jsize) SWX_GATE_SEED_LEN) {
+        throw_swx(env, SWX_E_FORMAT);
+        return NULL;
     }
-    if (ret == SWX_OK && secret != NULL) {
+    /* GetByteArrayRegion copies by value into the stack buffer — no
+     * pinning, nothing to release; the stack copy is zeroed below */
+    env->GetByteArrayRegion(seed_arr, 0, SWX_GATE_SEED_LEN, (jbyte *) seed);
+    if (env->ExceptionCheck()) {
+        return NULL;
+    }
+    if (secret != NULL) {
         ret = secret_to_buf(env, secret, sec, sizeof sec, &sec_len);
-    } else if (ret == SWX_OK) {
+    } else {
         ret = SWX_E_ARG;
     }
     if (ret == SWX_OK) {
@@ -185,7 +190,6 @@ Java_sealing_wax_bridge_WaxNative_inviteSeeded(JNIEnv *env, jclass, jlong h,
     }
     sodium_memzero(sec, sizeof sec);
     sodium_memzero(seed, sizeof seed);
-    env->ReleaseStringUTFChars(seed_b64, sb);
     return out;
 }
 

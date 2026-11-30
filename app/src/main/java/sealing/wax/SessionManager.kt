@@ -22,7 +22,6 @@ import sealing.wax.store.LedgerEntry
 import sealing.wax.store.Persistence
 import sealing.wax.store.PublicSession
 import sealing.wax.store.SavedSession
-import sealing.wax.store.b64
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -321,7 +320,11 @@ object SessionManager {
             pairing = true
             sas = null
             armedGateId = id
-            val code = WaxNative.inviteSeeded(handle, p.gateSecret, b64(p.gateSeed))
+            /* 种子直传字节数组(三十九轮发现五):此前 b64() 把 64B 长期
+             *  门种子转不可变 String,无法原地清零、GC 前留不可控副本;
+             *  JNI 改收原始字节后,种子自读盘到 native 拷贝全程无
+             *  String 形态 */
+            val code = WaxNative.inviteSeeded(handle, p.gateSecret, p.gateSeed)
             p.lastUsedMs = System.currentTimeMillis()
             Persistence.savePublicSession(context, p)
             /* 渲染先行(二十二轮审计建议):门码渲染抛异常时 armed
@@ -333,9 +336,9 @@ object SessionManager {
         } finally {
             /* 密钥数组用毕即清(二十轮 AUDIT-59):p 是局部对象,两
              *  数组方法退出后本等 GC 回收,主动清把窗口收窄到不可
-             *  控副本(b64 的 String 不可变无法原地清零,如实声明;
-             *  §12 JVM 层清零纪律尽力而为)。持久化在清零前完成,
-             *  两数组此后无人引用,清零无副作用 */
+             *  控副本(JVM 层仍存的不可清面:String 与 GC 期留存的
+             *  数组本体,如实声明;§12 JVM 层清零纪律尽力而为)。
+             *  持久化在清零前完成,两数组此后无人引用,清零无副作用 */
             p.gateSecret.fill(0)
             p.gateSeed.fill(0)
             /* 武装失败回滚(二十一轮 AUDIT-62):inviteSeeded 或保存
@@ -418,20 +421,30 @@ object SessionManager {
     }
 
     /** Saved conversation: extend the prepaid segment when it runs low.
-     *  循环推进(三方审计十五轮 SWX-AUDIT-36):单条文本最长 256 片,
+     *  推进语义(三方审计十五轮 SWX-AUDIT-36):单条文本最长 256 片,
      *  屏蔽词重掷逐轮全量消耗计数器,大文件每片一计数器——单次操作
      *  消耗可远超单份预支(128);原"只加一次"的实现会让实际 sendNext
      *  越过 prepaidEnd,崩溃在 onStop 落盘之前则重开从预支上界恢复,
-     *  重用已消耗的计数器(违反 §4 绝不重号)。循环推到 prepaidEnd
-     *  覆盖实际消耗为止,持久化值恒大于下一次可用计数器。 */
+     *  重用已消耗的计数器(违反 §4 绝不重号)。
+     *  O(1) 直达(三十九轮):原 while 每次 +128,循环次数随缺口线性
+     *  膨胀;一次计算直达 need,128 粒度无任何下游依赖(盘上只是
+     *  数值),语义只要求 prepaidEnd > 实际消耗+余量 */
     private fun ensurePrepaid() {
         val s = saved ?: return
         val c = WaxNative.counters(handle)
-        while (c[0] + PREPAY_MARGIN >= prepaidEnd) {
-            prepaidEnd += PREPAY
+        val need = satAdd(c[0], PREPAY_MARGIN)
+        if (need >= prepaidEnd) {
+            prepaidEnd = if (need == Long.MAX_VALUE) need else need + 1
         }
         Persistence.writeCounters(ctx(), s.id, prepaidEnd, c[1])
     }
+
+    /** 饱和加法(三十九轮):c[0] 可近 INT64_MAX(C 层钳位上限),
+     *  朴素 + 回绕成小值会令预支判定失效(回绕值小于实际消耗);
+     *  饱和到 Long.MAX_VALUE,C 层 send_next 超 SWX_COUNTER_MAX 的
+     *  seal 自拒,不产生虚假可发假象。b 须非负(调用方保证) */
+    private fun satAdd(a: Long, b: Long): Long =
+        if (a > Long.MAX_VALUE - b) Long.MAX_VALUE else a + b
 
     /** 操作前按最坏情况预支(三方审计三十四轮 NEW-01):此前预支只在
      *  操作完成后扩展——单次文本(256 片×9 次重掷=2304 号)或大文件
@@ -442,9 +455,12 @@ object SessionManager {
     private fun prepayReserve(count: Long) {
         val s = saved ?: return
         val c = WaxNative.counters(handle)
-        val need = c[0] + count + PREPAY_MARGIN
-        while (prepaidEnd < need) {
-            prepaidEnd += PREPAY
+        /* O(1) 直达 + 饱和(三十九轮发现三):原 while 每次 +128,缺口
+         *  来自 sealFile 的帧数(文件越大缺口越大,恶意 SAF provider
+         *  虚报尺寸可造百万级循环);一次计算直达,饱和防回绕 */
+        val need = satAdd(satAdd(c[0], count), PREPAY_MARGIN)
+        if (need > prepaidEnd) {
+            prepaidEnd = need
         }
         Persistence.writeCounters(ctx(), s.id, prepaidEnd, c[1])
     }
@@ -918,6 +934,12 @@ object SessionManager {
         onProgress: (Long) -> Unit = {},
     ): LedgerEntry {
         require(handle != 0L) { "没有活跃会话" }
+        /* 尺寸前置上限(三十九轮发现三):对齐 C 层 file_seal_begin 的
+         *  UINT32_MAX×chunk 上限(total_chunks 是 uint32),在 frames
+         *  公式与预支之前拒——恶意/损坏的 SAF provider 虚报 size 可
+         *  令公式 Long 溢出、把天文数字推给预支;C 层 begin 本会拒,
+         *  但预支先跑,前置对齐两道门 */
+        require(meta.size in 0..4_294_967_295L * (8L shl 20)) { "SWX_E_LEN" }
         /* 最坏情况预支(三十四轮 NEW-01):帧数 = ceil((4+元数据+文件
          *  字节)/8MiB),+1 容错;操作前先落盘覆盖,大文件中途崩溃
          *  不再重号 */

@@ -44,8 +44,9 @@ object WaxNative {
      *  (seed, 暗号) reproduces a byte-identical static invite code every
      *  arming. Identical upstream pipeline (spake2 integration change #5);
      *  the seed is 64B CSPRNG output captured once at gate creation and
-     *  never derived from the 暗号 (§8). */
-    external fun inviteSeeded(h: Long, secret: ByteArray, seedB64: String): String
+     *  never derived from the 暗号 (§8). Seed travels as raw bytes
+     *  (三十九轮: no immutable-String detour of the long-term gate seed). */
+    external fun inviteSeeded(h: Long, secret: ByteArray, seed: ByteArray): String
 
     /** Consumes the invite with the SAME 暗号, returns the reply code
      *  (base64, 88 chars): 32B share || 32B HKDF confirm. */
