@@ -858,19 +858,19 @@ object SessionManager {
         }
     }
 
-    /** 验证暂存(三方审计四十一轮发现二):decryptSwx(commit=false) 验证
-     *  通过的 entry 暂存于此,调用方交付成功后调 [commitPendingFile]
-     *  真正入账;交付失败不调,暂存被下一次 decryptSwx 覆盖,不产生
-     *  幽灵条目。sessionDispatcher 串行保证无并发触碰 */
-    private var pendingFileEntry: LedgerEntry? = null
+    /** 解密交付结果(三方审计四十三轮,携带式):气泡与待提交账本
+     *  条目一体返回——commit=false 时 entry 由导出事务持有,交付
+     *  成功后 [commitFile] 提交;替代四十一轮的全局暂存
+     *  pendingFileEntry(全局可变状态曾在"导出失败→切换会话→
+     *  重导已见文件"链上跨会话串线,四十三轮发现一废除之)。
+     *  bubble=null 且 pending=null=re-import(账本已见,导出
+     *  照旧、无新历史);bubble 非空而 pending 空=交付遍当场已入账 */
+    internal class FileDeliver(val bubble: UiMessage?, val pending: LedgerEntry?)
 
-    /** 交付提交(四十一轮发现二):核验遍即 recordLedger 曾令交付失败
-     *  (写用户目标出错)后账本已提交而无气泡,fileSeen 去重令重导
-     *  永无新条目,历史与交付不一致——验证与提交分离后此处是唯一
-     *  的交付完成入账点 */
-    internal fun commitPendingFile() {
-        pendingFileEntry?.let { recordLedger(it) }
-        pendingFileEntry = null
+    /** 交付提交(四十一轮发现二语义,四十三轮改携带式):写用户目标
+     *  成功后由导出事务调用,该解密事务的 entry 入账 */
+    internal fun commitFile(e: LedgerEntry) {
+        recordLedger(e)
     }
 
     /** True when this exact .swx byte stream was already received (either
@@ -1141,9 +1141,11 @@ object SessionManager {
      * .swx any number of times succeeds (the old live-handle path replayed
      * consumed counters and failed with SWX_E_REPLAY). The ledger entry is
      * deduped by hash — re-exports of the same byte stream are not new
-     * events. Returns the "[文件] name (size)" bubble on first import,
-     * null on a re-import (history already has it). Plaintext exists only
-     * in the stream.
+     * events. Returns a [FileDeliver]: the "[文件] name (size)" bubble on
+     * first import (null bubble on a re-import — history already has it),
+     * plus the pending entry when commit=false (carried by the export
+     * transaction, 四十三轮; committed in-place when commit=true).
+     * Plaintext exists only in the stream.
      *
      * 容器合约(三方审计十五轮,SWX-AUDIT-25/33;十六轮 AUDIT-43
      * 填充兼容修正):接收端按"信任最小化"强制容器级不变量——
@@ -1158,17 +1160,17 @@ object SessionManager {
      * Kotlin 单看更严、Native 单看合规、合在一起不兼容);③片序/
      * 总数字段自洽(既有 expectedIdx/total 检查)。
      */
-    fun decryptSwx(
+    internal fun decryptSwx(
         input: InputStream,
         out: OutputStream,
         hash: ByteArray,
         onProgress: (Long) -> Unit = {},
-        /* 验证与提交分离(三方审计四十一轮发现二):commit=false 只验证
-         *  并暂存 entry(pendingFileEntry),气泡照常构造返回;调用方
-         *  交付成功后 commitPendingFile() 入账。默认 true=交付完成
-         *  即入账(交付遍即最终遍的形态) */
+        /* 验证与提交分离(四十一轮发现二;四十三轮改携带式):commit=false
+         *  只验证,待提交 entry 装进 FileDeliver 由导出事务持有,交付
+         *  成功后 commitFile() 入账。默认 true=交付完成即入账(交付遍
+         *  即最终遍的形态) */
         commit: Boolean = true,
-    ): UiMessage? {
+    ): FileDeliver {
         require(handle != 0L) { "没有活跃会话" }
         val blob = WaxNative.exportState(handle)
         /* 导入失败亦清 blob(二十九轮 NEW-03,与 peekSwxMeta 同款) */
@@ -1272,21 +1274,30 @@ object SessionManager {
             val m = meta ?: error("SWX_E_EMPTY")
             require(expectedIdx == total) { "SWX_E_TRUNCATED" }
             require(remaining == 0L) { "SWX_E_TRUNCATED" }
-            if (fileSeen(hash)) return null    /* re-import: export again, no new entry */
+            if (fileSeen(hash)) {
+                /* re-import: export again, no new entry(四十三轮:
+                 *  返回不含 pending,不携带任何待提交状态) */
+                return FileDeliver(null, null)
+            }
             val entry = LedgerEntry(m.name, hash, fp, m.size, DIR_RECEIVED, counter,
                                     System.currentTimeMillis())
             if (commit) {
+                /* 交付遍即最终遍(大文件):交付完成当场入账,气泡
+                 *  随结果返回,pending 为空(四十一轮+四十三轮) */
                 recordLedger(entry)
-                /* 本条已直接入账,此前暂存的旧 entry 作废(四十一轮) */
-                pendingFileEntry = null
-            } else {
-                /* 暂存待交付(四十一轮发现二):核验遍/快路解密完成时
-                 *  交付尚未发生;此前核验遍即记账,交付失败(写用户
-                 *  目标出错)时账本已提交而无气泡,fileSeen 去重令
-                 *  重导永无新条目 */
-                pendingFileEntry = entry
+                return FileDeliver(fileUi(entry), null)
             }
-            return fileUi(entry)
+            /* 验证未提交(四十一轮发现二):核验遍/快路解密完成时
+             *  交付尚未发生——此前核验遍即记账,交付失败(写用户
+             *  目标出错)时账本已提交而无气泡,fileSeen 去重令
+             *  重导永无新条目。四十三轮改携带式:待提交 entry 装进
+             *  返回值由导出事务持有,写目标成功后 commitFile
+             *  提交;不再用全局暂存(pendingFileEntry 曾在
+             *  导出失败→切换会话→重导已见文件的链上跨会话
+             *  串线,freeConversation/fileSeen 均不清它,旧
+             *  entry 会误入新会话账本——全局可变状态自根上消除,
+             *  事务边界=导出协程的局部变量作用域) */
+            return FileDeliver(fileUi(entry), entry)
         } finally {
             WaxNative.freeSession(scratch)
             /* 导出 blob 含会话密钥,用毕即清(二十七轮) */

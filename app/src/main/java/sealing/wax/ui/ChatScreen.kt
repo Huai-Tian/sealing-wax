@@ -260,9 +260,12 @@ fun ChatScreen(
      *  AUDIT-08 语义保留);交付中途 IO 错的半截处理姿态与原复制失败
      *  一致(REC-02 尽力删目标)。两遍都读 pass 1 的私有快照(09:三
      *  读同源不变)。账本时序(四十一轮发现二):验证与提交分离,
-     *  核验遍只验证暂存,交付遍/交付成功点入账并出气泡;同 hash
-     *  重复导入去重返回 null(重复解密不产生新历史,账本层既有
-     *  裁决);交付失败=无气泡无账本,历史与交付一致。 */
+     *  核验遍只验证,待提交 entry 装进 FileDeliver 随返回值走(四十三
+     *  发现一改携带式:全局暂存曾在"导出失败→切换会话→重导已见
+     *  文件"链上跨会话串线,现由导出协程局部持有),交付成功点
+     *  commitFile 入账并出气泡;同 hash 重复导入去重返回空气泡
+     *  (重复解密不产生新历史,账本层既有裁决);交付失败=无气泡
+     *  无账本,历史与交付一致。 */
     val pickTarget = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
@@ -272,7 +275,7 @@ fun ChatScreen(
         if (uri != null && src != null && hash != null && size != null) scope.launch {
             try {
                 busy = context.getString(R.string.busy_decrypting)
-                val bubble = withContext(SessionManager.sessionDispatcher) {
+                val deliver = withContext(SessionManager.sessionDispatcher) {
                     if (size <= SessionManager.memFastLimit) {
                         /* 小文件快路:单遍解密进内存,核验全过即发布;
                          *  明文缓冲用毕即清(十七轮 AUDIT-45):成功/异常
@@ -280,37 +283,40 @@ fun ChatScreen(
                          *  (GC 内部副本无法保证,§12 JVM 层既有边界) */
                         val sink = SessionManager.MemSink(size.toInt())
                         try {
-                            val b = src.inputStream().use { i ->
-                                /* 验证暂存(四十一轮发现二):交付(写用户目标)
-                                 *  成功后才 commitPendingFile 入账;写失败
-                                 *  则无气泡无账本,重导自愈 */
+                            /* 携带式待提交(四十三轮发现一):entry 随
+                             *  FileDeliver 返回、由本导出协程局部持有,
+                             *  写用户目标成功才 commitFile 入账;写
+                             *  失败则随协程消亡——全局暂存曾在切换
+                             *  会话后串线,自根上消除 */
+                            val d = src.inputStream().use { i ->
                                 SessionManager.decryptSwx(i, sink, hash, commit = false)
                             }
                             context.contentResolver.openOutputStream(uri)!!.use { o ->
                                 o.write(sink.buf, 0, sink.pos)
                             }
-                            SessionManager.commitPendingFile()
-                            b
+                            d.pending?.let { SessionManager.commitFile(it) }
+                            d
                         } finally {
                             sink.buf.fill(0)
                         }
                     } else {
                         /* 大文件:先核后写两遍。核验遍明文即扔(丢弃池),
-                         * 只验证不记账(四十一轮发现二,气泡由交付遍
-                         * 产出);交付遍直写用户目标,交付完成即入账 */
+                         * 只验证不记账(四十一轮发现二;核验遍的
+                         * FileDeliver 连同 pending 一并丢弃,气泡由
+                         * 交付遍产出);交付遍直写用户目标,交付完成
+                         * 即入账(pending=null) */
                         src.inputStream().use { i ->
                             SessionManager.decryptSwx(i, SessionManager.DiscardSink, hash,
                                                       commit = false)
                         }
-                        val b = context.contentResolver.openOutputStream(uri)!!.use { o ->
+                        context.contentResolver.openOutputStream(uri)!!.use { o ->
                             src.inputStream().use { i ->
                                 SessionManager.decryptSwx(i, o, hash)
                             }
                         }
-                        b
                     }
                 }
-                bubble?.let { SessionManager.messages.add(it) }
+                deliver.bubble?.let { SessionManager.messages.add(it) }
                 pendingSwx = null
                 swxHash = null
                 swxSize = null

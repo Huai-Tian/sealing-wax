@@ -2197,6 +2197,46 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* 三方审计四十三轮(2026-11-30,基线含四十二轮修复,审计方实跑
+  CTest 5/5+公开仓库交叉核对(确认 pendingFileEntry 缺陷在公开
+  main 同在,非解压异常);一项代码缺陷已修,四项设计风险全为
+  既有披露维持):
+  **①pendingFileEntry 跨会话残留(P3,四十一轮修复自身的状态
+  生命周期缺陷,已修)**:全局暂存 freeConversation 不清、fileSeen
+  提前返回不碰、快路 commitPendingFile 无条件提交——审计复现链:
+  A 会话暂存→写目标失败(暂存残留)→切 B(freeConversation 不清)
+  →B 重导已见文件(fileSeen 返回 null,暂存不动)→快路写目标
+  成功→无条件 commitPendingFile 把 A 的 entry 写进 B 的账本(跨
+  会话串线,文件名/哈希/计数器错账)。修复按审计建议的携带式
+  (比补清理更彻底):废除全局 pendingFileEntry,decryptSwx 返回
+  FileDeliver(bubble+pending 一体),commit=false 时 entry 由
+  导出协程局部持有(事务边界=局部变量作用域),写目标成功
+  commitFile(it) 入账;大文件核验遍的 FileDeliver 连同 pending
+  一并丢弃,交付遍 commit=true 当场入账(pending=null);全局
+  可变状态自根上消除,串线在编译层面不可再现(比运行时清理强
+  一档:没有状态就没有残留)。freeConversation 无需补清理(字段
+  已不存在);fileSeen 路径返回 FileDeliver(null,null) 不携带
+  任何待提交状态。JVM 层无 SessionManager 可测面(需 Android
+  运行时),审计建议的 UI 流程回归测试归真机/仪器测试批次 D,
+  如实入册。decryptSwx 顺带降 internal(单模块内调用方)。
+  **②静态邀请码份额复用(设计风险,维持既有披露)**:wire-spec
+  §4 既披露+三十七轮 public_secret_hint 已做 UI 明示;审计本轮
+  引 RFC 9382 复用警告佐证,与既有披露一致,无动作。
+  **③无消息级棘轮(设计风险,维持)**:wire-spec 既有边界;
+  会话状态=高价值秘密的表述已在 §10/§14。
+  **④台账 fail-open(设计风险,维持)**:连续多轮维持;审计
+  建议的"账本不可读时拒握手"与既有可用性裁决相反,维持。
+  **⑤响应方确认不对称(协议取舍,维持)**:PAKE 标准形态
+  (confirm 单向:邀请方经回复码的 confirm 验证响应方,响应方
+  经后续认证消息确认邀请方),wire-spec §2/§4 既有描述,非缺陷。
+  **JNI 异常分支清零(加固建议,无具体定位,维持)**:审计未给
+  出具体位置;异常路径清零已于清账批(0053)系统覆盖,历轮审计
+  多次正面确认,无动作。
+  审计方自查纪律继续入册:ASan 超时如实报"不称完整通过"不虚
+  报;"README 内部审查记录≠正式第三方审计"的表述与项目立场
+  一致(§16.1 既有声明);建议以 commit SHA 固定复审基线=推送
+  后自然达成。验证:assembleDebug、testDebugUnitTest 28/28
+  (纯 Kotlin 改动,C 核/JNI 零触碰,host/vectors/JniSmoke 不涉)
 * 三方审计四十二轮(2026-11-30,同一快照补审,审计方首次完整
   ASan+UBSan 15/15 全跑(不再部分结果),实跑 JniSmoke+vectors;
   三项内容:一项修复落地,一项健壮性修复,一项审计自我纠正):
