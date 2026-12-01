@@ -49,3 +49,12 @@ add_test(NAME vector_gen_selfcheck COMMAND vector_gen)
 # 而非回归断言;zh 5880 即本工具口径的历史实测。
 add_executable(cal_density cal_density.c)
 target_link_libraries(cal_density PRIVATE swx_core spake2 sodium)
+
+# 语言包加载器模糊测试(批E',批D' 导入通道开放的对抗面):确定性
+# PRNG 四类结构变异万次喂 swx_pack_load,断言零崩溃+拒收不半建对象;
+# 包路径注入与 test_disguise 同款。
+add_executable(test_pack_fuzz test_pack_fuzz.c)
+target_link_libraries(test_pack_fuzz PRIVATE swx_core spake2 sodium)
+target_compile_definitions(test_pack_fuzz PRIVATE
+    SWX_TEST_PACK="${CMAKE_CURRENT_SOURCE_DIR}/../../assets/packs/zh-simplified.bin")
+add_test(NAME test_pack_fuzz COMMAND test_pack_fuzz)
