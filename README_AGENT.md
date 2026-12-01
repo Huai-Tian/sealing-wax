@@ -2234,6 +2234,25 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 审计修复批G-1:语言包 Native 句柄 UAF 统一串行化(2026-12-01,
+  三方审计 P1"reload 释放与在途句柄读取竞态";所有者裁决方案=统一串行化)**:
+  审计坐实:批D' import 走 Dispatchers.IO、删除走主线程,而 seal/decode/
+  路由在 sessionDispatcher——reload 的 packFree 可打进正在使用的句柄窗口,
+  Native UAF;批D' 注释里"用户操作时间线上串行不可交叠"的论证被推翻。
+  全触点盘点(收口证据):配对族 startInvite/startJoin/completeInvite/
+  armPublicSession、数据片 sealTextDisguised/openPasted、文件族、历史
+  重放(openSaved 内 decryptHistoryEntry)**全部已在 sessionDispatcher**
+  (AUDIT-37/44 既有纪律);越界面仅设置屏四处。修复:①LangPacks
+  import/remove/wordMass/blockedMass 四入口 suspend 化,内部
+  withContext(SessionManager.sessionDispatcher)——句柄释放与全部句柄
+  读取同队列,结构性互斥;②设置屏 q/blockedMass 与逐词 wordMass 查询改
+  produceState(组合线程不再直触 native 句柄);③导入调用撤掉 IO 挂载
+  (import 自跳)、删除按钮入 scope.launch;④reload 注释改写为并发
+  不变量:packFree 只允许发生在 sessionDispatcher,新增句柄触点必须走
+  同一调度器(硬纪律),synchronized 只管列表替换原子性与首载去重。
+  验证:gradle 全链+单测绿。真机验证归所有者(导入/删除与发送/粘贴
+  解密并发操作)。批G-2(导入大小三层上限+包 ID 白名单+词条字符域门
+  +open_pair native 长度门)接续。
 * **1.1.1 真机回归修复:en/ru 数据片粘贴不解密不报错(2026-12-01 所有者
   真机反馈"对方发来英语或俄语密文,粘贴后没有解密也没有说错误")**:
   根因=openPasted 粘贴解析 `split(\s+)` 按空白切分逐 token 试解——

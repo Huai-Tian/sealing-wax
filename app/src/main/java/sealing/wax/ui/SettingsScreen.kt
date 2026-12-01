@@ -43,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -159,8 +160,12 @@ fun SettingsScreen(onBack: () -> Unit) {
             var blockedList by remember { mutableStateOf(LangPacks.blockedWords(context)) }
             var blockOpen by remember { mutableStateOf(false) }
             var newWord by remember { mutableStateOf("") }
-            /* 合计出场率 q = 分档预警标尺(消息干净概率随 (1-q)^词数 衰减) */
-            val q = remember(blockedList) { LangPacks.blockedMass(context) }
+            /* 合计出场率 q = 分档预警标尺(消息干净概率随 (1-q)^词数 衰减)。
+             *  查询经 LangPacks.blockedMass 内跳会话串行调度器(审计 P1:
+             *  句柄读取与释放同队列),produceState 承接异步结果 */
+            val q by produceState(0.0, blockedList) {
+                value = LangPacks.blockedMass(context)
+            }
             val qColor = when {
                 q >= 0.01 -> MaterialTheme.colorScheme.error
                 q >= 0.003 -> androidx.compose.ui.graphics.Color(0xFFF57F17)
@@ -231,8 +236,11 @@ fun SettingsScreen(onBack: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(w, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        /* 单词出场率(不在词表 = 恒不出场,屏蔽无代价) */
-                        val m = remember(w) { LangPacks.wordMass(context, LangPacks.selectedId, w) }
+                        /* 单词出场率(不在词表 = 恒不出场,屏蔽无代价);
+                         *  查询经 wordMass 内跳会话串行调度器(审计 P1) */
+                        val m by produceState(-1.0, w) {
+                            value = LangPacks.wordMass(context, LangPacks.selectedId, w)
+                        }
                         Text(
                             if (m < 0) stringResource(R.string.blocked_word_missing)
                             else "%.2f%%".format(m * 100),
@@ -261,9 +269,10 @@ fun SettingsScreen(onBack: () -> Unit) {
                             context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                         }
                     }.getOrNull()
-                    val r = if (bytes == null) null else withContext(Dispatchers.IO) {
+                    /* 导入本身经 LangPacks.import 内跳会话串行调度器
+                     *  (审计 P1:句柄释放与在途读取同队列),此处无需再挂 IO */
+                    val r = if (bytes == null) null else
                         runCatching { LangPacks.import(context, bytes) }.getOrNull()
-                    }
                     val msg = when (r) {
                         is LangPacks.ImportResult.Ok ->
                             context.getString(R.string.settings_import_ok, r.id)
@@ -317,9 +326,13 @@ fun SettingsScreen(onBack: () -> Unit) {
                             modifier = Modifier.weight(1f),
                         )
                         TextButton(onClick = {
-                            LangPacks.remove(context, p)
-                            imported = LangPacks.imported(context)
-                            packVersion++
+                            /* remove suspend 内跳会话串行调度器(审计 P1):
+                             *  删除触发的 packFree 与在途句柄读取同队列 */
+                            scope.launch {
+                                LangPacks.remove(context, p)
+                                imported = LangPacks.imported(context)
+                                packVersion++
+                            }
                         }) { Text(stringResource(R.string.common_delete)) }
                     }
                 }

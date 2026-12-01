@@ -13,6 +13,7 @@ package sealing.wax
 
 import android.content.Context
 import android.util.Base64
+import kotlinx.coroutines.withContext
 import sealing.wax.bridge.WaxNative
 import sealing.wax.store.AppPrefs
 
@@ -160,13 +161,21 @@ object LangPacks {
         data object Clash : ImportResult         /* 流头路由位撞车 */
     }
 
-    /** 导入语言包:拒收规则与 [load] 收录纪律完全同款(载不动/名空/
-     *  同名让位/撞位让位/密度缺),全部通过才落盘 filesDir/packs 并
-     *  重载注册表。落盘名 = manifest id 安全化(id 是包内字符串,不作
-     *  路径信任:非 [A-Za-z0-9-_.] 一律替换为 _,长度不变故非空,无
-     *  目录分隔符即无逃逸面);覆盖同名残留文件 = 顺带清障(同名好包
-     *  必然先被 Duplicate 拦下,能走到覆盖的只有拒收过的坏文件)。 */
-    fun import(context: Context, bytes: ByteArray): ImportResult {
+    /** 导入语言包(统一串行化,审计 P1 修复 2026-12):suspend 化,
+     *  内部跳 SessionManager.sessionDispatcher——句柄释放(reload 的
+     *  packFree)与全部句柄读取(seal/decode/路由/出场率,经盘点
+     *  均已在同一调度器)同队列串行,导入/删除与在途伪装操作结构性
+     *  互斥,Native 句柄 UAF 面关闭。拒收规则与 [load] 收录纪律
+     *  完全同款(载不动/名空/同名让位/撞位让位/密度缺),全部通过
+     *  才落盘 filesDir/packs 并重载注册表。落盘名 = manifest id
+     *  安全化(id 是包内字符串,不作路径信任:非 [A-Za-z0-9-_.]
+     *  一律替换为 _,长度不变故非空,无目录分隔符即无逃逸面);
+     *  覆盖同名残留文件 = 顺带清障(同名好包必然先被 Duplicate
+     *  拦下,能走到覆盖的只有拒收过的坏文件)。 */
+    suspend fun import(context: Context, bytes: ByteArray): ImportResult =
+        withContext(SessionManager.sessionDispatcher) { importLocked(context, bytes) }
+
+    private fun importLocked(context: Context, bytes: ByteArray): ImportResult {
         if (bytes.isEmpty()) return ImportResult.BadFormat
         val h = runCatching { WaxNative.packLoad(bytes) }.getOrDefault(0)
         if (h == 0L) return ImportResult.BadFormat
@@ -197,9 +206,13 @@ object LangPacks {
     fun imported(context: Context): List<Pack> =
         ensure(context).filter { it.file != null }
 
-    /** 删除导入包:删文件 + 重载。删的是当前选中包时回落 off(base64
+    /** 删除导入包(统一串行化,同 [import]):suspend 化内跳会话串行
+     *  调度器。删文件 + 重载;删的是当前选中包时回落 off(base64
      *  出站),偏好不残留死 id。 */
-    fun remove(context: Context, p: Pack) {
+    suspend fun remove(context: Context, p: Pack) =
+        withContext(SessionManager.sessionDispatcher) { removeLocked(context, p) }
+
+    private fun removeLocked(context: Context, p: Pack) {
         val name = p.file ?: return
         java.io.File(context.filesDir, "packs/$name").delete()
         if (selectedId == p.id) select(context, AppPrefs.DISGUISE_OFF)
@@ -209,9 +222,18 @@ object LangPacks {
     /** 导入/删除后的注册表重建:先释放全部旧句柄再重载。收录包"进程
      *  内常驻 free 不做"纪律不破——重载是重新收录,旧句柄在替换前
      *  必须回收,否则每次导入泄漏整表 native 内存(词表+双精度表,
-     *  MB 级)。与 @Volatile 缓存替换同一并发模型:替换是原子引用换
-     *  表,极端 in-flight 使用者(后台解码协程正持旧 handle)与导入
-     *  在用户操作时间线上串行不可交叠,与既有 load 缓存模型同口径。 */
+     *  MB 级)。
+     *
+     *  并发不变量(审计 P1 修复 2026-12,原"时间线不可交叠"论证
+     *  被审计推翻):packFree 只允许发生在 sessionDispatcher 线程;
+     *  全部句柄读取(配对 seal/open、数据片 seal/decode、路由
+     *  packClaimsCodepoint、出场率 packWordMass)同样全在
+     *  sessionDispatcher(既有 AUDIT-37/44 会话串行调度器纪律,本
+     *  批把导入/删除/设置屏查询也收编入列)——释放与读取同队列,
+     *  in-flight 使用者天然先于后到的 reload 完成,UAF 结构性不
+     *  可达。synchronized 只负责列表替换的原子性与 ensure 首载
+     *  去重,不承担生命周期。新增句柄触点必须走同一调度器,这是
+     *  硬纪律。 */
     private fun reload(context: Context) {
         synchronized(this) {
             packs?.forEach { runCatching { WaxNative.packFree(it.handle) } }
@@ -234,24 +256,30 @@ object LangPacks {
         AppPrefs.writeBlocked(context, distinct)
     }
 
-    /** 屏蔽词在某包中的出场率(0~1;-1 = 词不在表内,恒不出场)。 */
-    fun wordMass(context: Context, packId: String, word: String): Double {
-        val p = ensure(context).firstOrNull { it.id == packId } ?: return -1.0
-        return runCatching { WaxNative.packWordMass(p.handle, word) }.getOrDefault(-1.0)
-    }
+    /** 屏蔽词在某包中的出场率(0~1;-1 = 词不在表内,恒不出场)。
+     *  句柄读取统一串行化(审计 P1 修复 2026-12):suspend 内跳
+     *  SessionManager.sessionDispatcher,与句柄释放(导入/删除的
+     *  reload packFree)同队列,Native 句柄 UAF 面结构性关闭。 */
+    suspend fun wordMass(context: Context, packId: String, word: String): Double =
+        withContext(SessionManager.sessionDispatcher) {
+            val p = ensure(context).firstOrNull { it.id == packId }
+                ?: return@withContext -1.0
+            runCatching { WaxNative.packWordMass(p.handle, word) }.getOrDefault(-1.0)
+        }
 
     /** 屏蔽集合在选中包中的总出场率(分档预警标尺:消息干净概率随
      *  (1-q)^词数 衰减;q<0.003 正常 / <0.01 偶发超限 / >=0.01 重掷
-     *  大概率失效)。无选中包返回 0。 */
-    fun blockedMass(context: Context): Double {
-        val p = current(context) ?: return 0.0
-        var q = 0.0
-        for (w in blocked) {
-            val m = runCatching { WaxNative.packWordMass(p.handle, w) }.getOrDefault(-1.0)
-            if (m > 0) q += m
+     *  大概率失效)。无选中包返回 0。句柄读取同走会话串行调度器。 */
+    suspend fun blockedMass(context: Context): Double =
+        withContext(SessionManager.sessionDispatcher) {
+            val p = current(context) ?: return@withContext 0.0
+            var q = 0.0
+            for (w in blocked) {
+                val m = runCatching { WaxNative.packWordMass(p.handle, w) }.getOrDefault(-1.0)
+                if (m > 0) q += m
+            }
+            q
         }
-        return q
-    }
 
     /** 片文本是否含屏蔽词(子串匹配,宁重勿漏)。 */
     fun hitsBlocked(piece: String): Boolean {
