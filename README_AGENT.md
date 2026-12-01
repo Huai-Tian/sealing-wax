@@ -2222,6 +2222,18 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   launch(sessionDispatcher) 协程体逐一过目(doExit/填充档位/配对
   导航回调=compose 状态写,snapshot 系统多线程安全不崩)——
   无残余隐患,此类收口完毕
+* **1.1.0 发布**(2026-11-30 15:13Z,GitHub Release tag 1.1.0):批次 D
+  全链收口后所有者签发。发布态核验(发布后实测):正文=所有者定稿
+  三板块(新增/调整/提示)十项;五件 APK(四 ABI 分片+universal,
+  5.7~6.7MB)全挂且逐件带 sha256 摘要;universal 实机下载哈希与
+  摘要逐字一致(d02b430b...);apksigner verify=Verifies(v2 方案
+  签名,minSdk 24=Android 7+ 安装无障碍);main(#132)与 tag
+  (#133)CI 双绿,充盈尾巴校准后零闪失。1.0.0→1.1.0 全程:
+  48 轮三方审计收敛、批次 A~D 闭环、真机回归(范围与未覆盖项
+  如实挂账)。余项:Dependabot alerts+Dependency Review 待所有者
+  仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
+  口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
+  评估,锚点既有)。
 * CI 闪失·充盈尾巴上界校准(2026-11-30,run #131 host-tests 红于
   "FAIL: disguise: piece fill 4050"):排查结论=测试断言口径过紧的
   概率性闪失,非代码缺陷——树与本地验证版逐字节一致(am 完好),
