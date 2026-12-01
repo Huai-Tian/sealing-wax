@@ -582,7 +582,11 @@ public class JniSmoke {
         /* ---- 批C' 多语种包冒烟(args[1..]: en/ru 包,可选参数) ----
          * 逐包验证:加载/id 路由位/认领互斥/密度值域/词数充盈往返/
          * 空格显示层形态(词间空格、标点贴靠、base64 形态互斥——含
-         * 空格永非 base64,路由歧义为零)。zh 特化断言(0xA1)不在此段。 */
+         * 空格永非 base64,路由歧义为零)。zh 特化断言(0xA1)不在此段。
+         * ja/ko(1.1.1 语种扩展):0xA4 连写无空格(flags=0 同 zh 路线,
+         * 反向断言"必无空格")/0xA5 空格分写(띄어쓰기,同 en/ru 路线);
+         * ja 认领与 zh 在汉字区重叠是设计特性(流头包 ID 为硬判据,
+         * 多包试解收口),互斥断言只做无歧义区段(假名/谚文/拉丁)。 */
         for (int ai = 1; ai < args.length; ai++) {
             byte[] pkD2 = java.nio.file.Files.readAllBytes(
                     java.nio.file.Paths.get(args[ai]));
@@ -591,7 +595,9 @@ public class JniSmoke {
             int pid2 = WaxNative.packId(pk2);
             String nm2 = WaxNative.packName(pk2);
             check((pid2 == 0xA2 && "en".equals(nm2)) ||
-                  (pid2 == 0xA3 && "ru".equals(nm2)),
+                  (pid2 == 0xA3 && "ru".equals(nm2)) ||
+                  (pid2 == 0xA4 && "ja".equals(nm2)) ||
+                  (pid2 == 0xA5 && "ko".equals(nm2)),
                   "pack: id/name " + pid2 + "/" + nm2);
             long[] d2 = WaxNative.packDensity(pk2);
             check(d2 != null && d2.length == 2 && d2[0] >= 500 && d2[1] >= 500,
@@ -603,21 +609,42 @@ public class JniSmoke {
                 check(!WaxNative.packClaimsCodepoint(pk2, 0x4E2D) &&
                       !WaxNative.packClaimsCodepoint(pk2, 0x0430),
                       "pack: en not claims zh/ru");
-            } else {
+            } else if ("ru".equals(nm2)) {
                 check(WaxNative.packClaimsCodepoint(pk2, 0x0430) &&
                       WaxNative.packClaimsCodepoint(pk2, 0x044F),
                       "pack: ru claims cyrillic");
                 check(!WaxNative.packClaimsCodepoint(pk2, 'a') &&
                       !WaxNative.packClaimsCodepoint(pk2, 0x4E2D),
                       "pack: ru not claims en/zh");
+            } else if ("ja".equals(nm2)) {
+                /* 假名=日语独有锚(あ/ア);汉字区与 zh 重叠不断言 */
+                check(WaxNative.packClaimsCodepoint(pk2, 0x3042) &&
+                      WaxNative.packClaimsCodepoint(pk2, 0x30A2),
+                      "pack: ja claims kana");
+                check(!WaxNative.packClaimsCodepoint(pk2, 'a') &&
+                      !WaxNative.packClaimsCodepoint(pk2, 0xAC00) &&
+                      !WaxNative.packClaimsCodepoint(pk2, 0x0430),
+                      "pack: ja not claims en/ko/ru");
+            } else {
+                check(WaxNative.packClaimsCodepoint(pk2, 0xAC00) &&
+                      WaxNative.packClaimsCodepoint(pk2, 0xD7A3),
+                      "pack: ko claims hangul");
+                check(!WaxNative.packClaimsCodepoint(pk2, 'a') &&
+                      !WaxNative.packClaimsCodepoint(pk2, 0x3042),
+                      "pack: ko not claims en/ja");
             }
             byte[] fr2 = new byte[600];
             for (int i = 0; i < fr2.length; i++) fr2[i] = (byte) (i * 13 + 7);
             String t1b = WaxNative.disguiseSeal(pk2, fr2, 0, null);
             check(t1b != null && !t1b.isEmpty(), nm2 + ": seal natural");
-            /* 空格显示层形态:产出必含空格(词间撒入;首词无前空格故
-             * 单词外衣可无空格,600B 帧产 ~百词必有空格) */
-            check(t1b.indexOf(' ') > 0, nm2 + ": spaces present");
+            /* 空格显示层形态按包 flags:bit0=1(en/ru/ko)产出必含空格
+             * (词间撒入;首词无前空格故单词外衣可无空格,600B 帧产
+             * ~百词必有空格);bit0=0(ja)连写无空格——含空格即形态回归 */
+            if ("ja".equals(nm2)) {
+                check(t1b.indexOf(' ') < 0, nm2 + ": no spaces (flags=0)");
+            } else {
+                check(t1b.indexOf(' ') > 0, nm2 + ": spaces present");
+            }
             check(java.util.Arrays.equals(WaxNative.disguiseFrame(pk2, t1b), fr2),
                   nm2 + ": frame roundtrip");
             String t2b = WaxNative.disguiseSeal(pk2, fr2, 400, null);

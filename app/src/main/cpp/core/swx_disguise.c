@@ -1637,13 +1637,20 @@ int swx_disguise_seal_pair(const swx_pack *p, const uint8_t *payload,
         return SWX_E_LEN;
     }
     fixed_len = SWX_DSG_SALT + SWX_DSG_HDR_PAIR + payload_len;
-    /* 词数预算(批B'): 字数目标(payload_len×8/5+12+extra)按密度毫位换算
-     * 词数 + 16 词余量;流头带 words 声明与数据片族统一纪律,低估由
-     * 自检重试兜底(单调收敛,16 次上限) */
+    /* 词数预算(批B';2026-12 真机回归修正):流需求走熵式
+     * fixed_len×8×1000/HW_mb(每词自熵 HW/1000 位,与数据片路径
+     * wax_jni need_stream 同式);充盈 extra 显示字按 H/HW 折词追加
+     * (充盈语义不变);+16 词重试余量,低估由自检重试兜底(单调收敛,
+     * 16 次上限)。旧式 (payload_len×8/5+12+extra)×H/HW 的"5 位/字"
+     * 名义字数预算是 zh 时代标定(H_mb≈5880 下自洽),en/ru 显示口径
+     * H(空格摊薄,1220/1257)下词数低估约一半——产满词数而流未编完,
+     * 16 次重试(+16 词)补不回 30+ 词缺口,耗尽 → E_LEN:en/ru 出站
+     * 配对码(邀请+回复)全灭,任何 en/ru 侧的配对动作必败(host 三包
+     * 复现坐实,真机反馈 2026-12-01)。 */
     {
-        uint32_t target = (uint32_t) (payload_len * 8 / 5) + 12 +
-                          pair_extra(extra_chars, seed);
-        words = (uint32_t) ((uint64_t) target * h_mb / hw_mb) + 16;
+        uint32_t extra = pair_extra(extra_chars, seed);
+        words = (uint32_t) ((uint64_t) fixed_len * 8 * 1000 / hw_mb)
+              + (uint32_t) ((uint64_t) extra * h_mb / hw_mb) + 16;
         if (words > 0xFFFF) {
             words = 0xFFFF;
         }

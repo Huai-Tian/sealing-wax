@@ -50,6 +50,15 @@ add_test(NAME vector_gen_selfcheck COMMAND vector_gen)
 add_executable(cal_density cal_density.c)
 target_link_libraries(cal_density PRIVATE swx_core spake2 sodium)
 
+# 配对码词数预算回归(2026-12 真机回归修复):33B 邀请/64B 回复在
+# 任意收录包上 seal+往返;三包各注册一条(en/ru 是当年漏测面)。
+add_executable(test_pair_budget test_pair_budget.c)
+target_link_libraries(test_pair_budget PRIVATE swx_core spake2 sodium)
+foreach(pk zh-simplified en ru)
+    add_test(NAME test_pair_budget_${pk} COMMAND test_pair_budget
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/packs/${pk}.bin")
+endforeach()
+
 # 语言包加载器模糊测试(批E',批D' 导入通道开放的对抗面):确定性
 # PRNG 四类结构变异万次喂 swx_pack_load,断言零崩溃+拒收不半建对象;
 # 包路径注入与 test_disguise 同款。

@@ -2234,6 +2234,30 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 真机回归修复:配对码词数预算 E_LEN(en/ru 配对码全灭,2026-12-01
+  所有者真机反馈"en/ru 概率性生成邀请码失败+确定性加入失败 SWX_E_LEN,
+  中文邀请码场景亦然";本地 host 三包确定性复现坐实后修复)**:根因=
+  swx_disguise_seal_pair 内置词数预算旧式名义字数公式(payload×8/5+12+
+  充盈)×H_mb/HW_mb+16——"5 位/字"名义值是 zh 时代标定(H≈5880 下自洽),
+  en/ru 显示口径 H(空格摊薄,1220/1257)下词数低估约一半(需 71.8 词只给
+  33-43 词,16 次自检重试仅补 16 词,缺口 30+ 词补不回)→ 产满声明词数而
+  流未编完(served<fixed+8)→ 重试耗尽 SWX_E_LEN。爆炸半径:en/ru 出站
+  配对码(邀请+回复)生成必败;任何 en/ru 侧配对动作必败(含中文邀请码+
+  en/ru 加入方:回复码在 en/ru 侧生成必 E_LEN);zh 不受影响(预算过供,
+  host test_disguise 往返一直绿——这正是盲区:配对码 host 测试只跑过 zh,
+  en/ru 配对码零覆盖)。数据片族无损:JNI 侧预算本来就走熵式
+  (8+6+wire_len)×8×1000/HW_mb(与 T×H/HW 取大,显示口径自洽校准即为此
+  设计),且 caller 低估由 seal 内自检重试兜底;seal_pair 是唯一内置
+  自算预算的入口,错公式+重试上限=必败。修复:words=fixed_len×8×1000/
+  hw_mb+充盈 extra 显示字×h_mb/hw_mb 折词+16 词余量(熵式与数据片同源,
+  充盈语义不变)。验证:①host 三包复现(修复前 en/ru 邀请+回复 E_LEN,
+  修复后 6/6 ret=0 字节精确往返;ru 回复码点 481-565<1024 Kotlin 守卫,
+  上界 ~810 余量足);②test_pair_budget.c 转正为回归测试(33B/64B 双
+  载荷×3 轮 CSPRNG/包,seal+open 往返,ctest 注册三包),host 全量 9/9;
+  ③vector_gen 重钉(invite_share_text_hex 单行变化,数据片向量不变,
+  vector_gen_selfcheck 绿);④gradle 全链+单测绿。真机验证归所有者
+  (en/ru 生成邀请码/加入/中文邀请码+en/ru 加入三场景)。JniSmoke 的
+  en/ru 配对往返断言本就有(多包段),修复后 CI 实跑即绿。
 * **1.1.1 批F':版本号与收口(2026-12-01)**:build.gradle.kts 升
   versionName 1.1.1/versionCode 3(注释更新为 A'-F' 全弧摘要)。
   全量验证:assembleDebug+testDebugUnitTest 全绿;host ctest 6/6

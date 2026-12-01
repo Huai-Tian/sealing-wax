@@ -29,7 +29,7 @@
 #        lang = zh | en | ru;max_lines = 对话数(jsonl)或行数(纯文本);
 #        h_cal_mb = 密度毫位校准覆写(zh: 5880 = 2026-11 深审计实测;
 #        en/ru 公式值定案——实测偏差仅 2.1%/0.3%;0/缺省 = 公式值)
-import sys, gzip, json, struct, hashlib, math
+import sys, gzip, json, struct, hashlib, math, re
 
 LANGS = {
     # zh: LCCC 预分词形态,整词全字符校验(CJK+全角标点),无折叠,flags=0 连写
@@ -59,6 +59,28 @@ LANGS = {
         word_len=14, fold=True,
         max_lines=20000000,
     ),
+    # ja: 无空格连写(flags=0 同 zh 路线,日文书写无词间空格);
+    # 词内字符=平假名/片假名/汉字+长音符ー(コーヒー);
+    # 引号「」『』开闭异字不丢;直引号按非 zh 统一 DROP 处理;
+    # 无大小写概念 fold=False
+    'ja': dict(
+        pack_id=0x07A4, name='ja', flags=0,
+        punct='、。「」『』〜・？！：；（）()【】…―',
+        inner='ー',
+        descale='、。？！',
+        word_len=8, fold=False,
+        max_lines=20000000,
+    ),
+    # ko: 空格分写(flags=1 同 en/ru 路线,韩文正字法 띄어쓰기,
+    # IM 中松散但存在);谚文音节词,无大小写概念 fold=False
+    'ko': dict(
+        pack_id=0x07A5, name='ko', flags=1,
+        punct=".,!?;:\"'()–—",
+        inner='-',
+        descale='.,!?',
+        word_len=14, fold=False,
+        max_lines=20000000,
+    ),
 }
 
 if len(sys.argv) < 4 or sys.argv[3] not in LANGS:
@@ -80,7 +102,8 @@ FOLD = LANG['fold']
 # 字符不同("“ vs ”),且 zh flags=0 无空格,不受影响。
 DROP = set('"\'') if sys.argv[3] != 'zh' else set()
 
-# 核心词字符域(zh: CJK 基本区;en: 拉丁小写;ru: 西里尔小写)
+# 核心词字符域(zh: CJK 基本区;en: 拉丁小写;ru: 西里尔小写;
+# ja: 平假名+片假名(30FB 中点・除外,那是词间分隔)+汉字;ko: 谚文音节)
 if sys.argv[3] == 'zh':
     def core_ok(ch):
         cp = ord(ch)
@@ -88,6 +111,16 @@ if sys.argv[3] == 'zh':
 elif sys.argv[3] == 'en':
     def core_ok(ch):
         return 'a' <= ch <= 'z'
+elif sys.argv[3] == 'ja':
+    def core_ok(ch):
+        cp = ord(ch)
+        return ((0x3041 <= cp <= 0x309F) or          # 平假名
+                (0x30A1 <= cp <= 0x30FA) or          # 片假名(・中点除外)
+                cp == 0x30FC or                      # 长音符ー(词内)
+                (0x4E00 <= cp <= 0x9FFF))            # 汉字
+elif sys.argv[3] == 'ko':
+    def core_ok(ch):
+        return 0xAC00 <= ord(ch) <= 0xD7AF           # 谚文音节
 else:
     def core_ok(ch):
         return 0x0430 <= ord(ch) <= 0x044F    # а..я(ё 已归一为 е)
@@ -135,6 +168,16 @@ def tokens_word(w):
 
 def tokens_of(utt):
     out = []
+    if sys.argv[3] == 'ja':
+        # 无空格连写语种(ja):空格与标点同为词边界。带捕获 split 令
+        # 标点段保留在结果里(与 en/ru 剥离段同款独立 token,词表有
+        # 标点词条,伪装输出才有标点);词段=纯假名/汉字串走 tokens_word
+        # 常规校验。无此切段则整行成单 token,句中标点致整行丢弃。
+        for seg in re.split(f'([{re.escape(LANG["punct"]})]+)', utt):
+            seg = seg.strip()
+            if seg:
+                out.extend(tokens_word(seg))
+        return out
     for w in utt.split():
         w2 = w.strip()
         if not w2:
