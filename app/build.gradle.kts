@@ -23,10 +23,11 @@ android {
         applicationId = "sealing.wax"
         minSdk = 24
         targetSdk = 37
-        // 1.1.0(批次 D):帧格式升 wire spec 3(与 1.0.0 不互通),
-        // 新增密文伪装体系,详见 CHANGELOG.md
-        versionCode = 2
-        versionName = "1.1.0"
+        // 1.1.1(批A'-F'):包格式 v3 密度毫位对+流头 words 声明+多语种
+        // 外衣(en/ru 上架,空格显示层/全小写/逐语种标点)+语言包导入
+        // 通道(批D')+加载器模糊测试(批E'),详见 README_AGENT 台账
+        versionCode = 3
+        versionName = "1.1.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")

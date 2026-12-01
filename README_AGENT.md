@@ -2234,6 +2234,22 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批F':版本号与收口(2026-12-01)**:build.gradle.kts 升
+  versionName 1.1.1/versionCode 3(注释更新为 A'-F' 全弧摘要)。
+  全量验证:assembleDebug+testDebugUnitTest 全绿;host ctest 6/6
+  (14.5s,批E' 新增 test_pack_fuzz 后 5/5→6/6);zh 零回归 git 锚定
+  (zh-simplified.bin 最后改动=批A' 99f2aee,此后批B'-E' 未动包,
+  工作区 SHA256 3e6d66a6...41 与批A' 产出一致)。1.1.1 返工全弧
+  闭环:批A' 包 v3 密度(99f2aee)→批B' 流头 words(528f223)→批C'
+  多语种外衣(c1e1586)→旋转丢会话修复(d39f118)→批D' 语言包导入
+  UI(66fd5f9)→批E' 加载器 fuzz(4b338ca)→批F' 收口(本条);所有
+  形态点经所有者逐项裁决后施工,patch 序列 0084-0094(含前置台账
+  四条与 0083b/0087b 基线适配版)已在所有者基线验证 am 零差异。
+  余项挂账(归所有者/CI):真机回归(旋转/划后台杀进程两场景+导入
+  拒收三类+语种观感实测)、JniSmoke 多包实跑(push 后 CI)、
+  Dependabot alerts+Dependency Review 仓库设置启用、en/ru 观感
+  实测(含旋转场景)。发布流程(APK 哈希核验/apksigner/双 CI)归
+  所有者,同 1.1.0 例。
 * **1.1.1 批E':语言包加载器模糊测试(2026-12-01,纯 host 测试无设计裁决
   点,技术实现自主)**:批D' 导入通道开放后 swx_pack_load 的输入从自产
   自销的 assets 内置件变为任意外部 .bin,加载器成为不可信输入的系统
