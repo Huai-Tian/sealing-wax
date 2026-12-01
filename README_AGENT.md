@@ -2234,6 +2234,23 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 真机反馈修复:横竖屏切换丢会话(2026-12-01,所有者反馈
+  "一直以来的BUG")**:根因=App() 导航状态用普通 remember(旋转=
+  Activity 重建=dest 重置回 Home)。会话本体(SessionManager 单例+
+  native handle)在进程内存活未丢,丢的只是 UI 入口;未保存会话从此
+  不可再入(下次开新会话 freeConversation 销毁它)。修复:①dest/
+  chatTitle/chatSaved 改 rememberSaveable(DestSaver:sealed interface
+  的字符串/三元素列表序列化,Public(id,name) 名含任意字符无转义
+  歧义);②listState 保持普通 remember(重建后回 Loading 态由
+  LaunchedEffect 自动重读,列表本就该刷新,恢复旧快照无意义);
+  ③Chat 分支进程被杀兜底(所有者提示"未保存会话进程被杀不可
+  恢复,勿破无持久化规则"):saveable 恢复的 dest=Chat 指向已死
+  会话(handle=0)时不组合 ChatScreen 回 Home,不试图恢复会话
+  (§3-safe 落地);正常进入无竞态(handle 在 pairing/openSaved
+  阶段即创建,dest=Chat 时必非零);④saveable 进 Bundle 内容零
+  敏感(dest 字符串;标题=未保存时固定默认名或已保存者信封已
+  落盘的公开名;布尔),消息内容/密钥材料/handle 一概不进
+  Bundle。验证:assembleDebug+单测全绿;旋转场景归真机(所有者)。
 * **1.1.1 批C':多语种外衣(空格显示层+全小写+逐语种标点,2026-12-01,
   全部形态点经所有者逐项裁决后施工)**:①构表 pack_build.py 语种参数化
   (LANGS 表:zh/en/ru 各自包 ID 0x07A1/A2/A3、标点集、词内字符、词长、

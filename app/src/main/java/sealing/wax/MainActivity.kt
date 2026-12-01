@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -69,6 +70,40 @@ private sealed interface Dest {
     /* 公共会话运营屏(§5):打开即武装,返回即焚毁 */
     data class Public(val id: String, val name: String) : Dest
 }
+
+/** dest 的 Bundle 序列化(真机反馈修复 2026-12):横竖屏切换 = Activity
+ * 重建,普通 remember 令导航回 Home——会话本体(Singleton + native
+ * handle)其实存活,丢的只是 UI 入口;未保存会话从此不可再入(free
+ * Conversation 在下次开新会话时销毁它)。rememberSaveable + 本 Saver
+ * 令旋转后回到原屏原会话。Public(id,name) 序列化为三元素列表
+ * (name 含任意字符无转义歧义)。 */
+private val DestSaver: androidx.compose.runtime.saveable.Saver<Dest, Any> =
+    androidx.compose.runtime.saveable.Saver(
+        save = { d ->
+            when (d) {
+                Dest.Home -> "home"
+                Dest.NewSession -> "new"
+                Dest.JoinSession -> "join"
+                Dest.Chat -> "chat"
+                Dest.OpenSource -> "oss"
+                Dest.Settings -> "set"
+                is Dest.Public -> listOf("pub", d.id, d.name)
+            }
+        },
+        restore = { v ->
+            when (v) {
+                "home" -> Dest.Home
+                "new" -> Dest.NewSession
+                "join" -> Dest.JoinSession
+                "chat" -> Dest.Chat
+                "oss" -> Dest.OpenSource
+                "set" -> Dest.Settings
+                else -> (v as? List<*>)?.takeIf { l ->
+                    l.size == 3 && l[0] == "pub"
+                }?.let { Dest.Public(it[1] as String, it[2] as String) }
+            }
+        },
+    )
 
 /** 屏深(转场方向判定):首页 0 → 二级屏 1 → 对话屏 2。变深 = 前进
  *  (新屏右入、旧屏左出);变浅 = 反向。导航是严格线性层级(无交叉跳转),
@@ -156,9 +191,12 @@ class MainActivity : ComponentActivity() {
 private fun App() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var dest by remember { mutableStateOf<Dest>(Dest.Home) }
-    var chatTitle by remember { mutableStateOf(context.getString(R.string.chat_default_title)) }
-    var chatSaved by remember { mutableStateOf(false) }
+    var dest by rememberSaveable(stateSaver = DestSaver) { mutableStateOf<Dest>(Dest.Home) }
+    var chatTitle by rememberSaveable { mutableStateOf(context.getString(R.string.chat_default_title)) }
+    var chatSaved by rememberSaveable { mutableStateOf(false) }
+    /* listState 不入 saveable:重建后回 Loading 态,由下方
+     * LaunchedEffect 自动重读;列表数据本就该刷新(后台可能已同步
+     * 或改名),恢复旧快照没有意义 */
     var listState by remember { mutableStateOf<SessionListState>(SessionListState.Loading) }
 
     /* 读取是一个显式状态机,空列表只在 Ready 里有意义——"还在加载"与
@@ -433,6 +471,14 @@ private fun App() {
         }
 
         Dest.Chat -> {
+            /* 进程被杀后恢复(非旋转):saveable 恢复的 dest 指向已随旧
+             * 进程消失的会话(handle=0),不组合 ChatScreen,回 Home
+             * (冷启动等价)。旋转=同进程重建,handle 存活照常恢复。
+             * 正常进入无竞态:handle 在 pairing/openSaved 阶段即创建,
+             * dest=Chat 时必非零 */
+            if (SessionManager.handle == 0L) {
+                LaunchedEffect(Unit) { dest = Dest.Home }
+            } else {
             /* system back follows the same save-or-discard flow as the
              * top-bar back arrow (registered inside ChatScreen) */
             ChatScreen(
@@ -457,6 +503,7 @@ private fun App() {
                 },
                 onExit = { goHome() },
             )
+            }
         }
         }
     }
