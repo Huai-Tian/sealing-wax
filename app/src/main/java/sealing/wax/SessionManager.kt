@@ -711,8 +711,12 @@ object SessionManager {
         throw IllegalStateException("SWX_E_FORMAT")    /* 普通输入,静默 */
     }
 
-    /** Paste path: whitespace-split pieces fed in order (base64 never wraps;
-     *  伪装片同为无空白形态,路由开片)。
+    /** Paste path: 逐行取片喂入(2026-12 真机回归修正)——片与片以换行
+     *  分隔;**行内空白属于同一片**(批C' 空格显示层后 en/ru 伪装片的
+     *  词间空格是密文的一部分,旧 \s+ 切分会把整片碎成单词,逐词 E_FORMAT
+     *  静默=真机"粘贴不解密也不报错")。整行试解 E_FORMAT 且含空白时
+     *  回退 \s+ 细切兜底旧形态(base64 多片粘成一行/IM 多选复制换行
+     *  折叠成空格),碎片按序重新入列;碎片无空白,回退至多一层。
      *
      *  重组状态同步(三方审计十五轮 SWX-AUDIT-32/40):Kotlin 的
      *  pendingPieces 与 native 重组器同生命周期——指纹变化即新逻辑
@@ -722,13 +726,22 @@ object SessionManager {
      *  片数上限对齐 native 的分片上限,超限如实报错。 */
     fun openPasted(text: String): OpenResult {
         require(handle != 0L) { "没有活跃会话" }
-        val tokens = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (tokens.isEmpty()) return OpenResult.Failure(str(R.string.clipboard_empty))
-        for (t in tokens) {
+        val lines = text.split(Regex("\\r?\\n|\\r"))
+            .map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return OpenResult.Failure(str(R.string.clipboard_empty))
+        val queue = ArrayDeque(lines)
+        while (queue.isNotEmpty()) {
+            val t = queue.removeFirst()
             val pt = try {
                 openToken(handle, t)
             } catch (e: IllegalStateException) {
-                return OpenResult.Failure(friendlyError(e.message, saved != null), e.message)
+                if (e.message != "SWX_E_FORMAT" || !t.any { it.isWhitespace() }) {
+                    return OpenResult.Failure(friendlyError(e.message, saved != null), e.message)
+                }
+                /* 整行非密文但含空白:回退细切兜底(base64 多片一行),
+                 * 碎片按序入列;碎片自身无空白,不会再触发本回退 */
+                queue.addAll(0, t.split(Regex("\\s+")).filter { it.isNotEmpty() })
+                continue
             }
             val fpNow = runCatching { WaxNative.lastFp(handle) }.getOrNull()
             if (pendingFp != null && fpNow != null &&
