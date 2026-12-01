@@ -147,6 +147,13 @@
     <string name="lang_zh_simplified">简体中文</string>
     <string name="lang_en">英语</string>
     <string name="lang_ru">俄语</string>
+    <string name="settings_import_row">导入语言包</string>
+    <string name="settings_import_ok">已导入:%1$s</string>
+    <string name="settings_import_bad">不是有效的语言包</string>
+    <string name="settings_import_dup">同名语言包已存在</string>
+    <string name="settings_import_clash">路由位与现有包冲突</string>
+    <string name="settings_import_failed">导入失败</string>
+    <string name="settings_imported_section">已导入语言包</string>
 
     <!-- user blocked words (2026-11 curation revision: verbatim vocab + user blocking) -->
     <string name="blocked_row">屏蔽词(%1$d)</string>

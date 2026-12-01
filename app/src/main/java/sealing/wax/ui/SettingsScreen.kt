@@ -11,7 +11,10 @@
  */
 package sealing.wax.ui
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,12 +44,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import sealing.wax.LangPacks
 import sealing.wax.R
 import sealing.wax.store.AppPrefs
@@ -68,8 +76,11 @@ fun packDisplayName(id: String): String = when (id) {
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     LangPacks.ensure(context)    /* 注册表就绪(含导入目录枚举) */
-    val packs = LangPacks.outbound(context)    /* 出站候选:同语种仅最新版 */
+    /* 导入/删除后计数器变,出站候选随之重读(新包即时进语种下拉) */
+    var packVersion by remember { mutableStateOf(0) }
+    val packs = remember(packVersion) { LangPacks.outbound(context) }
 
     BackHandler { onBack() }
     Scaffold(
@@ -231,6 +242,84 @@ fun SettingsScreen(onBack: () -> Unit) {
                         TextButton(onClick = {
                             LangPacks.updateBlocked(context, blockedList - w)
                             blockedList = LangPacks.blockedWords(context)
+                        }) { Text(stringResource(R.string.common_delete)) }
+                    }
+                }
+            }
+
+            /* ---- 导入语言包(批D',§16.3"支持导入自定义语言包"落地):
+             *  SAF 选 .bin → 试载(拒收规则与收录纪律同款)全过才落盘
+             *  filesDir/packs 并重载生效;拒收原因如实提示。包是纯公开
+             *  数据(零密钥),读入的字节无清零需求 ---- */
+            var imported by remember { mutableStateOf(LangPacks.imported(context)) }
+            val pickPack = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) scope.launch {
+                    val bytes = runCatching {
+                        withContext(Dispatchers.IO) {
+                            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        }
+                    }.getOrNull()
+                    val r = if (bytes == null) null else withContext(Dispatchers.IO) {
+                        runCatching { LangPacks.import(context, bytes) }.getOrNull()
+                    }
+                    val msg = when (r) {
+                        is LangPacks.ImportResult.Ok ->
+                            context.getString(R.string.settings_import_ok, r.id)
+                        LangPacks.ImportResult.BadFormat ->
+                            context.getString(R.string.settings_import_bad)
+                        LangPacks.ImportResult.Duplicate ->
+                            context.getString(R.string.settings_import_dup)
+                        LangPacks.ImportResult.Clash ->
+                            context.getString(R.string.settings_import_clash)
+                        null -> context.getString(R.string.settings_import_failed)
+                    }
+                    imported = LangPacks.imported(context)
+                    packVersion++
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .widthIn(min = OverflowMenuRowMinWidth)
+                    .heightIn(min = 48.dp)
+                    .clickable { pickPack.launch(arrayOf("*/*")) }
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.settings_import_row),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    Icons.Filled.Add,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (imported.isNotEmpty()) {
+                Text(
+                    stringResource(R.string.settings_imported_section),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                imported.forEach { p ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            packDisplayName(p.id),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = {
+                            LangPacks.remove(context, p)
+                            imported = LangPacks.imported(context)
+                            packVersion++
                         }) { Text(stringResource(R.string.common_delete)) }
                     }
                 }

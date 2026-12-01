@@ -2234,6 +2234,24 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批D':语言包导入 UI(2026-12-01,设计四点呈报后所有者批
+  "继续下一批次"开工)**:§16.3"支持导入自定义语言包"落地。①LangPacks
+  导入/删除 API:import(bytes) 试载拒收规则与 load() 收录纪律完全同款
+  (载不动/名空/同名让位内置优先/流头撞位让位/密度缺),全过才落盘
+  filesDir/packs 并重载生效;落盘名=manifest id 安全化(非
+  [A-Za-z0-9-_.] 替换 _,无分隔符即无逃逸面);拒收原因分类上屏
+  (BadFormat/Duplicate/Clash);试载句柄使命完成即回收("拒收即释放"
+  纪律);remove 删文件+重载,删选中包时回落 off(偏好不残留死 id);
+  reload 先释放全表旧句柄再重载(否则每次导入泄漏 MB 级 native 词表
+  内存),并发模型与既有 @Volatile 缓存替换同口径。②Pack 增 file 字段
+  (null=assets 内置,非 null=导入文件名,删除管理用;内置包不可删)。
+  ③SettingsScreen:语言区下"导入语言包"行(SAF OpenDocument */* 选
+  .bin,Add 图标),已导入包列表+逐项删除(common_delete 复用);导入/
+  删除后计数器触发语种下拉重读(新包即时可选)。④双语 strings 七条
+  (行名/成功/坏包/同名/撞位/读失败/已导入区标题)。包=纯公开数据
+  零密钥,读入字节无清零需求。wire-spec §13.1"导入通道 1.1.1 开放
+  filesDir/packs"表述本就位,无需改。验证:assembleDebug+单测全绿;
+  真机导入实测(试载拒三类/删除回落/语种即时可选)归所有者。
 * **1.1.1 真机反馈修复:横竖屏切换丢会话(2026-12-01,所有者反馈
   "一直以来的BUG")**:根因=App() 导航状态用普通 remember(旋转=
   Activity 重建=dest 重置回 Home)。会话本体(SessionManager 单例+

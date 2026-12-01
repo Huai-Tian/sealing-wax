@@ -21,8 +21,8 @@ import sealing.wax.store.AppPrefs
  * 中文只是第一个语种,后续逐步收录俄文等,并支持导入自定义语言包)。
  *
  * 架构按"包集合"设计,零硬编码单语种假设:
- *  - 内置包 = assets 的 packs 目录;导入包 = filesDir 的 packs 目录(导入
- *    通道本期未开,枚举位已就绪)
+ *  - 内置包 = assets 的 packs 目录;导入包 = filesDir 的 packs 目录
+ *    (批D' 导入通道:设置屏 SAF 选 .bin,试载全过才落盘生效)
  *  - 出站:选中的包管辖一切出站渲染(数据片/配对码族);off = base64 现状
  *  - 入站:零配置全自动——base64 严格检查先行,不过则首字选路(认领区段),
  *    选包后全串校验如实 E_FORMAT(§16.3)
@@ -35,9 +35,12 @@ object LangPacks {
     /** 一个已加载的语言包。id = manifest 的 pack= 值(如 "zh-simplified"),
      *  是偏好文件与流头包标识引用的名字。densityH = 包头毫位密度
      *  bit/字(批A' v3,ptCap 字数预算用;0 = 读取失败视为不可用,收录期
-     *  即拒——密度是 v3 头必字段,读不出的包连 ptCap 都算不了)。 */
+     *  即拒——密度是 v3 头必字段,读不出的包连 ptCap 都算不了)。
+     *  file = null 为内置 assets 包;非 null 为导入包在 filesDir/packs
+     *  的文件名(批D' 删除管理用,内置包不可删)。 */
     class Pack internal constructor(val id: String, val handle: Long,
-                                    val densityH: Long)
+                                    val densityH: Long,
+                                    val file: String?)
 
     @Volatile
     private var packs: List<Pack>? = null
@@ -108,7 +111,8 @@ object LangPacks {
                 WaxNative.packFree(handle)
                 continue
             }
-            out.add(Pack(id, handle, dens[0]))
+            out.add(Pack(id, handle, dens[0],
+                if (src.startsWith("assets:")) null else src.removePrefix("files:")))
         }
         selectedId = AppPrefs.readDisguise(context) ?: AppPrefs.DISGUISE_OFF
         blocked = AppPrefs.readBlocked(context)
@@ -144,6 +148,75 @@ object LangPacks {
     fun select(context: Context, id: String) {
         selectedId = id
         AppPrefs.writeDisguise(context, id)
+    }
+
+    /* ---- 导入与删除(批D',§16.3"支持导入自定义语言包"落地) ---- */
+
+    /** 导入结果:拒收原因如实上屏(可操作的失败提示)。 */
+    sealed interface ImportResult {
+        data class Ok(val id: String) : ImportResult
+        data object BadFormat : ImportResult    /* 载不动/名空/密度缺 */
+        data object Duplicate : ImportResult    /* 同名包已在(内置优先) */
+        data object Clash : ImportResult         /* 流头路由位撞车 */
+    }
+
+    /** 导入语言包:拒收规则与 [load] 收录纪律完全同款(载不动/名空/
+     *  同名让位/撞位让位/密度缺),全部通过才落盘 filesDir/packs 并
+     *  重载注册表。落盘名 = manifest id 安全化(id 是包内字符串,不作
+     *  路径信任:非 [A-Za-z0-9-_.] 一律替换为 _,长度不变故非空,无
+     *  目录分隔符即无逃逸面);覆盖同名残留文件 = 顺带清障(同名好包
+     *  必然先被 Duplicate 拦下,能走到覆盖的只有拒收过的坏文件)。 */
+    fun import(context: Context, bytes: ByteArray): ImportResult {
+        if (bytes.isEmpty()) return ImportResult.BadFormat
+        val h = runCatching { WaxNative.packLoad(bytes) }.getOrDefault(0)
+        if (h == 0L) return ImportResult.BadFormat
+        try {
+            val id = runCatching { WaxNative.packName(h) }.getOrNull()
+            if (id.isNullOrBlank()) return ImportResult.BadFormat
+            val live = ensure(context)
+            if (live.any { it.id == id }) return ImportResult.Duplicate
+            val wire = WaxNative.packId(h)
+            if (live.any { WaxNative.packId(it.handle) == wire }) return ImportResult.Clash
+            val dens = runCatching { WaxNative.packDensity(h) }.getOrNull()
+            if (dens == null || dens.size < 2 || dens[0] <= 0) {
+                return ImportResult.BadFormat
+            }
+            val safe = id.replace(Regex("[^A-Za-z0-9-_.]"), "_")
+            val dir = java.io.File(context.filesDir, "packs").apply { mkdirs() }
+            java.io.File(dir, "$safe.bin").writeBytes(bytes)
+            reload(context)
+            return ImportResult.Ok(id)
+        } finally {
+            /* 试载句柄使命完成即回收("拒收即释放"同款纪律):成功路径
+             *  已落盘,reload 重新收录正式句柄,试载句柄不转移 */
+            runCatching { WaxNative.packFree(h) }
+        }
+    }
+
+    /** 已导入包列表(设置屏管理区;内置 assets 包不在此列,不可删)。 */
+    fun imported(context: Context): List<Pack> =
+        ensure(context).filter { it.file != null }
+
+    /** 删除导入包:删文件 + 重载。删的是当前选中包时回落 off(base64
+     *  出站),偏好不残留死 id。 */
+    fun remove(context: Context, p: Pack) {
+        val name = p.file ?: return
+        java.io.File(context.filesDir, "packs/$name").delete()
+        if (selectedId == p.id) select(context, AppPrefs.DISGUISE_OFF)
+        reload(context)
+    }
+
+    /** 导入/删除后的注册表重建:先释放全部旧句柄再重载。收录包"进程
+     *  内常驻 free 不做"纪律不破——重载是重新收录,旧句柄在替换前
+     *  必须回收,否则每次导入泄漏整表 native 内存(词表+双精度表,
+     *  MB 级)。与 @Volatile 缓存替换同一并发模型:替换是原子引用换
+     *  表,极端 in-flight 使用者(后台解码协程正持旧 handle)与导入
+     *  在用户操作时间线上串行不可交叠,与既有 load 缓存模型同口径。 */
+    private fun reload(context: Context) {
+        synchronized(this) {
+            packs?.forEach { runCatching { WaxNative.packFree(it.handle) } }
+            packs = load(context)
+        }
     }
 
     /* ---- 用户屏蔽词(2026-11 收录不变量修订;发送端重掷法) ---- */

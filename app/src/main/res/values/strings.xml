@@ -151,6 +151,13 @@
     <string name="lang_zh_simplified">Simplified Chinese</string>
     <string name="lang_en">English</string>
     <string name="lang_ru">Russian</string>
+    <string name="settings_import_row">Import language pack</string>
+    <string name="settings_import_ok">Imported: %1$s</string>
+    <string name="settings_import_bad">Not a valid language pack</string>
+    <string name="settings_import_dup">A pack with this name already exists</string>
+    <string name="settings_import_clash">Route slot conflicts with an installed pack</string>
+    <string name="settings_import_failed">Import failed</string>
+    <string name="settings_imported_section">Imported packs</string>
 
     <!-- user blocked words (2026-11 curation revision: verbatim vocab + user blocking) -->
     <string name="blocked_row">Blocked words (%1$d)</string>
