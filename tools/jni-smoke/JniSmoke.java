@@ -474,11 +474,11 @@ public class JniSmoke {
             check(java.util.Arrays.equals(WaxNative.disguiseFrame(pk, t1), fr),
                   "disguise: frame roundtrip");
             String t2 = WaxNative.disguiseSeal(pk, fr, 2500, null);
-            /* 充盈上浮口径(2026-11 三方审计四轮):终止条件是
-             * "字数达标 AND 密文消费完毕+PIN_SLACK 8B 余量"——低概率
-             * 幸运流(实测约 1/500)拖延期内多产数词,上浮可越一个词长
-             * (实测 +13 字),封顶按拖延期产词尾巴放宽 */
-            check(codepoints(t2) >= 2500 && codepoints(t2) <= 2532,
+            /* 充盈词数口径(批B'):第三参=声明词数,产满即精确停止;
+             * 流完整性由 seal 自检重试兜底(words++ 单调收敛,16 次
+             * 上限)。产出=词数×词长(均值≈1.43 字/词),下界=声明词数
+             * (每词至少 1 字),四倍上界与 test_disguise 充盈段同款 */
+            check(codepoints(t2) >= 2500 && codepoints(t2) <= 10000,
                   "disguise: target fill " + codepoints(t2));
             check(java.util.Arrays.equals(WaxNative.disguiseFrame(pk, t2), fr),
                   "disguise: target roundtrip");
@@ -528,17 +528,22 @@ public class JniSmoke {
 
                 byte[] msg2 = new byte[6000];
                 for (int i = 0; i < msg2.length; i++) msg2[i] = (byte) (i * 11 + 9);
-                /* H=5.88 bit/字(2026-11 深审计修复轮: 句过程烘焙模型实测,
-                 * 旧 7.40 口径随定标修复作废, 与 SessionManager.disguisePtCap 同源) */
-                String[] dp = WaxNative.sealTextDisguised(sa2, msg2, pk, 4000, 4000 * 588 / 800 - 66);
+                /* 批B' 密度 API(包 v3 毫位对): ptCap 从包读密度预算,
+                 * zh 校准值 5880/6577 一并断言锁包(与 SessionManager 同源) */
+                long[] dens = WaxNative.packDensity(pk);
+                check(dens != null && dens.length == 2 && dens[0] == 5880 && dens[1] == 6577,
+                      "disguise: pack density " + java.util.Arrays.toString(dens));
+                String[] dp = WaxNative.sealTextDisguised(sa2, msg2, pk, 4000,
+                        (int) (4000 * dens[0] / 8000 - 66));
                 check(dp != null && dp.length >= 2, "disguise: multi pieces " + (dp == null ? -1 : dp.length));
                 byte[] acc = new byte[msg2.length];
                 int got = 0;
                 for (String piece : dp) {
-                    /* 充盈尾巴上界:CI 实测 4050 = T+50(run #131,2026-11-30)——
-                     * ptCap 按 H=5.88 预算令典型尾巴约 +30,方差可至 +50;4096
-                     * 留三倍观测余量,仍足以捕获终止逻辑回归的爆炸性尾巴
-                     * (下限语义才是 §13.5 契约,接收端贪心解码任意长度) */
+                    /* 充盈上界(批B' 词数口径): 词预算=need_stream 与 T×H/HW
+                     * 取大+16 词,产满声明词数即精确停止(自检重试最坏 +16 词
+                     * ≈ +23 字),典型产出≈T+20;4096 留观测余量,仍足以
+                     * 捕获终止逻辑回归的爆炸性尾巴(下限语义才是 §13.5 契约,
+                     * 接收端贪心解码任意长度) */
                     check(codepoints(piece) <= 4096, "disguise: piece fill " + codepoints(piece));
                     byte[] wire2 = WaxNative.disguiseFrame(pk, piece);
                     check(wire2 != null && wire2.length > 50, "disguise: frame bytes");

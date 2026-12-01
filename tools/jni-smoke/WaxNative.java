@@ -37,7 +37,8 @@ public class WaxNative {
     public static native long packLoad(byte[] data);
     public static native void packFree(long p);
     public static native int packId(long p);
-    public static native String disguiseSeal(long p, byte[] frame, int targetChars, byte[] seed);
+    public static native long[] packDensity(long p);
+    public static native String disguiseSeal(long p, byte[] frame, int declaredWords, byte[] seed);
     /* disguiseOpen 已移除:接收端解码统一走下方 disguiseFrame(实现原本逐字节相同) */
     public static native String disguiseSealPair(long p, byte[] payload, int extraChars, byte[] seed);
     public static native byte[] disguiseOpenPair(long p, String text, int expectLen);

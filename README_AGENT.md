@@ -2234,6 +2234,29 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批B'(返工重放):流头 words 声明(2026-12-01,用户裁决
+  四十一轮锚点随 1.1.1 收口,"本来应该 1.1.0 就做")**:数据片流头
+  4→6B(0x00|id|len u16|**words u16**)、配对码流头 2→4B(0x00|id|
+  **words u16**),均小端。核心设计:词数是发送方**事前意图值**(非
+  产出属性)——字数入流头有"编码前未知"的结构死结(字数=产出属性,
+  写入编码输入即改产出,迭代不收敛),词数无此结。seal 侧产满声明
+  词数即精确停止(dsg_seal_stream 终止 n_words ≥ declared);流完整
+  性(帧编完)由 wrapper 自检重试兜底(served<流长+PIN_SLACK→words++
+  重跑,单调收敛,16 次上限)。open 侧词数精确校验:tokenize 词数≠
+  流头声明(追加/截断)一律 E_FORMAT、0 声明非法——**根治外衣形态
+  非规范化**。词数预算=max(流消费需求,T×H/HW)+16(密度毫位对
+  从包 v3 头读);pair 族统一纪律(seal_pair 读包密度预算,open_pair
+  同款词数校验)。swx_disguise_seal 新签名 declared_words(0=E_ARG);
+  JNI disguiseSeal 第三参 0=按包密度自动预算(区别 C API);sealText
+  Disguised JNI 内部算词数预算,签名零改动。wire_spec 3→4(流头布局
+  线上不兼容,旧客户端收新流如实 E_FORMAT);vectors.json 重钉(wire_
+  spec 与 disguise 三处:包摘要/a2b 帧/邀请码)。测试:test_disguise
+  词数口径断言(words_for 预算辅助,充盈段 cps∈[target,target×4];
+  密度断言 5880/6577 锁包);JniSmoke 充盈段 2500 词数口径四倍宽界+
+  ptCap 从 packDensity 读值+pair fill 下界 71 维持(预算换算后产出
+  ≈113 字仍安全)。验证:host ctest 5/5+全链 assembleDebug+单测
+  28/28+javac 双文件。返工纪律执行:批B' 系已裁决设计的重放,无新
+  形态决策。
 * **1.1.1 批A'(返工重放):包格式 v3 密度毫位对(2026-12-01)**:包
   SWXP ver2→3,固定头 20→24B 新增密度毫位对(H_mb = bit/字×1000、
   HW_mb = bit/词×1000,加载期值域校验 500..30000/500..60000);

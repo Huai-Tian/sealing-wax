@@ -63,16 +63,23 @@ int swx_pack_claims_cp(const swx_pack *p, uint32_t cp);
 double swx_pack_word_mass(const swx_pack *p, const char *word);
 
 /* 发送端:数据帧字节 → 伪装文本(UTF-8 汉字流)。
- * target_chars: 0 = 自然长度;> 0 = 充盈到目标字数(下限语义,上界 =
- * PIN_SLACK 拖延尾巴——终止条件是"字数达标 AND 密文消费完毕+8B 余量",
- * 余量保证重编码流完整覆盖帧长(提前停 = 永久 E_FORMAT,不可删),幸运流
- * 可多产数词,典型 ≤1 词、尾部 ≤十余字,详见 wire-spec §13.5)。
+ * declared_words(批B',1.1.1 流头 words 声明):发送方意图产出的总词数,
+ * 必 >0——编码器产满声明词数即精确停止;caller 预算从包密度毫位对
+ * 派生(流字节×8×1000/HW_mb 与 T×H_mb/HW_mb 取大,+余量;预算偏小
+ * 无碍——wrapper 层流完整性自检逐词重试兜底,流没编完则 words++
+ * 重跑,上限 16 次防病态)。头声明与产出词数精确相等是接收端
+ * 非规范化校验的根基(四十一轮锚点收口:追加词必令词数超声明,
+ * 多一词少一词都拒,根治外衣形态二义性;字数入流头有"编码前
+ * 未知"的结构死结,词数是事前意图值故可行)。
  * seed: NULL = CSPRNG 填充;非 NULL = 确定性填充(测试与向量用)。 */
 int swx_disguise_seal(const swx_pack *p, const uint8_t *frame, size_t frame_len,
-                      uint32_t target_chars, const uint8_t seed[16],
+                      uint32_t declared_words, const uint8_t seed[16],
                       char *text_out, size_t text_cap, size_t *text_len);
 
 /* 接收端:伪装文本 → 数据帧字节(贪心切分 + 重编码 + 流头解析)。
+ * 词数校验(批B'):文本 tokenize 词数必须与流头声明 words u16 精确
+ * 相等,不等 = E_FORMAT(防追加/非规范化;配对码族由 expectLen 定长
+ * 校验天然免疫,仅数据片族需要)。
  * 输入文本长度上限 SWX_DSG_TEXT_MAX(三方审计四十八轮 P4):超长
  * 输入在解码管线之前入口即拒 SWX_E_LEN,不依赖调用方限额(UI 粘贴
  * 上限 100k);1MiB = UI 上限的十倍量级余量,合法产物(分片 T 级

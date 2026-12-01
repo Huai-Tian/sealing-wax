@@ -127,11 +127,12 @@ object WaxNative {
      *  HW 备用(流头 words 声明链路)。加载期值域校验已拒异常包。 */
     external fun packDensity(p: Long): LongArray
 
-    /** 发送端: 数据帧字节 → 伪装中文文本。targetChars = 0 自然长度;
-     *  > 0 充盈到目标字数(下限语义,上界=PIN_SLACK 拖延尾巴,典型≤1词,
-     *  尾部≤十余字,口径见 wire-spec §13.5)。
+    /** 发送端: 数据帧字节 → 伪装中文文本。declaredWords = 0 按包密度
+     *  自动预算(流消费需求 + 16 词余量); > 0 充盈到声明词数(发送方
+     *  意图值,产满即精确停止;流未编完由 seal 自检重试 words++ 兜底,
+     *  口径见 wire-spec §13.5)。
      *  seed = null 时 CSPRNG 充盈; 16B 时确定性输出(测试与向量用)。 */
-    external fun disguiseSeal(p: Long, frame: ByteArray, targetChars: Int,
+    external fun disguiseSeal(p: Long, frame: ByteArray, declaredWords: Int,
                               seed: ByteArray?): String
 
     /** 接收端伪装解码统一走 [disguiseFrame](原 disguiseOpen 与其实现逐字节

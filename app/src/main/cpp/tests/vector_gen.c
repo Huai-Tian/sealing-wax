@@ -475,8 +475,20 @@ int main(int argc, char **argv)
         CHECK(packd != NULL);
         CHECK(swx_pack_load(packd, pack_len, &dp) == SWX_OK);
         dpid = swx_pack_id(dp);
-        CHECK(swx_disguise_seal(dp, wire_a2b, a2b_len, 0, DISGUISE_SEED,
-                                dtext, sizeof dtext, &dtlen) == SWX_OK);
+        /* 批B' 词数预算:流消费需求+16 词余量(密度毫位对从包 v3 头读) */
+        {
+            uint16_t h_mb = 0, hw_mb = 0;
+            uint32_t a2b_words;
+            CHECK(swx_pack_density(dp, &h_mb, &hw_mb) == SWX_OK);
+            {
+                uint64_t need =
+                    (uint64_t) (8 + 6 + a2b_len) * 8 * 1000 / hw_mb + 16;
+                a2b_words = (uint32_t) (need > 0xFFFF ? 0xFFFF : need);
+            }
+            CHECK(swx_disguise_seal(dp, wire_a2b, a2b_len, a2b_words,
+                                    DISGUISE_SEED,
+                                    dtext, sizeof dtext, &dtlen) == SWX_OK);
+        }
         CHECK(swx_disguise_open(dp, dtext, dtlen, back, sizeof back, &blen)
               == SWX_OK);
         CHECK(blen == a2b_len && memcmp(back, wire_a2b, a2b_len) == 0);
@@ -497,7 +509,7 @@ int main(int argc, char **argv)
 
     printf("{\n");
     printf("  \"spec\": \"SWX1\",\n");
-    printf("  \"wire_spec\": 3,\n");
+    printf("  \"wire_spec\": 4,\n");
     printf("  \"suite\": 1,\n");
     printf("  \"pairing\": \"spake2 (BoringSSL spake25519 port, vendored)\",\n");
     printf("  \"note\": \"pairing entropy pinned via the PRNG log; data frames cross-checked against the production core\",\n");

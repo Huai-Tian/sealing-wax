@@ -828,7 +828,7 @@ static const uint8_t *seed_opt(JNIEnv *env, jbyteArray seed, uint8_t *buf)
 extern "C" JNIEXPORT jstring JNICALL
 Java_sealing_wax_bridge_WaxNative_disguiseSeal(JNIEnv *env, jclass, jlong p,
                                                jbyteArray frame,
-                                               jint targetChars,
+                                               jint declaredWords,
                                                jbyteArray seed)
 {
     jsize flen = env->GetArrayLength(frame);
@@ -847,10 +847,25 @@ Java_sealing_wax_bridge_WaxNative_disguiseSeal(JNIEnv *env, jclass, jlong p,
     cap = (size_t) flen * 16 + 8192;
     text = (char *) malloc(cap);
     if (text != NULL && sd != (const uint8_t *) 1) {
-        ret = swx_disguise_seal((const swx_pack *) (intptr_t) p,
-                                (const uint8_t *) fb, (size_t) flen,
-                                (uint32_t) targetChars, sd,
-                                text, cap, &tlen);
+        /* 批B' 词数语义:0 = 按包密度预算(流需求+16 词余量;区别于
+         * C API 的 0=E_ARG——Java 侧 0 长期作"自然长度"语义,保留);
+         * >0 = caller 显式意图值;低估由 seal 自检重试兜底 */
+        uint32_t words = (uint32_t) declaredWords;
+        if (words == 0) {
+            uint16_t h_mb = 0, hw_mb = 0;
+            if (swx_pack_density((const swx_pack *) (intptr_t) p,
+                                 &h_mb, &hw_mb) == SWX_OK && hw_mb != 0) {
+                uint64_t need =
+                    (uint64_t) (8 + 6 + flen) * 8 * 1000 / hw_mb + 16;
+                words = (uint32_t) (need > 0xFFFF ? 0xFFFF : need);
+            }
+        }
+        if (words != 0) {
+            ret = swx_disguise_seal((const swx_pack *) (intptr_t) p,
+                                    (const uint8_t *) fb, (size_t) flen,
+                                    words, sd,
+                                    text, cap, &tlen);
+        }
     }
     env->ReleaseByteArrayElements(frame, fb, JNI_ABORT);
     if (ret == SWX_OK) {
@@ -935,8 +950,8 @@ Java_sealing_wax_bridge_WaxNative_disguiseOpenPair(JNIEnv *env, jclass,
 
 /* 伪装出站(§16.8): seal_text_capped 产 base64 片 → b64 还原帧字节 →
  * disguiseSeal 渲染成伪装文本片。targetChars: T=线上密文片字符长
- * (padding 开启时传阈值,充盈到≥T,上界=拖延尾巴见 wire-spec §13.5;
- * 0=自然长度); ptCap: 显式
+ * (批B': JNI 侧词数预算按 T×H/HW 与流需求取大,Java 侧签名零改动;
+ * 产出字数典型 ≈T,精确终止口径见 wire-spec §13.5); ptCap: 显式
  * 分片明文目标 T×H/8−66(0=默认分片)。返回逐片伪装文本(顺序即分片序)。 */
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_sealing_wax_bridge_WaxNative_sealTextDisguised(JNIEnv *env, jclass,
@@ -991,9 +1006,32 @@ Java_sealing_wax_bridge_WaxNative_sealTextDisguised(JNIEnv *env, jclass,
                 ret = SWX_E_FORMAT;
                 goto fail;
             }
-            ret = swx_disguise_seal((const swx_pack *) (intptr_t) p,
-                                    wire, wire_len, (uint32_t) targetChars,
-                                    NULL, text, 32 * 1024, &tlen);
+            /* 词数预算(批B'): 流字节×8/HW(流编完需求)与 T×H/HW(字数
+             * 达标需求)取大 + 16 词余量;低估由 seal 自检重试兜底(words++
+             * 单调收敛)。密度毫位对从包读(v3 头,JNI 层算让 Java 侧
+             * sealTextDisguised 签名零改动)。 */
+            {
+                uint16_t h_mb = 0, hw_mb = 0;
+                uint32_t words;
+                if (swx_pack_density((const swx_pack *) (intptr_t) p,
+                                     &h_mb, &hw_mb) != SWX_OK || hw_mb == 0) {
+                    ret = SWX_E_ARG;
+                    goto fail;
+                }
+                {
+                    uint64_t need_stream =
+                        (uint64_t) (8 + 6 + wire_len) * 8 * 1000 / hw_mb;
+                    uint64_t need_t =
+                        (uint64_t) (targetChars > 0 ? targetChars : 0) * h_mb / hw_mb;
+                    words = (uint32_t) (need_stream > need_t ? need_stream : need_t) + 16;
+                    if (words > 0xFFFF) {
+                        words = 0xFFFF;
+                    }
+                }
+                ret = swx_disguise_seal((const swx_pack *) (intptr_t) p,
+                                        wire, wire_len, words,
+                                        NULL, text, 32 * 1024, &tlen);
+            }
             if (ret != SWX_OK) {
                 goto fail;
             }

@@ -42,8 +42,8 @@
 #define SWX_DSG_SALT       8      /* 流前置盐: rc 码窗起点=流首 5 字节,头部前置会使
                                     * 首词近点质量(真机实测发现:片片以同一词开头);
                                     * 盐让首词回到 unigram 分布,收端解出后跳过 */
-#define SWX_DSG_HDR_DATA   4      /* 数据片流头: 0x00 | id | len u16 LE, 帧在偏移 SALT+4 */
-#define SWX_DSG_HDR_PAIR   2      /* 配对码流头: 0x00 | id, 载荷在偏移 SALT+2 */
+#define SWX_DSG_HDR_DATA   6      /* 数据片流头(批B'): 0x00 | id | len u16 LE | words u16 LE, 帧在偏移 SALT+6 */
+#define SWX_DSG_HDR_PAIR   4      /* 配对码流头(批B'): 0x00 | id | words u16 LE, 载荷在偏移 SALT+4 */
 #define SWX_DSG_PIN_SLACK  8      /* 终止余量(字节), 严格大于重编码尾部 5 字节分歧区 */
 #define SWX_RC_TOP         (1u << 24)
 #define SWX_DSG_SU_MAX     ((1u << 24) - (1u << 16))  /* 保证 r = range/tot >= 1 */
@@ -1249,27 +1249,17 @@ static int ctx_encode(dsg_work *w, uint32_t word, uint64_t *cum,
 
 /* ---- seal: 固定流(流头+载荷) → 伪装文本(解码即采样) ---- */
 
-static size_t word_cps(const uint8_t *b, size_t n)
-{
-    size_t c = 0;
-    for (size_t i = 0; i < n; i++) {
-        if ((b[i] & 0xC0) != 0x80) {
-            c++;
-        }
-    }
-    return c;
-}
-
 static int dsg_seal_stream(const swx_pack *p, const uint8_t *fixed,
-                           size_t fixed_len, uint32_t target_chars,
+                           size_t fixed_len, uint32_t declared_words,
                            const uint8_t seed[16], char *text_out,
-                           size_t text_cap, size_t *text_len)
+                           size_t text_cap, size_t *text_len,
+                           size_t *served_out)
 {
     dsg_feed feed;
     rc_dec dec;
     dsg_work w;
     int32_t prev = -1;
-    size_t out = 0, chars = 0;
+    size_t out = 0, n_words = 0;
     int ret;
 
     feed_init(&feed, fixed, fixed_len, seed);
@@ -1300,15 +1290,16 @@ static int dsg_seal_stream(const swx_pack *p, const uint8_t *fixed,
         }
         memcpy(text_out + out, b, wb);
         out += wb;
-        chars += word_cps(b, wb);
+        n_words++;
         prev = (int32_t) word;
 
-        /* 终止: 固定流全部消费 + 余量(大于重编码尾部 5 字节分歧区);
-         * target > 0 时同时要求字数达标。两条件 AND:字数先达标的幸运流
-         * 仍须等密文消费完毕(提前停 = 重编码流短于帧长,该片永久
-         * E_FORMAT),拖延期内多产的数词即充盈尾巴(典型 ≤1 词) */
-        if (feed.served >= fixed_len + SWX_DSG_PIN_SLACK &&
-            (target_chars == 0 || chars >= target_chars)) {
+        /* 终止(批B',流头 words 声明): 产满声明词数即精确停止——词数是
+         * 发送方意图值,事前可控;字数入流头有"编码前未知"的结构死结
+         * (字数=产出属性,写入编码输入即改产出,迭代不收敛),词数无此
+         * 结。流完整性(帧编完)由 wrapper 层自检重试兜底:终止后
+         * served < fixed_len + PIN_SLACK = words 低估,words++ 重跑。
+         * 字数充盈语义由 caller 预算间接保证(words × 平均词长 ≥ T)。 */
+        if (n_words >= declared_words) {
             break;
         }
     }
@@ -1318,6 +1309,9 @@ static int dsg_seal_stream(const swx_pack *p, const uint8_t *fixed,
     }
     text_out[out] = '\0';
     *text_len = out;
+    if (served_out != NULL) {
+        *served_out = feed.served;
+    }
     ret = SWX_OK;
 
 done:
@@ -1360,7 +1354,7 @@ static int dsg_tokenize(const swx_pack *p, const uint8_t *text,
 
 static int dsg_open_stream(const swx_pack *p, const uint8_t *text,
                            size_t text_len, uint8_t **stream_out,
-                           size_t *stream_len)
+                           size_t *stream_len, size_t *n_words_out)
 {
     dsg_work w;
     rc_enc enc;
@@ -1397,6 +1391,9 @@ static int dsg_open_stream(const swx_pack *p, const uint8_t *text,
             free(enc.out.b);
         }
     }
+    if (n_words_out != NULL) {
+        *n_words_out = w.n_ids;   /* 批B': 词数交 caller 与流头声明比对 */
+    }
     work_free(&w);
     return ret;
 }
@@ -1404,30 +1401,51 @@ static int dsg_open_stream(const swx_pack *p, const uint8_t *text,
 /* ---- 公开 API ---- */
 
 int swx_disguise_seal(const swx_pack *p, const uint8_t *frame, size_t frame_len,
-                      uint32_t target_chars, const uint8_t seed[16],
+                      uint32_t declared_words, const uint8_t seed[16],
                       char *text_out, size_t text_cap, size_t *text_len)
 {
     uint8_t *fixed;
+    size_t fixed_len, served = 0;
+    uint32_t words;
     int ret;
 
     if (p == NULL || frame == NULL || text_out == NULL || text_len == NULL ||
-        frame_len > 0xFFFF) {
+        frame_len > 0xFFFF || declared_words == 0) {
         return SWX_E_ARG;
     }
     fixed = (uint8_t *) malloc(SWX_DSG_SALT + SWX_DSG_HDR_DATA + frame_len);
     if (fixed == NULL) {
         return SWX_E_LEN;
     }
-    fill_salt(fixed, seed);
-    fixed[SWX_DSG_SALT + 0] = 0x00;       /* rc 编码器前导零约定 */
-    fixed[SWX_DSG_SALT + 1] = swx_pack_id(p);
-    fixed[SWX_DSG_SALT + 2] = (uint8_t) (frame_len & 0xFF);
-    fixed[SWX_DSG_SALT + 3] = (uint8_t) (frame_len >> 8);
-    if (frame_len > 0) {
-        memcpy(fixed + SWX_DSG_SALT + SWX_DSG_HDR_DATA, frame, frame_len);
+    fixed_len = SWX_DSG_SALT + SWX_DSG_HDR_DATA + frame_len;
+    words = declared_words;
+    /* 自检重试(批B'):流头 words 低估(产满词数而帧未编完 = 该片永久
+     * E_FORMAT)时 words++ 重跑,单调收敛,16 次上限防病态 */
+    for (int attempt = 0; ; attempt++) {
+        fill_salt(fixed, seed);
+        fixed[SWX_DSG_SALT + 0] = 0x00;       /* rc 编码器前导零约定 */
+        fixed[SWX_DSG_SALT + 1] = swx_pack_id(p);
+        fixed[SWX_DSG_SALT + 2] = (uint8_t) (frame_len & 0xFF);
+        fixed[SWX_DSG_SALT + 3] = (uint8_t) (frame_len >> 8);
+        fixed[SWX_DSG_SALT + 4] = (uint8_t) (words & 0xFF);   /* 批B': words 声明 */
+        fixed[SWX_DSG_SALT + 5] = (uint8_t) (words >> 8);
+        if (frame_len > 0) {
+            memcpy(fixed + SWX_DSG_SALT + SWX_DSG_HDR_DATA, frame, frame_len);
+        }
+        ret = dsg_seal_stream(p, fixed, fixed_len, words, seed,
+                              text_out, text_cap, text_len, &served);
+        if (ret != SWX_OK) {
+            break;
+        }
+        if (served >= fixed_len + SWX_DSG_PIN_SLACK) {
+            break;
+        }
+        if (attempt >= 16 || words >= 0xFFFF) {
+            ret = SWX_E_LEN;
+            break;
+        }
+        words++;
     }
-    ret = dsg_seal_stream(p, fixed, SWX_DSG_SALT + SWX_DSG_HDR_DATA + frame_len,
-                           target_chars, seed, text_out, text_cap, text_len);
     free(fixed);
     return ret;
 }
@@ -1436,7 +1454,8 @@ int swx_disguise_open(const swx_pack *p, const char *text, size_t text_len,
                       uint8_t *frame_out, size_t frame_cap, size_t *frame_len)
 {
     uint8_t *stream = NULL;
-    size_t stream_len = 0, flen;
+    size_t stream_len = 0, flen, n_words = 0;
+    uint32_t declared;
     int ret;
 
     if (p == NULL || text == NULL || frame_out == NULL || frame_len == NULL ||
@@ -1451,7 +1470,7 @@ int swx_disguise_open(const swx_pack *p, const char *text, size_t text_len,
         return SWX_E_LEN;
     }
     if ((ret = dsg_open_stream(p, (const uint8_t *) text, text_len,
-                               &stream, &stream_len)) != SWX_OK) {
+                               &stream, &stream_len, &n_words)) != SWX_OK) {
         return ret;
     }
     if (stream_len < SWX_DSG_SALT + SWX_DSG_HDR_DATA ||
@@ -1465,6 +1484,15 @@ int swx_disguise_open(const swx_pack *p, const char *text, size_t text_len,
      * 可令重编码流短于 flen 声称值, memcpy 越界读堆;open_pair 本有此
      * 检查而数据片路径遗漏)。流比帧短 = 截断流,如实格式错误 */
     if (stream_len < SWX_DSG_SALT + SWX_DSG_HDR_DATA + flen) {
+        free(stream);
+        return SWX_E_FORMAT;
+    }
+    /* 词数精确校验(批B'):tokenize 词数必须与流头声明 words u16 精确
+     * 相等——多一词(追加)/少一词(截断)一律 E_FORMAT,根治外衣形态
+     * 非规范化;0 声明非法(seal 侧 declared_words==0 即 E_ARG,
+     * 不可能产出) */
+    declared = rd16(stream + SWX_DSG_SALT + 4);
+    if (declared == 0 || n_words != declared) {
         free(stream);
         return SWX_E_FORMAT;
     }
@@ -1511,25 +1539,56 @@ int swx_disguise_seal_pair(const swx_pack *p, const uint8_t *payload,
                            size_t text_cap, size_t *text_len)
 {
     uint8_t *fixed;
-    uint32_t target;
+    size_t fixed_len, served = 0;
+    uint32_t words;
+    uint16_t h_mb, hw_mb;
     int ret;
 
     if (p == NULL || payload == NULL || text_out == NULL || text_len == NULL ||
         payload_len == 0 || payload_len > 0xFFFF) {
         return SWX_E_ARG;
     }
+    if (swx_pack_density(p, &h_mb, &hw_mb) != SWX_OK || hw_mb == 0) {
+        return SWX_E_ARG;
+    }
     fixed = (uint8_t *) malloc(SWX_DSG_SALT + SWX_DSG_HDR_PAIR + payload_len);
     if (fixed == NULL) {
         return SWX_E_LEN;
     }
-    fill_salt(fixed, seed);
-    fixed[SWX_DSG_SALT + 0] = 0x00;
-    fixed[SWX_DSG_SALT + 1] = swx_pack_id(p);
-    memcpy(fixed + SWX_DSG_SALT + SWX_DSG_HDR_PAIR, payload, payload_len);
-    target = (uint32_t) (payload_len * 8 / 5) + 12 +
-             pair_extra(extra_chars, seed);
-    ret = dsg_seal_stream(p, fixed, SWX_DSG_SALT + SWX_DSG_HDR_PAIR + payload_len,
-                          target, seed, text_out, text_cap, text_len);
+    fixed_len = SWX_DSG_SALT + SWX_DSG_HDR_PAIR + payload_len;
+    /* 词数预算(批B'): 字数目标(payload_len×8/5+12+extra)按密度毫位换算
+     * 词数 + 16 词余量;流头带 words 声明与数据片族统一纪律,低估由
+     * 自检重试兜底(单调收敛,16 次上限) */
+    {
+        uint32_t target = (uint32_t) (payload_len * 8 / 5) + 12 +
+                          pair_extra(extra_chars, seed);
+        words = (uint32_t) ((uint64_t) target * h_mb / hw_mb) + 16;
+        if (words > 0xFFFF) {
+            words = 0xFFFF;
+        }
+    }
+
+    for (int attempt = 0; ; attempt++) {
+        fill_salt(fixed, seed);
+        fixed[SWX_DSG_SALT + 0] = 0x00;
+        fixed[SWX_DSG_SALT + 1] = swx_pack_id(p);
+        fixed[SWX_DSG_SALT + 2] = (uint8_t) (words & 0xFF);   /* 批B': words 声明 */
+        fixed[SWX_DSG_SALT + 3] = (uint8_t) (words >> 8);
+        memcpy(fixed + SWX_DSG_SALT + SWX_DSG_HDR_PAIR, payload, payload_len);
+        ret = dsg_seal_stream(p, fixed, fixed_len, words, seed,
+                              text_out, text_cap, text_len, &served);
+        if (ret != SWX_OK) {
+            break;
+        }
+        if (served >= fixed_len + SWX_DSG_PIN_SLACK) {
+            break;
+        }
+        if (attempt >= 16 || words >= 0xFFFF) {
+            ret = SWX_E_LEN;
+            break;
+        }
+        words++;
+    }
     free(fixed);
     return ret;
 }
@@ -1538,7 +1597,8 @@ int swx_disguise_open_pair(const swx_pack *p, const char *text, size_t text_len,
                            uint8_t *payload_out, size_t expect_len)
 {
     uint8_t *stream = NULL;
-    size_t stream_len = 0;
+    size_t stream_len = 0, n_words = 0;
+    uint32_t declared;
     int ret;
 
     if (p == NULL || text == NULL || payload_out == NULL || text_len == 0 ||
@@ -1546,12 +1606,19 @@ int swx_disguise_open_pair(const swx_pack *p, const char *text, size_t text_len,
         return SWX_E_ARG;
     }
     if ((ret = dsg_open_stream(p, (const uint8_t *) text, text_len,
-                               &stream, &stream_len)) != SWX_OK) {
+                               &stream, &stream_len, &n_words)) != SWX_OK) {
         return ret;
     }
     if (stream_len < SWX_DSG_SALT + SWX_DSG_HDR_PAIR + expect_len ||
         stream[SWX_DSG_SALT + 0] != 0x00 ||
         stream[SWX_DSG_SALT + 1] != swx_pack_id(p)) {
+        free(stream);
+        return SWX_E_FORMAT;
+    }
+    /* 词数精确校验(批B',与数据片族统一): 追加词/截断词一律拒,
+     * 根治外衣形态非规范化;0 声明非法(seal 侧不可产出) */
+    declared = rd16(stream + SWX_DSG_SALT + 2);
+    if (declared == 0 || n_words != declared) {
         free(stream);
         return SWX_E_FORMAT;
     }

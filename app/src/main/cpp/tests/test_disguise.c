@@ -103,6 +103,12 @@ int main(void)
     static char text[65536];
     size_t tlen, flen;
     int ret;
+    static uint16_t g_h_mb, g_hw_mb;   /* 批B':词数预算辅助用密度毫位对 */
+
+    /* 词数预算(批B',与 JNI sealTextDisguised 同式):流消费需求+16 词
+     * 余量;低估由 seal 自检重试兜底 */
+    #define words_for(flen_) \
+        ((uint32_t) ((uint64_t) (8 + 6 + (flen_)) * 8 * 1000 / g_hw_mb + 16))
 
     CHECK(sodium_init() >= 0);
     pack = slurp(SWX_TEST_PACK, &pack_len);
@@ -117,6 +123,8 @@ int main(void)
         uint16_t h_mb = 0, hw_mb = 0;
         CHECK(swx_pack_density(p, &h_mb, &hw_mb) == SWX_OK);
         CHECK(h_mb == 5880 && hw_mb == 6577);
+        g_h_mb = h_mb;
+        g_hw_mb = hw_mb;
     }
 
     /* ---- 多语种路由 API(§16.3): 包名 + 认领区段表 + 首字选路 ---- */
@@ -171,7 +179,7 @@ int main(void)
         for (size_t j = 0; j < fl; j++) {
             frame[j] = (uint8_t) t_next();
         }
-        ret = swx_disguise_seal(p, frame, fl, 0, NULL,
+        ret = swx_disguise_seal(p, frame, fl, words_for(fl), NULL,
                                 text, sizeof text, &tlen);
         CHECK2(ret == SWX_OK);
         if (ret != SWX_OK) {
@@ -202,23 +210,21 @@ int main(void)
         for (int i = 0; i < 66; i++) {
             frame[i] = (uint8_t) (i * 11 + 3);
         }
-        CHECK(swx_disguise_seal(p, frame, 66, 0, seed,
+        CHECK(swx_disguise_seal(p, frame, 66, words_for(66), seed,
                                 text, sizeof text, &tlen) == SWX_OK);
-        CHECK(swx_disguise_seal(p, frame, 66, 0, seed,
+        CHECK(swx_disguise_seal(p, frame, 66, words_for(66), seed,
                                 text2, sizeof text2, &t2) == SWX_OK);
         CHECK(tlen == t2 && memcmp(text, text2, tlen) == 0);   /* 同 seed 恒等 */
-        CHECK(swx_disguise_seal(p, frame, 66, 0, seed2,
+        CHECK(swx_disguise_seal(p, frame, 66, words_for(66), seed2,
                                 text2, sizeof text2, &t2) == SWX_OK);
         CHECK(tlen != t2 || memcmp(text, text2, tlen) != 0);  /* 异 seed 相异 */
         CHECK(swx_disguise_open(p, text, tlen, back, sizeof back, &flen) == SWX_OK);
         CHECK(flen == 66 && memcmp(back, frame, 66) == 0);     /* seed 模式同样往返 */
     }
 
-    /* ---- 目标字数充盈(口径 2026-11 三方审计四轮): T 为下限;上界 =
-     * PIN_SLACK 拖延尾巴——终止条件是"字数达标 AND 密文消费完毕+余量",
-     * 低概率幸运流拖延期内多产数词(实测 +13 字),封顶 32 字覆盖 ----
-     * 充盈语义是下限(自然长度 > 目标时自然长度胜出; 应用层按
-     * T×H/8−66 定分片明文, 保证自然长度恒不超过 T)。 */
+    /* ---- 充盈词数声明(批B' 口径): N 为发送方意图值,产满即精确
+     * 停止——下界=声明词数(每词至少 1 字),上界四倍(词长方差观测
+     * 余量,与 JniSmoke 充盈段同款);流完整性由自检重试兜底 ---- */
     {
         uint32_t target = 1200;
         for (int i = 0; i < 600; i++) {
@@ -228,7 +234,7 @@ int main(void)
                                 text, sizeof text, &tlen) == SWX_OK);
         {
             size_t cps = count_cps(text, tlen);
-            CHECK(cps >= target && cps <= target + 32);
+            CHECK(cps >= target && cps <= target * 4);
         }
         CHECK(swx_disguise_open(p, text, tlen, back, sizeof back, &flen) == SWX_OK);
         CHECK(flen == 600 && memcmp(back, frame, 600) == 0);
@@ -241,7 +247,7 @@ int main(void)
         uint32_t seen[12];
         uint32_t distinct = 0;
         for (int i = 0; i < 12; i++) {
-            CHECK(swx_disguise_seal(p, frame, 66, 0, NULL,
+            CHECK(swx_disguise_seal(p, frame, 66, words_for(66), NULL,
                                     text, sizeof text, &tlen) == SWX_OK);
             const uint8_t *t = (const uint8_t *) text;
             uint32_t cp = t[0] < 0x80 ? t[0]
@@ -285,10 +291,12 @@ int main(void)
         for (int i = 0; i < 66; i++) {
             frame[i] = (uint8_t) i;
         }
-        CHECK(swx_disguise_seal(NULL, frame, 66, 0, NULL, text,
+        CHECK(swx_disguise_seal(NULL, frame, 66, words_for(66), NULL, text,
                                sizeof text, &tlen) == SWX_E_ARG);
-        CHECK(swx_disguise_seal(p, frame, 0x10000, 0, NULL, text,
+        CHECK(swx_disguise_seal(p, frame, 0x10000, words_for(66), NULL, text,
                                sizeof text, &tlen) == SWX_E_ARG);
+        CHECK(swx_disguise_seal(p, frame, 66, 0, NULL, text,
+                               sizeof text, &tlen) == SWX_E_ARG);   /* 批B': 0 声明非法 */
         CHECK(swx_disguise_open(p, "你好", 6, back, sizeof back, &flen)
               == SWX_E_FORMAT);   /* 半角/陌生字符: 全串校验如实失败 */
         CHECK(swx_disguise_open(p, "，。", 6, back, sizeof back, &flen)
