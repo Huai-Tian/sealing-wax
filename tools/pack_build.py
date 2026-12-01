@@ -27,7 +27,8 @@
 #
 # 用法: python pack_build.py <语料> <out.bin> <lang> [max_lines] [h_cal_mb]
 #        lang = zh | en | ru;max_lines = 对话数(jsonl)或行数(纯文本);
-#        h_cal_mb = 密度毫位校准覆写(zh: 5880 = 2026-11 深审计实测;
+#        h_cal_mb = 密度毫位校准覆写(zh: 4710 = 批G-3 重校准,批B' words
+#        终止机制下 5880 旧口径片长超 T 25%,3000 帧实测复测比 1.000;
 #        en/ru 公式值定案——实测偏差仅 2.1%/0.3%;0/缺省 = 公式值)
 import sys, gzip, json, struct, hashlib, math, re
 
@@ -173,7 +174,10 @@ def tokens_of(utt):
         # 标点段保留在结果里(与 en/ru 剥离段同款独立 token,词表有
         # 标点词条,伪装输出才有标点);词段=纯假名/汉字串走 tokens_word
         # 常规校验。无此切段则整行成单 token,句中标点致整行丢弃。
-        for seg in re.split(f'([{re.escape(LANG["punct"]})]+)', utt):
+        # (punct 先提升再插 f-string:嵌套引号替换域在 3.13 解析器
+        # 误判括号配对,提升式两全)
+        punct_cls = re.escape(LANG['punct'])
+        for seg in re.split(f'([{punct_cls}]+)', utt):
             seg = seg.strip()
             if seg:
                 out.extend(tokens_word(seg))

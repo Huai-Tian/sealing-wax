@@ -117,12 +117,14 @@ int main(void)
     /* ---- 加载器 ---- */
     CHECK(swx_pack_load(pack, pack_len, &p) == SWX_OK);
     CHECK(swx_pack_id(p) == 0xA1);
-    /* v3 密度毫位对(批A'):zh 校准值锁包(H=5880 校准/HW=6577 公式),
-     * 变化即包错或 ptCap 预算行为回归 */
+    /* v3 密度毫位对(批A';批G-3 重校准):zh H=4710 显示口径实测(3000
+     * 帧大样本,批B' words 终止机制下 5880 旧口径失准,片长超 T 25%,
+     * 2026-12 审计 CI 实证后重校准,复测比 1.000)锁包;变化即包错
+     * 或 ptCap 预算行为回归 */
     {
         uint16_t h_mb = 0, hw_mb = 0;
         CHECK(swx_pack_density(p, &h_mb, &hw_mb) == SWX_OK);
-        CHECK(h_mb == 5880 && hw_mb == 6577);
+        CHECK(h_mb == 4710 && hw_mb == 6577);
         g_h_mb = h_mb;
         g_hw_mb = hw_mb;
     }

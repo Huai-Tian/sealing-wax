@@ -529,9 +529,11 @@ public class JniSmoke {
                 byte[] msg2 = new byte[6000];
                 for (int i = 0; i < msg2.length; i++) msg2[i] = (byte) (i * 11 + 9);
                 /* 批B' 密度 API(包 v3 毫位对): ptCap 从包读密度预算,
-                 * zh 校准值 5880/6577 一并断言锁包(与 SessionManager 同源) */
+                 * zh 校准值 4710/6577 一并断言锁包(批G-3 重校准:批B'
+                 * words 终止机制下 5880 旧口径失准片长超 T 25%,2026-12
+                 * 审计 CI 实证后 3000 帧大样本重校准,复测比 1.000) */
                 long[] dens = WaxNative.packDensity(pk);
-                check(dens != null && dens.length == 2 && dens[0] == 5880 && dens[1] == 6577,
+                check(dens != null && dens.length == 2 && dens[0] == 4710 && dens[1] == 6577,
                       "disguise: pack density " + java.util.Arrays.toString(dens));
                 String[] dp = WaxNative.sealTextDisguised(sa2, msg2, pk, 4000,
                         (int) (4000 * dens[0] / 8000 - 66));
@@ -647,10 +649,19 @@ public class JniSmoke {
             }
             check(java.util.Arrays.equals(WaxNative.disguiseFrame(pk2, t1b), fr2),
                   nm2 + ": frame roundtrip");
-            String t2b = WaxNative.disguiseSeal(pk2, fr2, 400, null);
-            /* 词数充盈口径:产出显示字符(含空格)下界=声明词数,四倍宽界 */
-            check(codepoints(t2b) >= 400 && codepoints(t2b) <= 1600,
-                  nm2 + ": target fill " + codepoints(t2b));
+            /* 词数充盈(批G-3 修正,审计 #4.2):declaredWords 用生产熵式
+             * 从包密度派生((SALT+HDR+flen)×8×1000/HW_mb+16,与 JNI
+             * sealTextDisguised/wax_jni 同式)——旧拍脑袋值 400 对 600B
+             * 帧在全部语种都低于流需求,靠 16 次自检重试硬撑或 E_LEN,
+             * CI 首跑即红(从未实跑的死测试);产出码点下界=声明词数
+             * (每词至少 1 码点),上界四倍宽界与 test_disguise 同口径 */
+            long[] dens2 = WaxNative.packDensity(pk2);
+            check(dens2 != null && dens2.length == 2 && dens2[1] > 0,
+                  nm2 + ": density read");
+            int words2 = (int) ((8 + 6 + 600L) * 8 * 1000 / dens2[1]) + 16;
+            String t2b = WaxNative.disguiseSeal(pk2, fr2, words2, null);
+            check(codepoints(t2b) >= words2 && codepoints(t2b) <= 4L * words2,
+                  nm2 + ": target fill " + codepoints(t2b) + " words " + words2);
             check(java.util.Arrays.equals(WaxNative.disguiseFrame(pk2, t2b), fr2),
                   nm2 + ": target roundtrip");
             /* 追加/截断词照走词数精确校验:贴一个空格+词必拒 */
