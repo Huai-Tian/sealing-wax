@@ -2234,6 +2234,21 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批A'(返工重放):包格式 v3 密度毫位对(2026-12-01)**:包
+  SWXP ver2→3,固定头 20→24B 新增密度毫位对(H_mb = bit/字×1000、
+  HW_mb = bit/词×1000,加载期值域校验 500..30000/500..60000);
+  swx_pack_density API + JNI packDensity 导出;LangPacks.Pack 收录即
+  缓存 densityH(读不出拒收);SessionManager.disguisePtCap 改按包密度
+  计算(T×H_mb/8000−86,去 5.88 硬编码——zh 包写校准值 5880 令分片
+  行为与 1.1.0 逐位一致,零回归)。pack_build.py:熵计算前移到写包前
+  (头字段依赖)+第 4 参密度校准覆写;zh-simplified.bin 重生成 ver3
+  (H=5880/HW=6577,blake2b-128=6a21c804...,主体与 ver2 包逐字节
+  一致,唯头 4B 与 digest 变化)。wire-spec §13.1 布局同步(含 ver2
+  不兼容说明:包是 APK 内置资产非用户数据,加载即拒无迁移负担)。
+  vectors.json 重钉(唯一变化 pack_digest_hex;帧协议未变)。test_
+  disguise 加密度断言(5880/6577 锁包)。验证:host ctest 5/5+全链
+  assembleDebug+单测 28/28。返工纪律执行:批A' 系已裁决设计的重放,
+  无新形态决策。
 * **1.1.1 返工回退(2026-12-01,用户裁决"回退至 release 版本的代码,
   重新全部返工" + 裁决纪律"以后的设计都需要我裁决")**:批A/B/C/批C续
   四提交(e44ea7a/1887cbe/5417d4e/75fdb92)整体撤销,代码精确回到

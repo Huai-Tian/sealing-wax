@@ -122,6 +122,11 @@ object WaxNative {
     /** 流头里的包标识低 8 位(校验/展示用)。 */
     external fun packId(p: Long): Int
 
+    /** 包密度毫位对(批A' v3): [H_mb, HW_mb] = [bit/字, bit/词]×1000。
+     *  H 供 disguisePtCap 分片字数预算(替换旧 5.88 硬编码,按包读取);
+     *  HW 备用(流头 words 声明链路)。加载期值域校验已拒异常包。 */
+    external fun packDensity(p: Long): LongArray
+
     /** 发送端: 数据帧字节 → 伪装中文文本。targetChars = 0 自然长度;
      *  > 0 充盈到目标字数(下限语义,上界=PIN_SLACK 拖延尾巴,典型≤1词,
      *  尾部≤十余字,口径见 wire-spec §13.5)。

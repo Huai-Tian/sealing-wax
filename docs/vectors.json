@@ -44,7 +44,7 @@
   "disguise": {
     "note": "arithmetic disguise machine pinned by the public language pack; seeded fill leaves the PRNG log untouched; round-trips cross-checked against the production core",
     "pack": "app/src/main/assets/packs/zh-simplified.bin",
-    "pack_digest_hex": "b635fd707fd1292c180d203f89911291",
+    "pack_digest_hex": "6a21c8044d72785e069b404dad2713de",
     "pack_id": "0xA1",
     "seed_hex": "e0e1e2e3e4e5e6e7e8e9eaebecedeeef",
     "a2b_frame_text_hex": "e8afb7e4bda0e698afe59ca8e5b0b1e689bee783adefbc81e98692e4ba86e38082e88396e78eb0e59ca8e698afefbc8ce68891e4b99fe59ca8e58c97e4baace59180e69da5e5958ae4bda0e8b5b0e79a84e59ca8e78ba0e58d97e5b1b1e698afe59083e79a84e68891e69da5e4ba86e69c89e7958fe683a7e8b79fe585b6e5ae9ee4b99fe6b2a1e595a5e794a8e79a84e5a5bde59083e5989be38082e8bf99e4b8aae4b88de4b88de698afe698afe595a6e59388e59388e59388e5a5b3e69c8be58f8be4bba5e4b8bae698afe6b58ee58d97e4ba86efbc8cefbc8ce4b99fe698afe698afe58fafe79a84e59296e595a1e9a696e58588e588b0e4bda0e593aae59084e7a78de4b8bae6af9be585b3e7b3bbe4bda0e79a84e7b2a4e8afade4bb80e4b988e4ba86e5958ae5b0b1e698afe8bf99e4b8aae5908de5ad97e5958aefbc81e68891e79a84e6849fe69f93e5be88e5b0b1e698afe79c9fe79a84e5be88e589a9e9a595e9a4aee7bbbfe4ba86e4ba86e59388e59388efbc8ce68891e4b99fe4b880e4b9b0efbc8ce595a6e38082e38082e79a84efbc8ce785a7e9a1bee4bb80e4b988e79c8be883bde4b88de883bde5a5bde5a5bde4bda0",

@@ -92,14 +92,15 @@ object SessionManager {
     private const val PAIR_MSG_LEN = 32
     private const val PAIR_REPLY_LEN = 64
 
-    /* 伪装出站(§16.8)的分片明文目标: T×H/8−86(H = 构表实测 5.88 bit/字,
-     *  2026-11 深审计修复轮重测: 句过程烘焙模型)。86 = 帧固定开销 66 +
+    /* 伪装出站(§16.8)的分片明文目标: T×H/8−86(H = 包头毫位密度
+     *  bit/字,批A' v3 按包读取——zh 校准值 5880 = 2026-11 深审计实测,
+     *  与 5.88 硬编码同源,行为零回归)。86 = 帧固定开销 66 +
      *  伪装流自身 20(盐 8 + 数据片流头 4 + 终止余量 PIN_SLACK 8,三十三
      *  轮审计修正:此前漏计 20,JNI 冒烟实测偶发 piece fill 4038 > 4000,
      *  非确定性命中正是充盈尾巴的随机盐抖动)。T = 长度混淆阈值(线上
      *  密文片字符长);关闭混淆时 0 = 默认分片。 */
-    private fun disguisePtCap(paddingOn: Boolean, threshold: Int): Int =
-        if (paddingOn) (threshold * 588 / 800 - 86).coerceAtLeast(1) else 0
+    private fun disguisePtCap(hMb: Long, paddingOn: Boolean, threshold: Int): Int =
+        if (paddingOn) ((threshold * hMb / 8000 - 86).coerceAtLeast(1L)).toInt() else 0
 
     private fun b64e(b: ByteArray): String =
         android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP)
@@ -659,7 +660,7 @@ object SessionManager {
                     WaxNative.sealTextDisguised(
                         handle, pt, pack.handle,
                         if (paddingEnabled) paddingThreshold else 0,
-                        disguisePtCap(paddingEnabled, paddingThreshold),
+                        disguisePtCap(pack.densityH, paddingEnabled, paddingThreshold),
                     ).toList()
                 } else {
                     WaxNative.sealText(handle, pt).toList()

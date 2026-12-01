@@ -111,6 +111,13 @@ int main(void)
     /* ---- 加载器 ---- */
     CHECK(swx_pack_load(pack, pack_len, &p) == SWX_OK);
     CHECK(swx_pack_id(p) == 0xA1);
+    /* v3 密度毫位对(批A'):zh 校准值锁包(H=5880 校准/HW=6577 公式),
+     * 变化即包错或 ptCap 预算行为回归 */
+    {
+        uint16_t h_mb = 0, hw_mb = 0;
+        CHECK(swx_pack_density(p, &h_mb, &hw_mb) == SWX_OK);
+        CHECK(h_mb == 5880 && hw_mb == 6577);
+    }
 
     /* ---- 多语种路由 API(§16.3): 包名 + 认领区段表 + 首字选路 ---- */
     {

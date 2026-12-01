@@ -793,6 +793,25 @@ Java_sealing_wax_bridge_WaxNative_packId(JNIEnv *, jclass, jlong p)
     return swx_pack_id((const swx_pack *) (intptr_t) p);
 }
 
+/* 包密度毫位对(批A' v3):[H_mb, HW_mb] = [bit/字, bit/词]×1000。
+ * Kotlin 侧 ptCap 字数预算按包读取(替换 5.88 硬编码);加载期值域
+ * 校验已拒异常包,读不出的句柄(0)抛 E_ARG。 */
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_sealing_wax_bridge_WaxNative_packDensity(JNIEnv *env, jclass, jlong p)
+{
+    uint16_t h_mb = 0, hw_mb = 0;
+    if (swx_pack_density((const swx_pack *) (intptr_t) p, &h_mb, &hw_mb) != SWX_OK) {
+        throw_swx(env, SWX_E_ARG);
+        return NULL;
+    }
+    jlong vals[2] = { (jlong) h_mb, (jlong) hw_mb };
+    jlongArray out = env->NewLongArray(2);
+    if (out != NULL) {
+        env->SetLongArrayRegion(out, 0, 2, vals);
+    }
+    return out;
+}
+
 /* seed: 16B 或 null(CSPRNG 充盈) */
 static const uint8_t *seed_opt(JNIEnv *env, jbyteArray seed, uint8_t *buf)
 {

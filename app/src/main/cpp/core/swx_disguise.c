@@ -38,7 +38,7 @@
  * 词表按字典序(UTF-8 字节序即码点序), 贪心一致禁用区间因此连续。
  * 所有多字节字段经 rd16/rd32 字节序读取, 不做对齐假设(ARM 安全)。 */
 
-#define SWX_DSG_VER        2
+#define SWX_DSG_VER        3
 #define SWX_DSG_SALT       8      /* 流前置盐: rc 码窗起点=流首 5 字节,头部前置会使
                                     * 首词近点质量(真机实测发现:片片以同一词开头);
                                     * 盐让首词回到 unigram 分布,收端解出后跳过 */
@@ -55,6 +55,7 @@ struct swx_pack {
     uint8_t ver, flags8, K, wbytes_max;
     uint16_t id, V;
     uint32_t SU, n_ctx;
+    uint16_t h_mb, hw_mb;   /* v3 密度毫位对(批A',1.1.1): bit/字×1000, bit/词×1000 */
     const uint8_t *wl;       /* V × u8 词长(字节) */
     const uint8_t *woff;     /* (V+1) × u32 词偏移 */
     const uint8_t *blob;     /* 词字节串 */
@@ -105,7 +106,7 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
         return SWX_E_ARG;
     }
     *out = NULL;
-    if (len < 20 + 16 || memcmp(data, "SWXP", 4) != 0) {
+    if (len < 24 + 16 || memcmp(data, "SWXP", 4) != 0) {
         return SWX_E_IO;
     }
     if (rd8(data + 4) != SWX_DSG_VER) {
@@ -140,9 +141,17 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
     p->SU = rd32(p->buf + 10);
     p->K = rd8(p->buf + 14);
     p->n_ctx = rd32(p->buf + 16);   /* +16: wlen(码点上限)字段解析后仅存档, 校验用字节侧 */
+    p->h_mb = rd16(p->buf + 20);    /* v3 密度毫位对(批A'): H=bit/字, HW=bit/词 */
+    p->hw_mb = rd16(p->buf + 22);
 
     if (p->V == 0 || p->K == 0 || p->K > 64 || p->n_ctx == 0 || p->n_ctx > p->V + 1u ||
         p->SU == 0 || p->SU > SWX_DSG_SU_MAX) {
+        goto bad;
+    }
+    /* 密度毫位值域(批A'):加载期拒异常包——密度是分片/词数预算的输入,
+     * 异常值(0 或越界)令预算失真;500..30000 毫位 = 0.5..30 bit/字,
+     * 500..60000 毫位 = 0.5..60 bit/词,合法语种模型全在其内 */
+    if (p->h_mb < 500 || p->h_mb > 30000 || p->hw_mb < 500 || p->hw_mb > 60000) {
         goto bad;
     }
 
@@ -150,7 +159,7 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
      * 后才推进指针——C 指针算术越过 one-past-end 本身即 UB,与事后
      * 比较无关;blob 长度来自不可信包,必须先验证 ≤ 剩余空间再消费) */
     {
-        size_t off = 20;    /* 相对 buf 的字节偏移 */
+        size_t off = 24;    /* 相对 buf 的字节偏移(v3: 头 24B = ver2 头 + 密度毫位对) */
         /* 段1: 词长表 V B + 偏移表 4(V+1) B(尾部留 manifest_len 4B +
          * digest 16B 的 20B 余量,下同) */
         if (p->len < off + (size_t) p->V + 4u * ((size_t) p->V + 1) + 20) {
@@ -446,6 +455,19 @@ void swx_pack_free(swx_pack *p)
 uint8_t swx_pack_id(const swx_pack *p)
 {
     return p == NULL ? 0 : (uint8_t) (p->id & 0xFF);
+}
+
+/* 包密度毫位对读出(批A' v3):H = bit/字(ptCap 字数预算,替换 Kotlin 侧
+ * 5.88 硬编码按包读);HW = bit/词(流头 words 声明链路用)。头字段
+ * 加载期值域校验已拒异常包。 */
+int swx_pack_density(const swx_pack *p, uint16_t *h_mb, uint16_t *hw_mb)
+{
+    if (p == NULL || h_mb == NULL || hw_mb == NULL) {
+        return SWX_E_ARG;
+    }
+    *h_mb = p->h_mb;
+    *hw_mb = p->hw_mb;
+    return SWX_OK;
 }
 
 /* ---- 多语种路由导出(§16.3) ---- */

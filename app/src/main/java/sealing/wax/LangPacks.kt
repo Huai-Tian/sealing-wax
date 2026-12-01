@@ -33,8 +33,11 @@ import sealing.wax.store.AppPrefs
 object LangPacks {
 
     /** 一个已加载的语言包。id = manifest 的 pack= 值(如 "zh-simplified"),
-     *  是偏好文件与流头包标识引用的名字。 */
-    class Pack internal constructor(val id: String, val handle: Long)
+     *  是偏好文件与流头包标识引用的名字。densityH = 包头毫位密度
+     *  bit/字(批A' v3,ptCap 字数预算用;0 = 读取失败视为不可用,收录期
+     *  即拒——密度是 v3 头必字段,读不出的包连 ptCap 都算不了)。 */
+    class Pack internal constructor(val id: String, val handle: Long,
+                                    val densityH: Long)
 
     @Volatile
     private var packs: List<Pack>? = null
@@ -97,7 +100,15 @@ object LangPacks {
                 WaxNative.packFree(handle)
                 continue
             }
-            out.add(Pack(id, handle))
+            /* v3 密度毫位对(批A'):收录即缓存 H(bit/字,ptCap 预算用);
+             * 读不出的包(理论上加载期值域校验后不可能)拒收,保持
+             * 注册表内全部可预算 */
+            val dens = runCatching { WaxNative.packDensity(handle) }.getOrNull()
+            if (dens == null || dens.size < 2 || dens[0] <= 0) {
+                WaxNative.packFree(handle)
+                continue
+            }
+            out.add(Pack(id, handle, dens[0]))
         }
         selectedId = AppPrefs.readDisguise(context) ?: AppPrefs.DISGUISE_OFF
         blocked = AppPrefs.readBlocked(context)

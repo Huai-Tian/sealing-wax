@@ -34,6 +34,12 @@ void swx_pack_free(swx_pack *p);
 /* 流头里的包标识(u8) */
 uint8_t swx_pack_id(const swx_pack *p);
 
+/* 包密度(批A' v3,1.1.1):模型信息密度毫位(bit×1000)读出,供调用方
+ * 分片预算——H_mb = bit/字(字数预算,替换 Kotlin 侧 5.88 硬编码),
+ * HW_mb = bit/词(词数预算,流头 words 声明链路用)。失败(p=NULL)
+ * 返回 SWX_E_ARG。值域校验在加载期(500..30000 毫位 = 0.5..30 bit)。 */
+int swx_pack_density(const swx_pack *p, uint16_t *h_mb, uint16_t *hw_mb);
+
 /* ---- 多语种路由(§16.3/16.4,2026-11 语种扩展路线) ----
  * 包名取自 manifest 的 pack= 字段(如 "zh-simplified");认领区段表 = 词表全部
  * 码点排序去重后的连续段合并(接收端首字选路判据,收录互斥由构表保证,

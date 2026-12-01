@@ -278,6 +278,28 @@ print(f'  烘焙组(含 BOS 哨兵行)={len(ctx_entries) + 1}', file=sys.stderr)
 
 print('[5/5] 写包 + 模型熵复核 ...', file=sys.stderr)
 word_id = {w: i for i, w in enumerate(vocab_words)}
+ctx_ids = sorted(ctx_entries.keys(), key=lambda p: word_id[p])
+
+# 量化模型的真实熵与密度(工程口径: 整数权重直算条件自熵, 质量加权;
+# 每上下文 = 桶内熵×桶质量: stage1 桶按还原权重, backoff 桶按 bo 表熵)
+# 前移到写包前(批A' v3): H_mb/HW_mb 毫位对要写进包头。
+H1 = -sum((q / SU) * math.log2(q / SU) for q in bo_w.values())
+H = 0.0
+n = 0.0
+all_groups = [(ctx_entries_bos, ctx_sb_bos)] + \
+             [(ctx_entries[p], ctx_sb[p]) for p in ctx_ids]
+for entries, sbp in all_groups:
+    sb = sum((share * sbp) >> 16 for w, share in entries)
+    tot = sb + SU
+    n += tot
+    for w, share in entries:
+        qw = (share * sbp) >> 16
+        H += qw * math.log2(sb / qw)
+    H += (tot - sb) * H1
+avg_len = sum(len(w) * uni_w[w] for w in vocab_words) / SU
+Hcond = H / n
+print(f'  模型条件自熵 ≈ {Hcond:.4f} bit/词; 密度 ≈ {Hcond / avg_len:.4f} bit/字', file=sys.stderr)
+print(f'  unigram 熵 = {H1:.4f} bit/词, 平均词长 = {avg_len:.4f} 字', file=sys.stderr)
 
 words_blob = b''.join(w.encode('utf-8') for w in vocab_words)
 word_off = [0] * (Vn + 1)
@@ -291,12 +313,23 @@ PACK_ID = 0x07A1   # 中文(简体)包 ID(u16;线上流头携带低 8 位 0xA1 �
                    # 迭代时按包 ID 纪律并列新包)
 body = bytearray()
 body += MAGIC
-body += struct.pack('<BBH', 2, 0, PACK_ID)      # ver, flags, 包 ID
+body += struct.pack('<BBH', 3, 0, PACK_ID)      # ver(v3: +密度毫位对), flags, 包 ID
 body += struct.pack('<HI', Vn, SU)               # 词表规模, unigram 定标
 body += struct.pack('<B', K)
 body += struct.pack('<B', WORD_LEN_MAX)
 n_ctx = len(ctx_entries) + 1   # 组 0 = BOS 哨兵行 + 烘焙成功的上下文组
 body += struct.pack('<I', n_ctx)
+# v3 密度毫位对(批A',1.1.1):H_mb = 密度 bit/字 ×1000(Kotlin disguisePtCap
+# 的字数预算,替换 5.88 硬编码);HW_mb = 条件自熵 bit/词 ×1000(流头 words
+# 声明链路的词数预算)。公式值=条件自熵/平均词长的期望;实测校准值
+# (编码输出统计,含贪心切分/重编码损耗)更可信——zh 的 5880 毫位即
+# 2026-11 深审计修复轮实测,经命令行第 4 参覆写(0=用公式值)。
+H_CAL = int(sys.argv[4]) if len(sys.argv) > 4 else 0
+H_mb = H_CAL if H_CAL else int(round(1000 * Hcond / avg_len))
+HW_mb = int(round(1000 * Hcond))
+assert 500 <= H_mb <= 30000 and 500 <= HW_mb <= 60000, \
+    f'密度毫位越界: H={H_mb} HW={HW_mb}(加载器值域校验会拒)'
+body += struct.pack('<HH', H_mb, HW_mb)
 # 词长表(u8) + 偏移表(u32)
 for w in vocab_words:
     body += struct.pack('<B', len(w.encode('utf-8')))
@@ -313,7 +346,6 @@ for w in vocab_words:
 body += struct.pack('<IBI', Vn, len(ctx_entries_bos), ctx_sb_bos)
 for w, share in ctx_entries_bos:
     body += struct.pack('<HH', word_id[w], share)
-ctx_ids = sorted(ctx_entries.keys(), key=lambda p: word_id[p])
 for p in ctx_ids:
     entries = ctx_entries[p]
     # 组头: ctx_id u32 | n u8 | SB_p u32(逐上下文定标; 条目区起于组头 9 字节处)
@@ -336,23 +368,4 @@ body += digest
 with open(OUT, 'wb') as f:
     f.write(bytes(body))
 print(f'  写出 {OUT}: {len(body)} 字节, blake2b-128 = {digest.hex()}', file=sys.stderr)
-
-# 量化模型的真实熵与密度(工程口径: 整数权重直算条件自熵, 质量加权;
-# 每上下文 = 桶内熵×桶质量: stage1 桶按还原权重, backoff 桶按 bo 表熵)
-H1 = -sum((q / SU) * math.log2(q / SU) for q in bo_w.values())
-H = 0.0
-n = 0.0
-all_groups = [(ctx_entries_bos, ctx_sb_bos)] + \
-             [(ctx_entries[p], ctx_sb[p]) for p in ctx_ids]
-for entries, sbp in all_groups:
-    sb = sum((share * sbp) >> 16 for w, share in entries)
-    tot = sb + SU
-    n += tot
-    for w, share in entries:
-        qw = (share * sbp) >> 16
-        H += qw * math.log2(sb / qw)
-    H += (tot - sb) * H1
-avg_len = sum(len(w) * uni_w[w] for w in vocab_words) / SU
-Hcond = H / n
-print(f'  模型条件自熵 ≈ {Hcond:.4f} bit/词; 密度 ≈ {Hcond / avg_len:.4f} bit/字', file=sys.stderr)
-print(f'  unigram 熵 = {H1:.4f} bit/词, 平均词长 = {avg_len:.4f} 字', file=sys.stderr)
+print(f'  包头密度毫位对: H={H_mb}(bit/字×1000) HW={HW_mb}(bit/词×1000)', file=sys.stderr)
