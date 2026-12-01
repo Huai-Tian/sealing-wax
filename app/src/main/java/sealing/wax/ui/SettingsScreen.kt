@@ -55,6 +55,8 @@ import sealing.wax.store.AppPrefs
 @Composable
 fun packDisplayName(id: String): String = when (id) {
     "zh-simplified" -> stringResource(R.string.lang_zh_simplified)
+    "en" -> stringResource(R.string.lang_en)
+    "ru" -> stringResource(R.string.lang_ru)
     else -> id
 }
 

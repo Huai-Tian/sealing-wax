@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-# 火漆 · Sealing Wax — 中文语言包构建工具(批次 B;批次 D 前小批修订)
-# 输入: LCCC-base 训练集(已分词 jsonl.gz, 每行一个对话数组, utterance 内空格分词)
-# 输出: zh 语言包二进制(词表字典序 + unigram 权重 + 每上下文 top-K 后继表)
+# 火漆 · Sealing Wax — 多语种语言包构建工具(批次 B;批C' 语种参数化 2026-12)
+# 输入: LCCC-base 训练集(jsonl.gz,每行一个对话数组,utterance 内空格分词)或
+#       OPUS/OpenSubtitles 单语纯文本(每行一个 utterance,自动探测)
+# 输出: 语言包二进制(词表字典序 + unigram 权重 + 每上下文 top-K 后继表)
 #
 # 模型语义(与 core/swx_disguise.c 严格一致):
 #   P(w|prev) = topK 后继按存序取 bigram 权重(贪心一致禁用项除外),
@@ -11,27 +12,126 @@
 #
 # 词表字典序排序是硬要求: 禁用词在字典序下是连续区间, 收端二分查找即可跳过。
 #
-# 收录不变量修订(2026-11 所有者裁决,批次 B→C 间翻案):原预过滤敏感语境词
-# 的做法撤销——词表原模原样按频率收录(分布纯度与诚实性);"不想要的词"
-# 由用户在应用内自行屏蔽(发送端重掷法,接收端零感知,§16.6 设置屏入口),
-# 不再由构表工序替用户预判。翻案论证存档 README_AGENT §16.9。
+# 收录不变量(2026-11 所有者裁决):词表原模原样按频率收录(分布纯度与诚实性);
+# "不想要的词"由用户在应用内屏蔽(发送端重掷法,接收端零感知,§16.6 设置屏),
+# 不由构表工序替用户预判。翻案论证存档 README_AGENT §16.9。
 #
-# 用法: python pack_build.py <lccc_train.jsonl.gz> <out.bin> [max_dialogues]
+# 语种纪律(批C' 2026-12 所有者裁决,逐语种独立标点规范):
+#   - zh: LCCC 全角形态(全角标点体系,与半角 ASCII 天然互斥)
+#   - en: 英语标点集(直撇号 ' 词内合法 don't);小写折叠
+#   - ru: 俄语标点集(无词内撇号);小写折叠 + ё→е(标准俄语印刷传统,GRAMOTA
+#     认定"大多数情况下可选",折叠无损母语感)
+#   - 数字一律不录(归 1.2.0 口音批)
+#   - 词表纯词小写(全小写定案:母语 IM 既存风格,母语感最强);
+#     空格不进词表(空格显示层由 C 核按包 flags bit0 渲染,批C' 定案)
+#
+# 用法: python pack_build.py <语料> <out.bin> <lang> [max_lines] [h_cal_mb]
+#        lang = zh | en | ru;max_lines = 对话数(jsonl)或行数(纯文本);
+#        h_cal_mb = 密度毫位校准覆写(zh: 5880 = 2026-11 深审计实测;
+#        en/ru 公式值定案——实测偏差仅 2.1%/0.3%;0/缺省 = 公式值)
 import sys, gzip, json, struct, hashlib, math
 
+LANGS = {
+    # zh: LCCC 预分词形态,整词全字符校验(CJK+全角标点),无折叠,flags=0 连写
+    'zh': dict(
+        pack_id=0x07A1, name='zh-simplified', flags=0,
+        punct='，。、；：？！“”‘’（）《》【】—…·',
+        inner='',            # zh 词内无附加字符(全角形态自洽)
+        descale='，。、；：？！',
+        word_len=8, fold=False,
+        max_lines=1500000,
+    ),
+    # en: 撇号/连字符词内合法(don't/well-known);标点剥离成独立 token
+    'en': dict(
+        pack_id=0x07A2, name='en', flags=1,
+        punct=".,!?;:\"'()-[]–—",
+        inner="'-",
+        descale='.,!?',
+        word_len=14, fold=True,
+        max_lines=20000000,
+    ),
+    # ru: 西里尔词(ё 折叠 е);俄语排版标点(无词内撇号)
+    'ru': dict(
+        pack_id=0x07A3, name='ru', flags=1,
+        punct=".,!?;:\"'()-[]«»–—",
+        inner='-',
+        descale='.,!?',
+        word_len=14, fold=True,
+        max_lines=20000000,
+    ),
+}
+
+if len(sys.argv) < 4 or sys.argv[3] not in LANGS:
+    print(f'用法: {sys.argv[0]} <语料> <out.bin> <zh|en|ru> [max_lines] [h_cal_mb]',
+          file=sys.stderr)
+    sys.exit(2)
 SRC = sys.argv[1]
 OUT = sys.argv[2]
-MAX_DIA = int(sys.argv[3]) if len(sys.argv) > 3 else 1500000
+LANG = LANGS[sys.argv[3]]
+MAX_DIA = int(sys.argv[4]) if len(sys.argv) > 4 else LANG['max_lines']
+H_CAL = int(sys.argv[5]) if len(sys.argv) > 5 else 0
 
-# 20 个全角/中文区块标点(与 swx_common 及 wire-spec 一致; 硬排除一切半角)
-PUNCT = set('，。、；：？！“”‘’（）《》【】—…·')
+PUNCT = set(LANG['punct'])
+INNER = set(LANG['inner'])
+FOLD = LANG['fold']
+# 引号类(批C' 定案): 剥离即丢弃不进词表——" ' 开闭方向同字符,空格
+# 显示层无法两全(开引号贴后词/闭引号贴前词),直接不产出规避两难;
+# en 的 ' 词内用法(don't)不受影响(整个词条收录)。zh 全角引号开闭
+# 字符不同("“ vs ”),且 zh flags=0 无空格,不受影响。
+DROP = set('"\'') if sys.argv[3] != 'zh' else set()
 
-def keep(w):
-    for ch in w:
+# 核心词字符域(zh: CJK 基本区;en: 拉丁小写;ru: 西里尔小写)
+if sys.argv[3] == 'zh':
+    def core_ok(ch):
         cp = ord(ch)
-        if not (0x4E00 <= cp <= 0x9FFF or ch in PUNCT):
-            return False
-    return bool(w)
+        return 0x4E00 <= cp <= 0x9FFF
+elif sys.argv[3] == 'en':
+    def core_ok(ch):
+        return 'a' <= ch <= 'z'
+else:
+    def core_ok(ch):
+        return 0x0430 <= ord(ch) <= 0x044F    # а..я(ё 已归一为 е)
+
+
+def fold_core(w):
+    """核心词折叠: en/ru 小写 + 字形归一(ru ё→е, en 弯撇号→直撇号)。"""
+    if not FOLD:
+        return w
+    return w.lower().replace('ё', 'е').replace('’', "'")
+
+
+def tokens_word(w):
+    """单 raw token → 词序列。zh: 整词校验(LCCC 已分词);
+    en/ru: 前后标点剥离成独立 token,核心词字符域校验+折叠。
+    非法核心(数字/混语种)整 token 丢弃 → [None] 断链(与 zh 陌生词同语义)。"""
+    if sys.argv[3] == 'zh':
+        for ch in w:
+            if not (core_ok(ch) or ch in PUNCT):
+                return [None]
+        return [w] if w else []
+    i, j = 0, len(w)
+    while i < j and w[i] in PUNCT:
+        i += 1
+    while j > i and w[j - 1] in PUNCT:
+        j -= 1
+    mid = w[i:j]
+    if mid:
+        mid = fold_core(mid)
+        for ch in mid:
+            if not (core_ok(ch) or ch in INNER):
+                return [None]
+        if not mid:
+            return [None]
+    parts = []
+    # 剥离段: DROP 字符(引号)丢弃,其余标点保留成独立 token
+    if i > 0 and not all(c in DROP for c in w[:i]):
+        parts.append(w[:i])
+    if mid:
+        parts.append(mid)
+    if j < len(w) and not all(c in DROP for c in w[j:]):
+        parts.append(w[j:])
+    return parts
+
 
 def tokens_of(utt):
     out = []
@@ -39,8 +139,47 @@ def tokens_of(utt):
         w2 = w.strip()
         if not w2:
             continue
-        out.append(w2 if keep(w2) else None)
+        out.extend(tokens_word(w2))
     return out
+
+
+def detect_json_mode():
+    """首行探测:JSON 数组 → LCCC 对话模式;否则纯文本行模式(每行一 utterance)。"""
+    with gzip.open(SRC, 'rt', encoding='utf-8', errors='ignore') as fh:
+        for line in fh:
+            try:
+                v = json.loads(line)
+                return isinstance(v, list)
+            except Exception:
+                return False
+    return False
+
+
+def iter_utt():
+    """流式产出 utterance(计数上限内)。jsonl 模式展开对话数组;
+    纯文本模式每行一个 utterance(OpenSubtitles 字幕行=对白轮次)。
+    n_units 记单元数(jsonl=对话行,纯文本=文本行),manifest 语义
+    与 zh 历史包对齐(对话数,非 utterance 数)。"""
+    global n_units
+    n_units = 0
+    json_mode = detect_json_mode()
+    n = 0
+    with gzip.open(SRC, 'rt', encoding='utf-8', errors='ignore') as fh:
+        for line in fh:
+            n += 1
+            n_units = n    # break 前赋值,上限语义与历史包对齐(1500001)
+            if MAX_DIA and n > MAX_DIA:
+                break
+            if json_mode:
+                try:
+                    dia = json.loads(line)
+                except Exception:
+                    continue
+                for utt in dia:
+                    yield utt
+            else:
+                yield line
+
 
 V = 30000          # 词表规模
 K = 32             # 每上下文存档的后继数
@@ -49,26 +188,16 @@ SB_MAX = 1 << 23   # 每上下文 bigram 定标(份额制的质量总盘; SB_MAX
                    # 保 rc 区间除法不变式; 定标修复 2026-11: 旧 0x7FFF 上限
                    # 使 topK 词绝对权重塌至计数量纲, 相对 unigram 压 ~100 倍,
                    # 实测输出标点率 3.76% vs 自然 ~12%; ver 2 份额制恢复定标)
-WORD_LEN_MAX = 8   # 词长上限(超长罕见, 剔除)
+WORD_LEN_MAX = LANG['word_len']   # 词长上限(字符;超长罕见剔除)
 
-print(f'[1/5] 读取语料(前 {MAX_DIA} 对话)统计 unigram ...', file=sys.stderr)
+print(f'[1/5] 读取语料({sys.argv[3]},前 {MAX_DIA} 单元)统计 unigram ...', file=sys.stderr)
 uni = {}
-n_dia = 0
-with gzip.open(SRC, 'rt', encoding='utf-8', errors='ignore') as fh:
-    for line in fh:
-        n_dia += 1
-        if MAX_DIA and n_dia > MAX_DIA:
-            break
-        try:
-            dia = json.loads(line)
-        except Exception:
-            continue
-        for utt in dia:
-            for w in tokens_of(utt):
-                if w is not None:
-                    uni[w] = uni.get(w, 0) + 1
+for utt in iter_utt():
+    for w in tokens_of(utt):
+        if w is not None:
+            uni[w] = uni.get(w, 0) + 1
 total_tokens = sum(uni.values())
-print(f'  对话={n_dia} 词型={len(uni)} 词元={total_tokens}', file=sys.stderr)
+print(f'  单元={n_units} 词型={len(uni)} 词元={total_tokens}', file=sys.stderr)
 
 print('[2/5] 词表定稿(原样收录,纯频率 top-V,字典序) ...', file=sys.stderr)
 cand = []
@@ -95,33 +224,23 @@ bi = {}       # 句内邻接对
 fin = {}      # 句末计数(utterance 最后一个保留词)
 init = {}     # 句首计数(utterance 第一个保留词)
 n_pairs = 0
-n_dia = 0
-with gzip.open(SRC, 'rt', encoding='utf-8', errors='ignore') as fh:
-    for line in fh:
-        n_dia += 1
-        if MAX_DIA and n_dia > MAX_DIA:
-            break
-        try:
-            dia = json.loads(line)
-        except Exception:
+for utt in iter_utt():
+    prev = None
+    last = None
+    for w in tokens_of(utt):
+        if w is None or w not in vocab:
+            prev = None   # 陌生字符/词表外词处断链(句内, 非句边界)
             continue
-        for utt in dia:
-            prev = None
-            last = None
-            for w in tokens_of(utt):
-                if w is None or w not in vocab:
-                    prev = None   # 陌生字符/词表外词处断链(句内, 非句边界)
-                    continue
-                if prev is None and last is None:
-                    init[w] = init.get(w, 0) + 1   # 句首: 句的第一个保留词
-                if prev is not None:
-                    key = (prev, w)
-                    bi[key] = bi.get(key, 0) + 1
-                    n_pairs += 1
-                prev = w
-                last = w
-            if last is not None:
-                fin[last] = fin.get(last, 0) + 1   # 句末: 句的最后一个保留词
+        if prev is None and last is None:
+            init[w] = init.get(w, 0) + 1   # 句首: 句的第一个保留词
+        if prev is not None:
+            key = (prev, w)
+            bi[key] = bi.get(key, 0) + 1
+            n_pairs += 1
+        prev = w
+        last = w
+    if last is not None:
+        fin[last] = fin.get(last, 0) + 1   # 句末: 句的最后一个保留词
 print(f'  句内邻接对={n_pairs} 类型={len(bi)}', file=sys.stderr)
 n_init = sum(init.values())
 print(f'  句子数={n_init}(句首=句末计数自洽={n_init == sum(fin.values())})', file=sys.stderr)
@@ -142,13 +261,13 @@ uni_w[top] += SU - acc
 assert uni_w[top] > 0
 
 # backoff 桶分家(2026-11 深审计四轮): 模型的 rest 桶(词表外后继部分)
-# ≠ 语料 unigram。句过程里高频句末标点(，。？！等)的质量集中在后继
-# 表行内, 它们进 backoff 只会到处超供(实测单步标点率 +5.5pp); 而
-# 引号括号类罕见标点本来就活在 rest 里, 保持原值。backoff 表 = 高频
-# 句末标点降权 1/16 + 重归一到 SU; unigram 表保留语料真值(供屏蔽词
-# 出场率标尺, 见 swx_pack_word_mass)。
+# ≠ 语料 unigram。句过程里高频句末标点(en/ru: .,!? / zh: ，。)的质量
+# 集中在后继表行内, 它们进 backoff 只会到处超供(实测单步标点率 +5.5pp);
+# 而罕见标点本来就活在 rest 里, 保持原值。backoff 表 = 高频句末标点
+# 降权 1/16 + 重归一到 SU; unigram 表保留语料真值(供屏蔽词出场率标尺,
+# 见 swx_pack_word_mass)。
 BACKOFF_DESCALE = 0x10
-descale_marks = set('，。、；：？！')
+descale_marks = set(LANG['descale'])
 bo_w = {}
 bacc = 0
 for w in vocab_words:
@@ -281,7 +400,7 @@ word_id = {w: i for i, w in enumerate(vocab_words)}
 ctx_ids = sorted(ctx_entries.keys(), key=lambda p: word_id[p])
 
 # 量化模型的真实熵与密度(工程口径: 整数权重直算条件自熵, 质量加权;
-# 每上下文 = 桶内熵×桶质量: stage1 桶按还原权重, backoff 桶按 bo 表熵)
+# 每上下文 = 桶内熵×桶质量: stage1 桶按还原权重, backoff 桶按 bo 表熵)。
 # 前移到写包前(批A' v3): H_mb/HW_mb 毫位对要写进包头。
 H1 = -sum((q / SU) * math.log2(q / SU) for q in bo_w.values())
 H = 0.0
@@ -307,13 +426,16 @@ for i, w in enumerate(vocab_words):
     word_off[i + 1] = word_off[i] + len(w.encode('utf-8'))
 
 MAGIC = b'SWXP'
-PACK_ID = 0x07A1   # 中文(简体)包 ID(u16;线上流头携带低 8 位 0xA1 路由位,
-                   # 收录断言低 8 位唯一,见 wire-spec §13.2 与 README_AGENT §16.4;
-                   # 语种名不带版本尾——未发布无历史包袱,名字即语种;将来模型
-                   # 迭代时按包 ID 纪律并列新包)
+PACK_ID = LANG['pack_id']
+# 包 ID 纪律(u16;线上流头携带低 8 位路由位,收录断言低 8 位唯一,见
+# wire-spec §13.2 与 README_AGENT §16.4): zh=0x07A1/A1,en=0x07A2/A2,
+# ru=0x07A3/A3。语种名不带版本尾——未发布无历史包袱,名字即语种;
+# 将来模型迭代时按包 ID 纪律并列新包。
+# flags bit0 = 空格显示语种(批C' 定案:空格显示层由 C 核按包渲染,
+# zh=0 连写,en/ru=1 词间空格)。
 body = bytearray()
 body += MAGIC
-body += struct.pack('<BBH', 3, 0, PACK_ID)      # ver(v3: +密度毫位对), flags, 包 ID
+body += struct.pack('<BBH', 3, LANG['flags'], PACK_ID)   # ver(v3), flags, 包 ID
 body += struct.pack('<HI', Vn, SU)               # 词表规模, unigram 定标
 body += struct.pack('<B', K)
 body += struct.pack('<B', WORD_LEN_MAX)
@@ -323,8 +445,7 @@ body += struct.pack('<I', n_ctx)
 # 的字数预算,替换 5.88 硬编码);HW_mb = 条件自熵 bit/词 ×1000(流头 words
 # 声明链路的词数预算)。公式值=条件自熵/平均词长的期望;实测校准值
 # (编码输出统计,含贪心切分/重编码损耗)更可信——zh 的 5880 毫位即
-# 2026-11 深审计修复轮实测,经命令行第 4 参覆写(0=用公式值)。
-H_CAL = int(sys.argv[4]) if len(sys.argv) > 4 else 0
+# 2026-11 深审计修复轮实测,经命令行第 5 参覆写(0=用公式值)。
 H_mb = H_CAL if H_CAL else int(round(1000 * Hcond / avg_len))
 HW_mb = int(round(1000 * Hcond))
 assert 500 <= H_mb <= 30000 and 500 <= HW_mb <= 60000, \
@@ -354,13 +475,22 @@ for p in ctx_ids:
     for w, share in entries:
         body += struct.pack('<HH', word_id[w], share)
 
-manifest = (
-    f'pack=zh-simplified word={Vn} K={K} SU={SU} sb-scale=share-v2 '
-    f'sentence-model=baked-f-init-backoff-v2 ctx={n_ctx} '
-    f'source=LCCC-base(first {n_dia} dialogues, {total_tokens} tokens) '
-    f'curation=verbatim-frequency-top-V(收录不变量 2026-11 修订:预过滤撤销) '
-    f'license-note=derived statistics, attribution: LCCC(NLPCC2020 wang2020chinese)'
-).encode('utf-8')
+if sys.argv[3] == 'zh':
+    manifest = (
+        f'pack=zh-simplified word={Vn} K={K} SU={SU} sb-scale=share-v2 '
+        f'sentence-model=baked-f-init-backoff-v2 ctx={n_ctx} '
+        f'source=LCCC-base(first {n_units} dialogues, {total_tokens} tokens) '
+        f'curation=verbatim-frequency-top-V(收录不变量 2026-11 修订:预过滤撤销) '
+        f'license-note=derived statistics, attribution: LCCC(NLPCC2020 wang2020chinese)'
+    ).encode('utf-8')
+else:
+    manifest = (
+        f"pack={LANG['name']} word={Vn} K={K} SU={SU} sb-scale=share-v2 "
+        f"sentence-model=baked-f-init-backoff-v2 ctx={n_ctx} "
+        f"source=OpenSubtitles(v2018 via OPUS, first {n_units} lines, {total_tokens} tokens) "
+        f"curation=verbatim-frequency-top-V(收录不变量 2026-11) "
+        f"license-note=derived statistics, attribution: OPUS/OpenSubtitles(Tiedemann 2012)"
+    ).encode('utf-8')
 body += struct.pack('<I', len(manifest)) + manifest
 digest = hashlib.blake2b(bytes(body), digest_size=16).digest()
 body += digest

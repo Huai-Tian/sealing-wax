@@ -43,3 +43,9 @@ target_link_libraries(vector_gen PRIVATE swx_core spake2 sodium)
 target_compile_definitions(vector_gen PRIVATE
     SWX_TEST_PACK="${CMAKE_CURRENT_SOURCE_DIR}/../../assets/packs/zh-simplified.bin")
 add_test(NAME vector_gen_selfcheck COMMAND vector_gen)
+
+# 密度毫位校准实测工具(批C'):构表工序的 H_mb 校准值输入,跑法手动
+# (cal_density <pack.bin> [frames]),不注册 ctest——产出是工序输入
+# 而非回归断言;zh 5880 即本工具口径的历史实测。
+add_executable(cal_density cal_density.c)
+target_link_libraries(cal_density PRIVATE swx_core spake2 sodium)

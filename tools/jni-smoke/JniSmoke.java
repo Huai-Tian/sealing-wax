@@ -579,6 +579,69 @@ public class JniSmoke {
             WaxNative.packFree(pk);
         }
 
+        /* ---- 批C' 多语种包冒烟(args[1..]: en/ru 包,可选参数) ----
+         * 逐包验证:加载/id 路由位/认领互斥/密度值域/词数充盈往返/
+         * 空格显示层形态(词间空格、标点贴靠、base64 形态互斥——含
+         * 空格永非 base64,路由歧义为零)。zh 特化断言(0xA1)不在此段。 */
+        for (int ai = 1; ai < args.length; ai++) {
+            byte[] pkD2 = java.nio.file.Files.readAllBytes(
+                    java.nio.file.Paths.get(args[ai]));
+            long pk2 = WaxNative.packLoad(pkD2);
+            check(pk2 != 0, "pack: load " + args[ai]);
+            int pid2 = WaxNative.packId(pk2);
+            String nm2 = WaxNative.packName(pk2);
+            check((pid2 == 0xA2 && "en".equals(nm2)) ||
+                  (pid2 == 0xA3 && "ru".equals(nm2)),
+                  "pack: id/name " + pid2 + "/" + nm2);
+            long[] d2 = WaxNative.packDensity(pk2);
+            check(d2 != null && d2.length == 2 && d2[0] >= 500 && d2[1] >= 500,
+                  "pack: density " + java.util.Arrays.toString(d2));
+            if ("en".equals(nm2)) {
+                check(WaxNative.packClaimsCodepoint(pk2, 'a') &&
+                      WaxNative.packClaimsCodepoint(pk2, 'z'),
+                      "pack: en claims latin");
+                check(!WaxNative.packClaimsCodepoint(pk2, 0x4E2D) &&
+                      !WaxNative.packClaimsCodepoint(pk2, 0x0430),
+                      "pack: en not claims zh/ru");
+            } else {
+                check(WaxNative.packClaimsCodepoint(pk2, 0x0430) &&
+                      WaxNative.packClaimsCodepoint(pk2, 0x044F),
+                      "pack: ru claims cyrillic");
+                check(!WaxNative.packClaimsCodepoint(pk2, 'a') &&
+                      !WaxNative.packClaimsCodepoint(pk2, 0x4E2D),
+                      "pack: ru not claims en/zh");
+            }
+            byte[] fr2 = new byte[600];
+            for (int i = 0; i < fr2.length; i++) fr2[i] = (byte) (i * 13 + 7);
+            String t1b = WaxNative.disguiseSeal(pk2, fr2, 0, null);
+            check(t1b != null && !t1b.isEmpty(), nm2 + ": seal natural");
+            /* 空格显示层形态:产出必含空格(词间撒入;首词无前空格故
+             * 单词外衣可无空格,600B 帧产 ~百词必有空格) */
+            check(t1b.indexOf(' ') > 0, nm2 + ": spaces present");
+            check(java.util.Arrays.equals(WaxNative.disguiseFrame(pk2, t1b), fr2),
+                  nm2 + ": frame roundtrip");
+            String t2b = WaxNative.disguiseSeal(pk2, fr2, 400, null);
+            /* 词数充盈口径:产出显示字符(含空格)下界=声明词数,四倍宽界 */
+            check(codepoints(t2b) >= 400 && codepoints(t2b) <= 1600,
+                  nm2 + ": target fill " + codepoints(t2b));
+            check(java.util.Arrays.equals(WaxNative.disguiseFrame(pk2, t2b), fr2),
+                  nm2 + ": target roundtrip");
+            /* 追加/截断词照走词数精确校验:贴一个空格+词必拒 */
+            try {
+                WaxNative.disguiseFrame(pk2, t2b + " x");
+                check(false, nm2 + ": appended must throw");
+            } catch (IllegalStateException e) {
+                check("SWX_E_FORMAT".equals(e.getMessage()),
+                      nm2 + ": append code " + e.getMessage());
+            }
+            byte[] inv2 = new byte[32];
+            for (int i = 0; i < 32; i++) inv2[i] = (byte) (i * 23 + 11);
+            String invT2 = WaxNative.disguiseSealPair(pk2, inv2, 40, null);
+            check(java.util.Arrays.equals(WaxNative.disguiseOpenPair(pk2, invT2, 32), inv2),
+                  nm2 + ": pair roundtrip");
+            WaxNative.packFree(pk2);
+        }
+
         System.out.println(failures == 0 ? "JNI SMOKE: ALL PASSED" : "JNI SMOKE: " + failures + " failure(s)");
         System.exit(failures == 0 ? 0 : 1);
     }

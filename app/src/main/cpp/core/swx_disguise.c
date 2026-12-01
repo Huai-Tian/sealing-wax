@@ -1249,6 +1249,62 @@ static int ctx_encode(dsg_work *w, uint32_t word, uint64_t *cum,
 
 /* ---- seal: 固定流(流头+载荷) → 伪装文本(解码即采样) ---- */
 
+/* ---- 空格显示层(批C',1.1.1 定案) ----
+ * 空格不属于词语(不进词表、不计词数),仅是 seal 产出时的显示间隔;
+ * flags bit0 语种开关(zh=0 连写零变化,en/ru=1 词间空格)。
+ * token 类别(按词表 token 首码点): 0=字母词(含连字符词) 1=闭合标点
+ * (贴前词,后空格: .,!?;:) ] ») 2=开启标点(前空格,贴后词: ( [ «)
+ * 3=破折号(前后空格: — –)。空格判定查表:
+ *   prev\cur | 词 闭合 开启 破折
+ *   词       | ␣  贴   ␣   ␣
+ *   闭合     | ␣  贴   ␣   ␣
+ *   开启     | 贴  ␣   ␣   ␣
+ *   破折     | ␣  ␣   ␣   ␣
+ * 例: "watch out! you" / "said («privet» da" / "kak — eto"。
+ * 引号 " ' 不进 en/ru 词表(开闭方向同字符两难,构表剥离即丢弃,
+ * 见 pack_build.py DROP 集合),产出永不出现。 */
+
+static int spc_cls(const uint8_t *b, size_t n)
+{
+    uint32_t cp;
+
+    if (n == 0) {
+        return 0;
+    }
+    if (b[0] < 0x80) {
+        cp = b[0];
+    } else if (n >= 2 && (b[0] & 0xE0) == 0xC0) {
+        cp = ((uint32_t) (b[0] & 0x1F) << 6) | (b[1] & 0x3F);
+    } else if (n >= 3 && (b[0] & 0xF0) == 0xE0) {
+        cp = ((uint32_t) (b[0] & 0x0F) << 12) |
+             ((uint32_t) (b[1] & 0x3F) << 6) | (b[2] & 0x3F);
+    } else {
+        return 0;   /* 4 字节或非法: 词类兜底 */
+    }
+    switch (cp) {
+    case '.': case ',': case '!': case '?': case ';': case ':':
+    case ')': case ']':
+    case 0x00BB:   /* » */
+        return 1;
+    case '(': case '[':
+    case 0x00AB:   /* « */
+        return 2;
+    case 0x2014: case 0x2013:   /* — – */
+        return 3;
+    default:
+        return 0;   /* 字母词/连字符词(首字符是字母) */
+    }
+}
+
+/* 空格判定真值表 spc_need[prev][cur](见上注记) */
+static const unsigned char spc_need[4][4] = {
+    /* prev\cur:  词  闭合 开启 破折 */
+    /* 词   */ {  1,   0,   1,   1  },
+    /* 闭合 */ {  1,   0,   1,   1  },
+    /* 开启 */ {  0,   1,   1,   1  },
+    /* 破折 */ {  1,   1,   1,   1  },
+};
+
 static int dsg_seal_stream(const swx_pack *p, const uint8_t *fixed,
                            size_t fixed_len, uint32_t declared_words,
                            const uint8_t seed[16], char *text_out,
@@ -1260,6 +1316,8 @@ static int dsg_seal_stream(const swx_pack *p, const uint8_t *fixed,
     dsg_work w;
     int32_t prev = -1;
     size_t out = 0, n_words = 0;
+    int prev_cls = 0;                 /* 批C': 前一 token 空格类别(首 token 语义 0) */
+    const int spc_on = (p->flags8 & 0x01) != 0;
     int ret;
 
     feed_init(&feed, fixed, fixed_len, seed);
@@ -1284,6 +1342,18 @@ static int dsg_seal_stream(const swx_pack *p, const uint8_t *fixed,
         rc_dec_update(&dec, cum, freq, (uint32_t) w.tot, is_last);
 
         b = word_b(p, word, &wb);
+        if (spc_on && out > 0) {
+            /* 批C' 空格显示层: 按类别真值表判定词间空格(空格不计词数) */
+            int cur = spc_cls(b, wb);
+            if (spc_need[prev_cls][cur]) {
+                if (out + 1 + wb > text_cap) {
+                    ret = SWX_E_LEN;
+                    goto done;
+                }
+                text_out[out++] = ' ';
+            }
+            prev_cls = cur;
+        }
         if (out + wb > text_cap) {
             ret = SWX_E_LEN;
             goto done;
@@ -1326,12 +1396,23 @@ static int dsg_tokenize(const swx_pack *p, const uint8_t *text,
 {
     size_t pos = 0;
     int ret;
+    const int spc_on = (p->flags8 & 0x01) != 0;
 
     w->n_ids = 0;
     while (pos < text_len) {
-        size_t maxb = p->wbytes_max;
+        size_t maxb;
         uint32_t id = 0;
         int found = 0;
+        if (spc_on) {
+            /* 批C' 空格显示层: 显示空格跳过(不计词数,词数校验天然兼容) */
+            while (pos < text_len && text[pos] == ' ') {
+                pos++;
+            }
+            if (pos >= text_len) {
+                break;
+            }
+        }
+        maxb = p->wbytes_max;
         if (maxb > text_len - pos) {
             maxb = text_len - pos;
         }
