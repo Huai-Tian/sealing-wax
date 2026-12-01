@@ -30,6 +30,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <sodium.h>
+
 #include "swx_disguise.h"
 
 static int failures = 0;
@@ -88,6 +90,7 @@ static uint8_t *slurp(const char *path, size_t *len)
 }
 
 #define FUZZ_ROUNDS 10000
+#define REHASH_ROUNDS 3000
 
 int main(void)
 {
@@ -101,6 +104,7 @@ int main(void)
     int round;
 
     CHECK(orig != NULL && pack_len > 64);
+    CHECK(sodium_init() >= 0);
     mut = (uint8_t *) malloc(pack_len);
     CHECK(mut != NULL);
 
@@ -148,6 +152,78 @@ int main(void)
             ok++;
         }
         /* 走到这里即本轮零崩溃(段错误/abort/死循环都到不了) */
+    }
+
+    /* ---- 阶段2:重摘要结构变异(批G-4,审计 #9 覆盖缺口) ----
+     * 旧四类变异不重算 BLAKE2b,全部被摘要哨兵拦在结构解析器门外
+     * (10000 轮 0 loaded 的结构性原因)——万次只证明了"摘要检查
+     * 不崩溃"。本阶段:数据体(词长/偏移/权重/上下文/词字节)随机
+     * 1~8 字节变异 + 重算尾部摘要 → swx_pack_load 真正走进结构
+     * 解析器(词长偏移一致性/词典序/SU 定标/上下文组/manifest 全链)。
+     * 通过率天然低(结构不变量多),每轮拒/收都是解析路径的实弹
+     * 锻炼;accepted 包(结构恰自洽的变异)再做全链 API 锻炼:
+     * 密度/路由/名读 + 600B 帧一次 seal(畸形权重可 E_LEN,不崩溃
+     * 即合格;成功则 open 字节比对)。 */
+    {
+        long accepted = 0;
+        uint8_t *text = (uint8_t *) malloc(64 * 1024);
+        uint8_t frame[600];
+        uint8_t back[2048];
+        size_t tlen, flen;
+        int i;
+
+        CHECK(text != NULL);
+        for (i = 0; i < 600; i++) {
+            frame[i] = (uint8_t) (i * 17 + 5);
+        }
+        for (round = 0; round < REHASH_ROUNDS; round++) {
+            size_t body_lo = 24, body_hi = pack_len - 16;   /* 头 24B 与摘要区外 */
+            int nmut = 1 + (int) (rng() & 7);
+            memcpy(mut, orig, pack_len);
+            for (i = 0; i < nmut; i++) {
+                size_t off = body_lo + rng() % (uint32_t) (body_hi - body_lo);
+                mut[off] ^= (uint8_t) (rng() | 1u);
+            }
+            /* 重算摘要(与生产同算法:blake2b-128 覆盖除尾 16B 外整包) */
+            if (crypto_generichash(mut + pack_len - 16, 16, mut, pack_len - 16,
+                                   NULL, 0) != 0) {
+                CHECK2(0);
+                continue;
+            }
+            p = NULL;
+            rc = swx_pack_load(mut, pack_len, &p);
+            if (rc == SWX_OK) {
+                CHECK2(p != NULL);
+                /* accepted 包全链锻炼:API 面 + 一次 seal/open(词数用
+                 * 包实测 HW 派生,畸形权重包 E_LEN 即合格——不崩溃) */
+                uint16_t hh = 0, hww = 0;
+                (void) swx_pack_name(p);
+                (void) swx_pack_id(p);
+                (void) swx_pack_density(p, &hh, &hww);
+                (void) swx_pack_claims_cp(p, 0x4E2D);
+                if (hww > 0) {
+                    tlen = 0;
+                    rc = swx_disguise_seal(p, frame, sizeof frame,
+                                           (uint32_t) ((8 + 6 + sizeof frame) * 8 * 1000 / hww + 16),
+                                           NULL, (char *) text, 64 * 1024 - 1, &tlen);
+                    if (rc == SWX_OK && tlen > 0) {
+                        rc = swx_disguise_open(p, (const char *) text, tlen,
+                                               back, sizeof back, &flen);
+                        CHECK2(rc != SWX_OK ||
+                               (flen == sizeof frame &&
+                                memcmp(back, frame, sizeof frame) == 0));
+                    }
+                }
+                swx_pack_free(p);
+                accepted++;
+            } else {
+                CHECK2(p == NULL);
+                rejected++;
+            }
+        }
+        printf("pack_fuzz rehash: %d rounds, %ld accepted-exercised\n",
+               REHASH_ROUNDS, accepted);
+        free(text);
     }
 
     printf("pack_fuzz: %d rounds, %ld loaded-freed, %ld rejected, seed ok\n",
