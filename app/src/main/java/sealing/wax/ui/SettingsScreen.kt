@@ -264,9 +264,23 @@ fun SettingsScreen(onBack: () -> Unit) {
                 ActivityResultContracts.OpenDocument()
             ) { uri ->
                 if (uri != null) scope.launch {
+                    /* 批G-2 读取层门:SAF 流式读至上限+1 截断,超限文件
+                     *  不整载入内存(importLocked 精确分类 TooBig) */
                     val bytes = runCatching {
                         withContext(Dispatchers.IO) {
-                            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            context.contentResolver.openInputStream(uri)?.use { i ->
+                                val cap = LangPacks.MAX_PACK_BYTES + 1
+                                val out = java.io.ByteArrayOutputStream(64 * 1024)
+                                val chunk = ByteArray(64 * 1024)
+                                var total = 0
+                                while (total < cap) {
+                                    val n = i.read(chunk, 0, minOf(chunk.size, cap - total))
+                                    if (n < 0) break
+                                    out.write(chunk, 0, n)
+                                    total += n
+                                }
+                                out.toByteArray()
+                            }
                         }
                     }.getOrNull()
                     /* 导入本身经 LangPacks.import 内跳会话串行调度器
@@ -282,6 +296,10 @@ fun SettingsScreen(onBack: () -> Unit) {
                             context.getString(R.string.settings_import_dup)
                         LangPacks.ImportResult.Clash ->
                             context.getString(R.string.settings_import_clash)
+                        LangPacks.ImportResult.TooBig ->
+                            context.getString(R.string.settings_import_too_big)
+                        LangPacks.ImportResult.Full ->
+                            context.getString(R.string.settings_import_full)
                         null -> context.getString(R.string.settings_import_failed)
                     }
                     imported = LangPacks.imported(context)

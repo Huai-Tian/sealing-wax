@@ -171,6 +171,61 @@ int main(void)
         pack[pack_len / 2] ^= 0x01;
     }
 
+    /* ---- 批G-2 导入边界门:整包上限 / 包名白名单 / 词条字符域 ----
+     * 门 2/3 均重算 BLAKE2b-128 摘要,专测"摘要正确但内容越界"的
+     * 畸形包(常规随机变异在摘要哨兵即被拒,测不到这些门) */
+    {
+        swx_pack *bad = NULL;
+        uint8_t *mut = (uint8_t *) malloc(pack_len);
+        CHECK(mut != NULL);
+        /* 门1: 整包字节上限(len 先行判定,不触碰缓冲内容) */
+        CHECK(swx_pack_load(pack, (size_t) SWX_PACK_MAX_BYTES + 1, &bad)
+              == SWX_E_LEN && bad == NULL);
+        /* 门2: 包名白名单——manifest "pack=" 段注入 '/',重算摘要仍拒 */
+        {
+            int hit = 0;
+            memcpy(mut, pack, pack_len);
+            for (size_t i = 0; i + 5 < pack_len - 16; i++) {
+                if (memcmp(mut + i, "pack=", 5) == 0) {
+                    size_t j = i + 5;
+                    while (j < pack_len - 16 && mut[j] != ' ') {
+                        j++;
+                    }
+                    if (j < pack_len - 16) {
+                        mut[j] = '/';
+                        hit = 1;
+                    }
+                    break;
+                }
+            }
+            CHECK(hit);
+            crypto_generichash(mut + pack_len - 16, 16, mut, pack_len - 16, NULL, 0);
+            CHECK(swx_pack_load(mut, pack_len, &bad) != SWX_OK && bad == NULL);
+        }
+        /* 门3: 词条字符域——词[0](zh 包首词=· U+00B7,2B,字节序锚)
+         *  替换为 U+00A0 NBSP(C2 A0,空白类黑名单,2B 等长,序仍居首),
+         *  重算摘要仍拒;若首词变位(zh 包不变量破),前置断言红 */
+        {
+            uint32_t V = (uint32_t) pack[8] | ((uint32_t) pack[9] << 8);
+            size_t blob_off = 24 + (size_t) V + 4u * ((size_t) V + 1);
+            uint32_t w0 = (uint32_t) pack[24 + V] |
+                          ((uint32_t) pack[25 + V] << 8) |
+                          ((uint32_t) pack[26 + V] << 16) |
+                          ((uint32_t) pack[27 + V] << 24);
+            CHECK(pack[24] == 2 && pack[blob_off + w0] == 0xC2 &&
+                  pack[blob_off + w0 + 1] == 0xB7);
+            memcpy(mut, pack, pack_len);
+            mut[blob_off + w0 + 1] = 0xA0;    /* · → NBSP(U+00A0) */
+            crypto_generichash(mut + pack_len - 16, 16, mut, pack_len - 16, NULL, 0);
+            CHECK(swx_pack_load(mut, pack_len, &bad) != SWX_OK && bad == NULL);
+        }
+        /* 配对码 open 侧 native 长度门(批G-2):超 SWX_DSG_PAIR_TEXT_MAX
+         *  入口即拒 */
+        CHECK(swx_disguise_open_pair(p, "x", SWX_DSG_PAIR_TEXT_MAX + 1,
+                                     mut, 33) == SWX_E_LEN);
+        free(mut);
+    }
+
     /* ---- 随机帧往返(CSPRNG 填充, 自然长度) ----
      * 尺寸梯度: 66B 起的最小帧到 3066B 满帧; 每个往返的字节精确相等
      * 隐式验证贪心切分一致性(见文件头注释)。 */

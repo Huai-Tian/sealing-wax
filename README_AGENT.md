@@ -2234,6 +2234,34 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 审计修复批G-2:语言包导入边界加固(2026-12-01,审计 P2#2+P3#5/6/7/8)**:
+  导入通道把包解析器变成不可信输入边界后补齐四类门。①**大小三层门**:
+  Kotlin SAF 读侧流式截断(至上限+1,超限文件不整载入内存)→
+  importLocked 精确分类(TooBig)→ native swx_pack_load 长度先行判定
+  (SWX_PACK_MAX_BYTES=16MiB,超限内容不触碰;V=30000/K≤64 合法包
+  理论上界 ≈9.6MB);load() 启动路径同值门(filesDir 超限包静默跳过,
+  防启动即 JVM 堆 OOM);数量门 MAX_IMPORTED_PACKS=8(导入包全部常驻
+  native 内存,总量封顶,Full)。②**包 ID 白名单**:[A-Za-z0-9._-]{1,64}
+  拒绝替代 sanitize——审计实证替换映射碰撞(aa/a 与 aa?a 同落
+  aa_a.bin,重复检查按原始 ID 拦不住,第二包覆盖第一包);Kotlin 导入
+  与 native 名门(摘要校验后)双层一致,合法 ID 直接作文件名无碰撞
+  无逃逸。③**词条字符域门**(native 加载期,claims 遍历内):拒绝
+  非 BMP(4 字节)/C0/C1 控制/DEL/空白类(U+0020/00A0/1680/2000-200A/
+  202F/205F/3000)/格式类(00AD 软连字符/061C/180E/200B-200F 零宽与
+  方向标记/202A-202E Bidi 控制/2060-2064 词连接/FEFF BOM)/行段分隔
+  (2028/2029)——词内空白破坏 openPasted 行解析与 tokenize 跳空一致
+  性,控制与双向格式符造成显示误导,非 BMP 经 JNI Modified-UTF-8
+  (NewStringUTF)变形致往返必断(审计实测变 '?');构表工序产物天然
+  全 BMP 无空白,门只拦手工/恶意包。④**open_pair native 长度门**:
+  SWX_DSG_PAIR_TEXT_MAX=4096(实测合法码上界 ~1000,4 倍余量),
+  与头文件契约对齐,不再单依赖 Kotlin 1024 守卫。测试:test_disguise
+  新增三门段(整包上限 len 先行判定不触碰缓冲;包名注入 '/' 重算
+  BLAKE2b 后必拒——专测"摘要正确但内容越界";词[0] ·(U+00B7) 替换
+  为 NBSP 重算摘要必拒,首词字节序锚定 zh 包不变量;open_pair 超限
+  入口即拒)。验证:host ctest 9/9+gradle 全链绿。真机验证归所有者
+  (导入 >16MiB 文件/第 9 个包/含 emoji 名包/word 含空白包四类拒收)。
+  wire-spec §13.1 格式门入册。修正注记:批内首版黑名单漏 U+00A0/
+  1680/061C/180E(首词 · 实测 2B 暴露),已补全。
 * **1.1.1 审计修复批G-1:语言包 Native 句柄 UAF 统一串行化(2026-12-01,
   三方审计 P1"reload 释放与在途句柄读取竞态";所有者裁决方案=统一串行化)**:
   审计坐实:批D' import 走 Dispatchers.IO、删除走主线程,而 seal/decode/

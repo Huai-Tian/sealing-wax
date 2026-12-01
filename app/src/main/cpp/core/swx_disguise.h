@@ -27,7 +27,14 @@ extern "C" {
 
 typedef struct swx_pack swx_pack;
 
-/* 校验魔数/版本/摘要后加载;失败返回 SWX_E_IO / SWX_E_UNSUPPORTED。 */
+/* 校验魔数/版本/摘要后加载;失败返回 SWX_E_IO / SWX_E_UNSUPPORTED;
+ * 整包超 16MiB(审计批G-2)返回 SWX_E_LEN(内容不触碰)。格式门(批G-2):
+ * 包名仅 [A-Za-z0-9._-] ≤64 字节,词条码点拒绝非 BMP/空白/控制/格式
+ * 类——越界整包拒,保护 JNI Modified-UTF-8 边界与行解析一致性。
+ * 整包字节上限 SWX_PACK_MAX_BYTES(审计批G-2):超限 SWX_E_LEN 且
+ * 内容不触碰——V=30000/K≤64 合法包理论上界 ≈9.6MB,内置实包
+ * 2.4-3.4MB;Kotlin 读取层同值门双保险。 */
+#define SWX_PACK_MAX_BYTES (16u * 1024u * 1024u)
 int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out);
 void swx_pack_free(swx_pack *p);
 
@@ -89,11 +96,14 @@ int swx_disguise_open(const swx_pack *p, const char *text, size_t text_len,
                       uint8_t *frame_out, size_t frame_cap, size_t *frame_len);
 
 /* 配对码族:定长载荷(邀请 32B / 回复 64B)→ 伪装文本。
- * extra_chars: 充盈字数上限(实际附加 = 均匀 [8, extra_chars])。 */
+ * extra_chars: 充盈字数上限(实际附加 = 均匀 [8, extra_chars])。
+ * open 侧输入上限 SWX_DSG_PAIR_TEXT_MAX(4096,审计批G-2):native
+ * 层独立于调用方(Kotlin 1024 守卫)的入口截断,超限 SWX_E_LEN。 */
 int swx_disguise_seal_pair(const swx_pack *p, const uint8_t *payload,
                            size_t payload_len, uint32_t extra_chars,
                            const uint8_t seed[16],
                            char *text_out, size_t text_cap, size_t *text_len);
+#define SWX_DSG_PAIR_TEXT_MAX 4096
 int swx_disguise_open_pair(const swx_pack *p, const char *text, size_t text_len,
                            uint8_t *payload_out, size_t expect_len);
 

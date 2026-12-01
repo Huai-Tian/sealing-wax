@@ -106,8 +106,11 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
         return SWX_E_ARG;
     }
     *out = NULL;
-    if (len < 24 + 16 || memcmp(data, "SWXP", 4) != 0) {
-        return SWX_E_IO;
+    /* 长度域先行(批G-2):整包上限在 memcmp/malloc 之前判定——超限输入
+     * 连内容都不触碰;下限与魔数照旧 */
+    if (len < 24 + 16 || len > SWX_PACK_MAX_BYTES ||
+        memcmp(data, "SWXP", 4) != 0) {
+        return len > SWX_PACK_MAX_BYTES ? SWX_E_LEN : SWX_E_IO;
     }
     if (rd8(data + 4) != SWX_DSG_VER) {
         return SWX_E_UNSUPPORTED;
@@ -302,14 +305,26 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
             goto bad;   /* manifest 与尾部必须精确落满 */
         }
 
-        /* 派生: 包名 = manifest 里 "pack=" 后到首个空格的段(§16.4 包标识) */
+        /* 派生: 包名 = manifest 里 "pack=" 后到首个空格的段(§16.4 包标识)。
+         *  批G-2 包名白名单(审计 P3#5/#6):[A-Za-z0-9._-] ≤64 字节,
+         *  越界字符整包拒——非 ASCII/路径字符在 JNI Modified-UTF-8
+         *  边界前拦下(实测非 BMP 名经 NewStringUTF 变 '?');Kotlin 导入
+         *  落盘文件名同款白名单,无碰撞无逃逸两面对齐 */
         {
             const uint8_t *mf = p->buf + off + 4;
             size_t mf_len = rd32(p->buf + off);
             for (size_t b = 0; b + 5 <= mf_len; b++) {
                 if (memcmp(mf + b, "pack=", 5) == 0) {
                     size_t j = b + 5, k = 0;
-                    while (j < mf_len && mf[j] != ' ' && k < sizeof p->name - 1) {
+                    while (j < mf_len && mf[j] != ' ') {
+                        uint8_t c = mf[j];
+                        if (!((c >= 'A' && c <= 'Z') ||
+                              (c >= 'a' && c <= 'z') ||
+                              (c >= '0' && c <= '9') ||
+                              c == '.' || c == '_' || c == '-') ||
+                            k >= 64) {
+                            goto bad;
+                        }
                         p->name[k++] = (char) mf[j++];
                     }
                     p->name[k] = '\0';
@@ -370,6 +385,28 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
                     goto bad;
                 } else if (nby == 4 &&
                            (cp < 0x10000 || cp > 0x10FFFF)) {
+                    free(cps);
+                    goto bad;
+                }
+                /* 批G-2 词条字符域门(审计 P3#7/#5):词表是外衣输出与
+                 * 贪心切分的字符宇宙——词内空白破坏 openPasted 行解析
+                 * 与 tokenize 跳空一致性,控制/双向格式符造成显示误导,
+                 * 非 BMP(4 字节)在 JNI Modified-UTF-8 边界变形致往返
+                 * 必断(实测 NewStringUTF 变 '?')。拒绝:C0/C1 控制、
+                 * DEL、空白类(空格/各型空格分隔符)、格式类(软连字符/
+                 * 零宽/Bidi 控制/词连接符/BOM)、行段分隔符、非 BMP。
+                 * 构表工序(pack_build)产物天然全 BMP 无空白,门只拦
+                 * 手工/恶意包。 */
+                if (nby == 4 || cp <= 0x1F || cp == 0x7F ||
+                    (cp >= 0x80 && cp <= 0x9F) ||
+                    cp == 0x20 || cp == 0x00A0 || cp == 0x1680 ||
+                    (cp >= 0x2000 && cp <= 0x200A) ||
+                    cp == 0x202F || cp == 0x205F || cp == 0x3000 ||
+                    cp == 0x00AD || cp == 0x061C || cp == 0x180E ||
+                    (cp >= 0x200B && cp <= 0x200F) ||
+                    (cp >= 0x202A && cp <= 0x202E) ||
+                    (cp >= 0x2060 && cp <= 0x2064) || cp == 0xFEFF ||
+                    cp == 0x2028 || cp == 0x2029) {
                     free(cps);
                     goto bad;
                 }
@@ -1692,6 +1729,12 @@ int swx_disguise_open_pair(const swx_pack *p, const char *text, size_t text_len,
     if (p == NULL || text == NULL || payload_out == NULL || text_len == 0 ||
         expect_len == 0 || expect_len > 0xFFFF) {
         return SWX_E_ARG;
+    }
+    /* native 层独立输入上限(批G-2,审计 P3#8):与头文件契约对齐,
+     * 不依赖调用方(Kotlin undressPair 的 1024 守卫)先行截断;
+     * 实测合法配对码上界 ~1000 码点,4096 留 4 倍余量 */
+    if (text_len > SWX_DSG_PAIR_TEXT_MAX) {
+        return SWX_E_LEN;
     }
     if ((ret = dsg_open_stream(p, (const uint8_t *) text, text_len,
                                &stream, &stream_len, &n_words)) != SWX_OK) {

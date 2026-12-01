@@ -156,6 +156,8 @@
     <string name="settings_import_bad">Not a valid language pack</string>
     <string name="settings_import_dup">A pack with this name already exists</string>
     <string name="settings_import_clash">Route slot conflicts with an installed pack</string>
+    <string name="settings_import_too_big">File exceeds the 16 MB pack limit</string>
+    <string name="settings_import_full">Imported pack limit reached</string>
     <string name="settings_import_failed">Import failed</string>
     <string name="settings_imported_section">Imported packs</string>
 

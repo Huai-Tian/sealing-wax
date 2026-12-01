@@ -33,6 +33,15 @@ import sealing.wax.store.AppPrefs
  */
 object LangPacks {
 
+    /** 整包字节上限(审计批G-2,导入三层门之一):读取层截断,与
+     *  native swx_pack_load 的 SWX_PACK_MAX_BYTES(16MiB)同值双保险;
+     *  V=30000/K≤64 合法包理论上界 ≈9.6MB,内置实包 2.4-3.4MB。 */
+    const val MAX_PACK_BYTES: Int = 16 * 1024 * 1024
+
+    /** 导入包数量上限(审计批G-2,总量门):全部常驻 native 内存,
+     *  8×16MiB 封顶内存预算,防累积 OOM。 */
+    const val MAX_IMPORTED_PACKS: Int = 8
+
     /** 一个已加载的语言包。id = manifest 的 pack= 值(如 "zh-simplified"),
      *  是偏好文件与流头包标识引用的名字。densityH = 包头毫位密度
      *  bit/字(批A' v3,ptCap 字数预算用;0 = 读取失败视为不可用,收录期
@@ -76,8 +85,10 @@ object LangPacks {
                 if (src.startsWith("assets:")) {
                     context.assets.open(src.removePrefix("assets:")).use { it.readBytes() }
                 } else {
-                    java.io.File(context.filesDir, "packs/${src.removePrefix("files:")}")
-                        .readBytes()
+                    val f = java.io.File(context.filesDir, "packs/${src.removePrefix("files:")}")
+                    /* 批G-2 启动路径大小门:超限导入包静默跳过(不可用包
+                     *  纪律),防 filesDir 残留大文件启动即 JVM 堆 OOM */
+                    if (f.length() > MAX_PACK_BYTES) null else f.readBytes()
                 }
             }.getOrNull() ?: continue
             val handle = runCatching { WaxNative.packLoad(bytes) }.getOrDefault(0)
@@ -156,9 +167,11 @@ object LangPacks {
     /** 导入结果:拒收原因如实上屏(可操作的失败提示)。 */
     sealed interface ImportResult {
         data class Ok(val id: String) : ImportResult
-        data object BadFormat : ImportResult    /* 载不动/名空/密度缺 */
+        data object BadFormat : ImportResult    /* 载不动/名空/名非法/密度缺 */
         data object Duplicate : ImportResult    /* 同名包已在(内置优先) */
         data object Clash : ImportResult         /* 流头路由位撞车 */
+        data object TooBig : ImportResult        /* 超 16MiB(批G-2) */
+        data object Full : ImportResult          /* 导入数超上限(批G-2) */
     }
 
     /** 导入语言包(统一串行化,审计 P1 修复 2026-12):suspend 化,
@@ -166,23 +179,27 @@ object LangPacks {
      *  packFree)与全部句柄读取(seal/decode/路由/出场率,经盘点
      *  均已在同一调度器)同队列串行,导入/删除与在途伪装操作结构性
      *  互斥,Native 句柄 UAF 面关闭。拒收规则与 [load] 收录纪律
-     *  完全同款(载不动/名空/同名让位/撞位让位/密度缺),全部通过
-     *  才落盘 filesDir/packs 并重载注册表。落盘名 = manifest id
-     *  安全化(id 是包内字符串,不作路径信任:非 [A-Za-z0-9-_.]
-     *  一律替换为 _,长度不变故非空,无目录分隔符即无逃逸面);
-     *  覆盖同名残留文件 = 顺带清障(同名好包必然先被 Duplicate
-     *  拦下,能走到覆盖的只有拒收过的坏文件)。 */
+     *  完全同款(载不动/名空/同名让位/撞位让位/密度缺),另加批G-2
+     *  三门:超 16MiB(TooBig)/导入数上限(Full)/包 ID 白名单
+     *  ([A-Za-z0-9._-]{1,64},拒绝替代 sanitize,无碰撞无逃逸)。
+     *  全部通过才落盘 filesDir/packs 并重载注册表。 */
     suspend fun import(context: Context, bytes: ByteArray): ImportResult =
         withContext(SessionManager.sessionDispatcher) { importLocked(context, bytes) }
 
     private fun importLocked(context: Context, bytes: ByteArray): ImportResult {
         if (bytes.isEmpty()) return ImportResult.BadFormat
+        /* 批G-2 读取层门:SAF 读侧已按 MAX+1 截断,此处精确分类 */
+        if (bytes.size > MAX_PACK_BYTES) return ImportResult.TooBig
         val h = runCatching { WaxNative.packLoad(bytes) }.getOrDefault(0)
         if (h == 0L) return ImportResult.BadFormat
         try {
             val id = runCatching { WaxNative.packName(h) }.getOrNull()
             if (id.isNullOrBlank()) return ImportResult.BadFormat
             val live = ensure(context)
+            /* 批G-2 总量门:导入包全部常驻 native 内存,数量封顶 */
+            if (live.count { it.file != null } >= MAX_IMPORTED_PACKS) {
+                return ImportResult.Full
+            }
             if (live.any { it.id == id }) return ImportResult.Duplicate
             val wire = WaxNative.packId(h)
             if (live.any { WaxNative.packId(it.handle) == wire }) return ImportResult.Clash
@@ -190,9 +207,16 @@ object LangPacks {
             if (dens == null || dens.size < 2 || dens[0] <= 0) {
                 return ImportResult.BadFormat
             }
-            val safe = id.replace(Regex("[^A-Za-z0-9-_.]"), "_")
+            /* 批G-2 包 ID 白名单(审计 P3#6):拒绝替代 sanitize——替换
+             *  生成文件名有碰撞(aa/a 与 aa?a 同落 aa_a.bin,重复检查
+             *  按原始 ID 做拦不住,第二个包覆盖第一个);白名单与
+             *  native 名门一致,越界 BadFormat,合法 ID 直接作文件名
+             *  无碰撞无逃逸 */
+            if (!id.matches(Regex("[A-Za-z0-9._-]{1,64}"))) {
+                return ImportResult.BadFormat
+            }
             val dir = java.io.File(context.filesDir, "packs").apply { mkdirs() }
-            java.io.File(dir, "$safe.bin").writeBytes(bytes)
+            java.io.File(dir, "$id.bin").writeBytes(bytes)
             reload(context)
             return ImportResult.Ok(id)
         } finally {

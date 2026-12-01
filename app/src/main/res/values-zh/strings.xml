@@ -152,6 +152,8 @@
     <string name="settings_import_bad">不是有效的语言包</string>
     <string name="settings_import_dup">同名语言包已存在</string>
     <string name="settings_import_clash">路由位与现有包冲突</string>
+    <string name="settings_import_too_big">文件超过语言包 16MB 上限</string>
+    <string name="settings_import_full">导入语言包已达数量上限</string>
     <string name="settings_import_failed">导入失败</string>
     <string name="settings_imported_section">已导入语言包</string>
 
