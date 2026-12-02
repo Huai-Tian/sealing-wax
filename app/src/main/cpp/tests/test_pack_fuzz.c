@@ -177,7 +177,12 @@ int main(void)
             frame[i] = (uint8_t) (i * 17 + 5);
         }
         for (round = 0; round < REHASH_ROUNDS; round++) {
-            size_t body_lo = 24, body_hi = pack_len - 16;   /* 头 24B 与摘要区外 */
+            /* 变异区含头字段区(批I-3,审计三轮):body_lo=6(魔数/ver/
+             *  flags 外)——wlen(15)/V(8..9)/K(14)/SU(10..13)/n_ctx(16)/
+             * 密度毫位对(20..23)全部进入随机锻炼面;值域门与结构校验
+             * 全链实弹。旧 body_lo=24 头部字段不可变,wlen 门从未被
+             * 变异命中(审计指摘) */
+            size_t body_lo = 6, body_hi = pack_len - 16;
             int nmut = 1 + (int) (rng() & 7);
             memcpy(mut, orig, pack_len);
             for (i = 0; i < nmut; i++) {

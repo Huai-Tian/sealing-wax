@@ -39,8 +39,13 @@ object LangPacks {
     const val MAX_PACK_BYTES: Int = 16 * 1024 * 1024
 
     /** 导入包数量上限(审计批G-2,总量门):全部常驻 native 内存,
-     *  8×16MiB 封顶内存预算,防累积 OOM。 */
+     *  8 包封顶,防累积 OOM。 */
     const val MAX_IMPORTED_PACKS: Int = 8
+
+    /** 导入包总字节预算(审计三轮批I-2):数量门只约束文件数乘积,
+     *  8×16MiB=128MiB 原始缓冲+解析临时/索引/副本仍可达更高峰值;
+     *  48MiB 总预算(3 满包)封顶常驻成本,导入前与启动枚举双处执行。 */
+    const val TOTAL_PACK_BUDGET: Long = 48L * 1024 * 1024
 
     /** 一个已加载的语言包。id = manifest 的 pack= 值(如 "zh-simplified"),
      *  是偏好文件与流头包标识引用的名字。densityH = 包头毫位密度
@@ -80,8 +85,14 @@ object LangPacks {
         runCatching {
             /* 批H-2 启动路径数量门(审计二轮):超 8 个导入包不再逐个
              *  加载(防 filesDir 残留超量文件启动即内存压力),截断枚举 */
-            FileDirPacks(context).take(MAX_IMPORTED_PACKS)
-                .forEach { sources.add("files:$it") }
+            var packBudget = TOTAL_PACK_BUDGET   /* 批I-2 启动总字节预算 */
+            outer@ for (name in FileDirPacks(context)) {
+                val pf = java.io.File(context.filesDir, "packs/$name")
+                if (pf.length() > packBudget) break@outer
+                packBudget -= pf.length()
+                sources.add("files:$name")
+                if (sources.size >= MAX_IMPORTED_PACKS) break@outer
+            }
         }
         for (src in sources) {
             val bytes = runCatching {
@@ -134,10 +145,14 @@ object LangPacks {
         return out
     }
 
-    /* filesDir/packs 枚举(导入通道预留)。 */
+    /* filesDir/packs 枚举(批I-3,审计三轮 P3:只认 .bin 普通文件+
+     * 名字排序稳定化——旧枚举任意文件/顺序不定,损坏残留与无关文件
+     * 挤占配额令有效包被跳过;排序另令 Full/预算判定确定可复现)。 */
     private fun FileDirPacks(context: Context): List<String> =
-        java.io.File(context.filesDir, "packs").listFiles { f -> f.isFile }
-            ?.map { it.name } ?: emptyList()
+        java.io.File(context.filesDir, "packs")
+            .listFiles { f -> f.isFile && f.name.endsWith(".bin") }
+            ?.map { it.name }
+            ?.sorted() ?: emptyList()
 
     /** 当前选中包;off 或选中包缺失(被删)时为 null = base64 出站。 */
     fun current(context: Context): Pack? {
@@ -193,11 +208,19 @@ object LangPacks {
         if (bytes.isEmpty()) return ImportResult.BadFormat
         /* 批G-2 读取层门:SAF 读侧已按 MAX+1 截断,此处精确分类 */
         if (bytes.size > MAX_PACK_BYTES) return ImportResult.TooBig
-        /* 批H-2 数量门前移(审计二轮):数文件在 native 解析之前——第 9 个
-         *  包不再先完整进解析器与分配流程才被拒 */
+        /* 批H-2 数量门前移(审计二轮)+批I-2 预算门(审计三轮):
+         *  只数有效 .bin(旧 dir.list() 全条目计数,子目录/残留垃圾
+         *  挤占配额);总字节预算封顶常驻成本(解析临时+索引+副本的
+         *  峰值远超文件字节数,预算按保守 3 满包计)——均在 native
+         *  解析之前,第 9 个包/超预算包不再进解析器 */
         val dir = java.io.File(context.filesDir, "packs")
-        if ((dir.list()?.size ?: 0) >= MAX_IMPORTED_PACKS) {
+        val existing = dir.listFiles { f -> f.isFile && f.name.endsWith(".bin") }
+            ?.sortedBy { it.name } ?: emptyList()
+        if (existing.size >= MAX_IMPORTED_PACKS) {
             return ImportResult.Full
+        }
+        if (existing.sumOf { it.length() } + bytes.size > TOTAL_PACK_BUDGET) {
+            return ImportResult.TooBig
         }
         val h = runCatching { WaxNative.packLoad(bytes) }.getOrDefault(0)
         if (h == 0L) return ImportResult.BadFormat
@@ -220,8 +243,24 @@ object LangPacks {
             if (!id.matches(Regex("[A-Za-z0-9._-]{1,64}"))) {
                 return ImportResult.BadFormat
             }
+            /* 原子落盘(批I-2,审计三轮 P3):tmp 写全量 → fsync →
+             *  rename——writeBytes 直写中途中断(磁盘满/进程死/掉电)
+             *  留残缺文件,占配额且启动静默跳过;rename 原子换名后
+             *  reload 只见完整包。失败清理 tmp */
             dir.mkdirs()
-            java.io.File(dir, "$id.bin").writeBytes(bytes)
+            val final = java.io.File(dir, "$id.bin")
+            val tmp = java.io.File(dir, "$id.bin.tmp")
+            try {
+                java.io.FileOutputStream(tmp).use { fos ->
+                    fos.write(bytes)
+                    fos.fd.sync()
+                }
+                if (!tmp.renameTo(final)) {
+                    return ImportResult.BadFormat    /* rename 失败按导入失败处理,临时文件已清 */
+                }
+            } finally {
+                tmp.delete()
+            }
             reload(context)
             return ImportResult.Ok(id)
         } finally {

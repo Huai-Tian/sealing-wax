@@ -351,6 +351,7 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
      * 计码点数,>wlen 拒(格式不变量,防 200 字符词条)。 */
     {
         uint32_t *cps = (uint32_t *) malloc(((size_t) p->V * wlen + 1) * sizeof *cps);
+        const size_t cp_cap = (size_t) p->V * wlen;   /* 批I-1:容量(分配冗余 +1) */
         size_t n_cp = 0;
         if (cps == NULL) {
             ret = SWX_E_LEN;
@@ -423,12 +424,18 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
                     free(cps);
                     goto bad;
                 }
+                /* 批I-1 容量写入前门(审计三轮 P1,ASan 实证):批H-1 把
+                 * wlen 检查放在词末——超长词条的码点已全部写进数组,
+                 * 词末才拒(审计构造 V=2/wlen=32/词 32+34 码点:容量 65
+                 * 写 66,堆越界)。写入之前双门:单词 w_cp>=wlen(第
+                 * wlen+1 个码点不再写)+总容量 n_cp>=V×wlen(防御深度,
+                 * 数学上被 w_cp 门蕴含,零成本双保险)。 */
+                if (w_cp >= wlen || n_cp >= cp_cap) {
+                    free(cps);
+                    goto bad;
+                }
                 cps[n_cp++] = cp;
                 w_cp++;
-            }
-            if (w_cp > wlen) {   /* 批H-1:词条码点数超头部 wlen 声明 = 格式违约拒 */
-                free(cps);
-                goto bad;
             }
         }
         qsort(cps, n_cp, sizeof *cps, cmp_u32);

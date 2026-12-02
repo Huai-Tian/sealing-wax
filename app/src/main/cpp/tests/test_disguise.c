@@ -266,6 +266,31 @@ int main(void)
         mut[15] = 0;
         crypto_generichash(mut + pack_len - 16, 16, mut, pack_len - 16, NULL, 0);
         CHECK(swx_pack_load(mut, pack_len, &bad) != SWX_OK && bad == NULL);
+        /* 门6: wlen=1(批I-1,审计三轮 P1 写入前门的定向覆盖):zh 词表
+         *  含 2+ 码点词(多字词),wlen=1 时首个多码点词在码点写入前
+         *  即拒(批H-1 版本在词末才查,超长词码点已越界写完——审计
+         *  ASan 构造 V=2/wlen=32/词 32+34 实证容量 65 写 66) */
+        memcpy(mut, pack, pack_len);
+        mut[15] = 1;
+        crypto_generichash(mut + pack_len - 16, 16, mut, pack_len - 16, NULL, 0);
+        CHECK(swx_pack_load(mut, pack_len, &bad) != SWX_OK && bad == NULL);
+        /* 门7: Bidi 隔离控制符显式(批I-3,审计三轮建议):词[6]=…
+         *  (E2 80 A6)替换 U+2066 LRI(E2 81 A6,3B 等长,序位保持:
+         *  词[5] E2 80 9D < E2 81 A6 < 词[7] E3 80 81)——黑名单域拒 */
+        {
+            uint32_t V6 = (uint32_t) pack[8] | ((uint32_t) pack[9] << 8);
+            size_t blob_off6 = 24 + (size_t) V6 + 4u * ((size_t) V6 + 1);
+            uint32_t w6 = (uint32_t) pack[24 + V6 + 24] |
+                          ((uint32_t) pack[25 + V6 + 24] << 8) |
+                          ((uint32_t) pack[26 + V6 + 24] << 16) |
+                          ((uint32_t) pack[27 + V6 + 24] << 24);   /* woff[6] */
+            CHECK(pack[blob_off6 + w6] == 0xE2 && pack[blob_off6 + w6 + 1] == 0x80 &&
+                  pack[blob_off6 + w6 + 2] == 0xA6);
+            memcpy(mut, pack, pack_len);
+            mut[blob_off6 + w6 + 1] = 0x81;    /* … → U+2066 LRI */
+            crypto_generichash(mut + pack_len - 16, 16, mut, pack_len - 16, NULL, 0);
+            CHECK(swx_pack_load(mut, pack_len, &bad) != SWX_OK && bad == NULL);
+        }
         free(mut);
     }
 
