@@ -52,7 +52,7 @@
 struct swx_pack {
     uint8_t *buf;            /* 整包副本(自有) */
     size_t len;
-    uint8_t ver, flags8, K, wbytes_max;
+    uint8_t ver, flags8, K, wbytes_max;   /* wbytes_max = 词长最大字节(seal 消费);头部码点上限 wlen 只在加载期校验(局部) */
     uint16_t id, V;
     uint32_t SU, n_ctx;
     uint16_t h_mb, hw_mb;   /* v3 密度毫位对(批A',1.1.1): bit/字×1000, bit/词×1000 */
@@ -68,7 +68,7 @@ struct swx_pack {
     uint32_t *ctx_of;        /* V → 组槽号, 无 = n_ctx(派生, 自有) */
     uint32_t *blk;           /* 认领区段表 [lo0,hi0,lo1,hi1...](派生,自有) */
     uint32_t n_blk;          /* 区段数 */
-    char name[32];           /* manifest pack= 值(安全截断) */
+    char name[SWX_PACK_NAME_MAX + 1];   /* manifest pack= 值(批H-1:容量与白名单门一致,64+NUL) */
 };
 
 /* ---- 小端读取 ---- */
@@ -100,6 +100,7 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
     uint8_t mac[16];
     uint32_t i, prev_cid, s;
     uint64_t acc;
+    uint8_t wlen;      /* 头部 offset 15 的词条码点上限(批H-1 校验用) */
     int ret = SWX_E_IO;
 
     if (data == NULL || out == NULL) {
@@ -143,10 +144,18 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
     p->V = rd16(p->buf + 8);
     p->SU = rd32(p->buf + 10);
     p->K = rd8(p->buf + 14);
-    p->n_ctx = rd32(p->buf + 16);   /* +16: wlen(码点上限)字段解析后仅存档, 校验用字节侧 */
+    wlen = rd8(p->buf + 15);          /* 批H-1:头部码点上限,此前未读未校验 */
+    p->n_ctx = rd32(p->buf + 16);
     p->h_mb = rd16(p->buf + 20);    /* v3 密度毫位对(批A'): H=bit/字, HW=bit/词 */
     p->hw_mb = rd16(p->buf + 22);
 
+    /* 批H-1 格式不变量(审计二轮 P2:资源放大):V 构表约定 30000(u16
+     * 原可到 65535);wlen 构表 8/14,值域 1..32——超限即拒,叠加
+     * 词条码点数校验(claims 遍历内)令 16MiB 恶意包的临时数组上界
+     * = V×wlen×4B ≤ 3.84MB(旧按词表字节数分配可达 64MiB) */
+    if (p->V > SWX_PACK_V_MAX || wlen == 0 || wlen > SWX_PACK_WLEN_MAX) {
+        goto bad;
+    }
     if (p->V == 0 || p->K == 0 || p->K > 64 || p->n_ctx == 0 || p->n_ctx > p->V + 1u ||
         p->SU == 0 || p->SU > SWX_DSG_SU_MAX) {
         goto bad;
@@ -322,7 +331,7 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
                               (c >= 'a' && c <= 'z') ||
                               (c >= '0' && c <= '9') ||
                               c == '.' || c == '_' || c == '-') ||
-                            k >= 64) {
+                            k + 1 >= sizeof p->name) {   /* 批H-1:容量驱动门(旧 64 门 vs name[32] 实证越界) */
                             goto bad;
                         }
                         p->name[k++] = (char) mf[j++];
@@ -335,10 +344,13 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
     }
 
     /* 派生: 认领区段表(多语种首字选路,§16.3)。词表全部码点收集、排序
-     * 去重、连续段合并;区段半开 [lo,hi)。UTF-8 解码失败 = 损包拒绝。 */
+     * 去重、连续段合并;区段半开 [lo,hi)。UTF-8 解码失败 = 损包拒绝。
+     * 批H-1:分配上界改 V×wlen(码点数 ≤ 词数×每词码点上限,≤30000×
+     * 32×4B=3.84MB)——旧按词表字节数分配,16MiB 恶意包可达 64MiB
+     * 临时数组(审计实证 RSS 40.8MiB vs 输入 4.26MiB);同循环内逐词
+     * 计码点数,>wlen 拒(格式不变量,防 200 字符词条)。 */
     {
-        size_t max_cp = rd32(p->woff + 4u * p->V);   /* 字节数 ≥ 码点数 */
-        uint32_t *cps = (uint32_t *) malloc((max_cp ? max_cp : 1) * sizeof *cps);
+        uint32_t *cps = (uint32_t *) malloc(((size_t) p->V * wlen + 1) * sizeof *cps);
         size_t n_cp = 0;
         if (cps == NULL) {
             ret = SWX_E_LEN;
@@ -346,7 +358,7 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
         }
         for (i = 0; i < p->V; i++) {
             const uint8_t *w = p->blob + rd32(p->woff + 4u * i);
-            size_t wb = rd8(p->wl + i), j = 0;
+            size_t wb = rd8(p->wl + i), j = 0, w_cp = 0;
             while (j < wb) {
                 uint32_t cp = w[j++];
                 size_t extra = 0, nby;
@@ -388,15 +400,16 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
                     free(cps);
                     goto bad;
                 }
-                /* 批G-2 词条字符域门(审计 P3#7/#5):词表是外衣输出与
-                 * 贪心切分的字符宇宙——词内空白破坏 openPasted 行解析
+                /* 批G-2 词条字符域门(审计 P3#7/#5;批H-1 补 Bidi 隔离
+                 * 控制符 2066-2069,审计二轮实证遗漏):词表是外衣输出
+                 * 与贪心切分的字符宇宙——词内空白破坏 openPasted 行解析
                  * 与 tokenize 跳空一致性,控制/双向格式符造成显示误导,
                  * 非 BMP(4 字节)在 JNI Modified-UTF-8 边界变形致往返
                  * 必断(实测 NewStringUTF 变 '?')。拒绝:C0/C1 控制、
                  * DEL、空白类(空格/各型空格分隔符)、格式类(软连字符/
-                 * 零宽/Bidi 控制/词连接符/BOM)、行段分隔符、非 BMP。
-                 * 构表工序(pack_build)产物天然全 BMP 无空白,门只拦
-                 * 手工/恶意包。 */
+                 * 零宽/Bidi 控制+隔离 LRI/RLI/FSI/PDI/词连接符/BOM)、
+                 * 行段分隔符、非 BMP。构表工序(pack_build)产物天然全
+                 * BMP 无空白,门只拦手工/恶意包。 */
                 if (nby == 4 || cp <= 0x1F || cp == 0x7F ||
                     (cp >= 0x80 && cp <= 0x9F) ||
                     cp == 0x20 || cp == 0x00A0 || cp == 0x1680 ||
@@ -405,12 +418,17 @@ int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out)
                     cp == 0x00AD || cp == 0x061C || cp == 0x180E ||
                     (cp >= 0x200B && cp <= 0x200F) ||
                     (cp >= 0x202A && cp <= 0x202E) ||
-                    (cp >= 0x2060 && cp <= 0x2064) || cp == 0xFEFF ||
+                    (cp >= 0x2060 && cp <= 0x2069) || cp == 0xFEFF ||
                     cp == 0x2028 || cp == 0x2029) {
                     free(cps);
                     goto bad;
                 }
                 cps[n_cp++] = cp;
+                w_cp++;
+            }
+            if (w_cp > wlen) {   /* 批H-1:词条码点数超头部 wlen 声明 = 格式违约拒 */
+                free(cps);
+                goto bad;
             }
         }
         qsort(cps, n_cp, sizeof *cps, cmp_u32);

@@ -33,8 +33,15 @@ typedef struct swx_pack swx_pack;
  * 类——越界整包拒,保护 JNI Modified-UTF-8 边界与行解析一致性。
  * 整包字节上限 SWX_PACK_MAX_BYTES(审计批G-2):超限 SWX_E_LEN 且
  * 内容不触碰——V=30000/K≤64 合法包理论上界 ≈9.6MB,内置实包
- * 2.4-3.4MB;Kotlin 读取层同值门双保险。 */
+ * 2.4-3.4MB;Kotlin 读取层同值门双保险。
+ * 批H-1 格式不变量:包名 ≤SWX_PACK_NAME_MAX(64,结构体容量与门
+ * 同源);词条码点上限 wlen(头 offset 15)≤SWX_PACK_WLEN_MAX(32,
+ * 构表 8/14,超限拒——防超长词条与内存放大);词表 V≤
+ * SWX_PACK_V_MAX(30000,构表约定)。 */
 #define SWX_PACK_MAX_BYTES (16u * 1024u * 1024u)
+#define SWX_PACK_NAME_MAX 64
+#define SWX_PACK_WLEN_MAX 32
+#define SWX_PACK_V_MAX 30000u
 int swx_pack_load(const uint8_t *data, size_t len, swx_pack **out);
 void swx_pack_free(swx_pack *p);
 

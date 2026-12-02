@@ -78,7 +78,10 @@ object LangPacks {
             context.assets.list("packs")?.forEach { sources.add("assets:packs/$it") }
         }
         runCatching {
-            FileDirPacks(context).forEach { sources.add("files:$it") }
+            /* 批H-2 启动路径数量门(审计二轮):超 8 个导入包不再逐个
+             *  加载(防 filesDir 残留超量文件启动即内存压力),截断枚举 */
+            FileDirPacks(context).take(MAX_IMPORTED_PACKS)
+                .forEach { sources.add("files:$it") }
         }
         for (src in sources) {
             val bytes = runCatching {
@@ -190,16 +193,18 @@ object LangPacks {
         if (bytes.isEmpty()) return ImportResult.BadFormat
         /* 批G-2 读取层门:SAF 读侧已按 MAX+1 截断,此处精确分类 */
         if (bytes.size > MAX_PACK_BYTES) return ImportResult.TooBig
+        /* 批H-2 数量门前移(审计二轮):数文件在 native 解析之前——第 9 个
+         *  包不再先完整进解析器与分配流程才被拒 */
+        val dir = java.io.File(context.filesDir, "packs")
+        if ((dir.list()?.size ?: 0) >= MAX_IMPORTED_PACKS) {
+            return ImportResult.Full
+        }
         val h = runCatching { WaxNative.packLoad(bytes) }.getOrDefault(0)
         if (h == 0L) return ImportResult.BadFormat
         try {
             val id = runCatching { WaxNative.packName(h) }.getOrNull()
             if (id.isNullOrBlank()) return ImportResult.BadFormat
             val live = ensure(context)
-            /* 批G-2 总量门:导入包全部常驻 native 内存,数量封顶 */
-            if (live.count { it.file != null } >= MAX_IMPORTED_PACKS) {
-                return ImportResult.Full
-            }
             if (live.any { it.id == id }) return ImportResult.Duplicate
             val wire = WaxNative.packId(h)
             if (live.any { WaxNative.packId(it.handle) == wire }) return ImportResult.Clash
@@ -215,7 +220,7 @@ object LangPacks {
             if (!id.matches(Regex("[A-Za-z0-9._-]{1,64}"))) {
                 return ImportResult.BadFormat
             }
-            val dir = java.io.File(context.filesDir, "packs").apply { mkdirs() }
+            dir.mkdirs()
             java.io.File(dir, "$id.bin").writeBytes(bytes)
             reload(context)
             return ImportResult.Ok(id)

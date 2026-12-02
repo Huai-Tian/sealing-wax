@@ -660,7 +660,12 @@ public class JniSmoke {
                   nm2 + ": density read");
             int words2 = (int) ((8 + 6 + 600L) * 8 * 1000 / dens2[1]) + 16;
             String t2b = WaxNative.disguiseSeal(pk2, fr2, words2, null);
-            check(codepoints(t2b) >= words2 && codepoints(t2b) <= 4L * words2,
+            /* 充盈断言(批H-3 修正,审计二轮 #4 实跑红):下界=声明词数
+             * (每词至少 1 码点);上界=词数×16——en/ru 词长上限 14 字符
+             * +词间空格 1,词均 ~4-5 码点(en 实测 4022/996 词=4.03,
+             * ru 3972/917=4.33),旧 4×words 上界低于真实词均长必红;
+             * 正确性由随后的 roundtrip 与追加必拒保证 */
+            check(codepoints(t2b) >= words2 && codepoints(t2b) <= 16L * words2,
                   nm2 + ": target fill " + codepoints(t2b) + " words " + words2);
             check(java.util.Arrays.equals(WaxNative.disguiseFrame(pk2, t2b), fr2),
                   nm2 + ": target roundtrip");

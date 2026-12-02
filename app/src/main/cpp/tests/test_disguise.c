@@ -225,6 +225,47 @@ int main(void)
          *  入口即拒 */
         CHECK(swx_disguise_open_pair(p, "x", SWX_DSG_PAIR_TEXT_MAX + 1,
                                      mut, 33) == SWX_E_LEN);
+        /* 门4: 包名长度边界(批H-1,审计二轮 P1 实证 name[32] 越界;
+         *  缓冲区已扩 name[SWX_PACK_NAME_MAX+1],容量驱动门)——31/32/
+         *  64 字节名重摘要后可载,65 拒。manifest 里有名后空格空间,
+         *  zh 名 13B+manifest 后续字节足够 65B 名覆盖 */
+        {
+            size_t pack_off = 0;
+            for (size_t i = 0; i + 5 < pack_len - 16; i++) {
+                if (memcmp(mut + i, "pack=", 5) == 0) {
+                    pack_off = i + 5;
+                    break;
+                }
+            }
+            CHECK(pack_off > 0);
+            CHECK(pack_off + 66 < pack_len - 16);   /* 65 名+空格 房间 */
+            static const size_t lens[] = { 31, 32, 64, 65 };
+            for (size_t t = 0; t < 4; t++) {
+                size_t n = lens[t];
+                memcpy(mut, pack, pack_len);
+                memset(mut + pack_off, 'a', n);
+                mut[pack_off + n] = ' ';            /* 名终止空格 */
+                crypto_generichash(mut + pack_len - 16, 16, mut, pack_len - 16, NULL, 0);
+                if (n <= SWX_PACK_NAME_MAX) {
+                    CHECK2(swx_pack_load(mut, pack_len, &bad) == SWX_OK && bad != NULL);
+                    if (bad != NULL) {
+                        /* 名经 API 读(swx_pack 对测试是 opaque):n 字节 'a' */
+                        const char *nm = swx_pack_name(bad);
+                        CHECK2(strlen(nm) == n && nm[0] == 'a');
+                        swx_pack_free(bad);
+                    }
+                } else {
+                    CHECK2(swx_pack_load(mut, pack_len, &bad) != SWX_OK && bad == NULL);
+                }
+                bad = NULL;
+            }
+        }
+        /* 门5: wlen 值域(批H-1)——头部 offset 15 置 0 重摘要必拒
+         *  (合法 8/14;词条级 wlen 超限由 fuzz 阶段2 结构变异覆盖) */
+        memcpy(mut, pack, pack_len);
+        mut[15] = 0;
+        crypto_generichash(mut + pack_len - 16, 16, mut, pack_len - 16, NULL, 0);
+        CHECK(swx_pack_load(mut, pack_len, &bad) != SWX_OK && bad == NULL);
         free(mut);
     }
 

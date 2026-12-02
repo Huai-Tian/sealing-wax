@@ -57,7 +57,14 @@ int main(int argc, char **argv)
     for (i = 0; i < 64; i++) rep[i] = (uint8_t) (i * 13 + 5);
 
     for (trial = 0; trial < 3; trial++) {
+        /* 批H-3(审计二轮 #5):out_len 先归零再调用,失败路径不读
+         *  未初始化值;先查返回值再消费输出 */
+        out_len = 0;
         ret = swx_disguise_seal_pair(p, inv, sizeof inv, 40, NULL, out, sizeof out, &out_len);
+        if (ret != 0) {
+            printf("invite: ret=%d (non-zero exit)\n", ret);
+            return 1;
+        }
         spc = 0;
         for (i = 0; i < (int) out_len; i++) if (out[i] == ' ') spc++;
         printf("invite: ret=%d bytes=%zu cps=%zu 空格=%zu(词≈%zu) 字/词=%.2f\n",
@@ -68,9 +75,14 @@ int main(int argc, char **argv)
             printf("  open: ret=%d %s\n", ret,
                    ret == 0 && memcmp(got, inv, sizeof inv) == 0 ? "roundtrip OK" : "MISMATCH");
             if (ret != 0) return 1;
-        } else return 1;
+        }
 
+        out_len = 0;
         ret = swx_disguise_seal_pair(p, rep, sizeof rep, 40, NULL, out, sizeof out, &out_len);
+        if (ret != 0) {
+            printf("reply: ret=%d (non-zero exit)\n", ret);
+            return 1;
+        }
         spc = 0;
         for (i = 0; i < (int) out_len; i++) if (out[i] == ' ') spc++;
         printf("reply : ret=%d bytes=%zu cps=%zu 空格=%zu(词≈%zu) 字/词=%.2f\n",
