@@ -61,6 +61,8 @@
     <string name="pair_reply_mismatch">暗号不一致</string>
     <!-- 三方审计四十二轮:公共门台账达限(65536 条已配对记录)的可行动提示 -->
     <string name="pair_gate_full">此公共会话已达配对上限,删除后重新创建即可继续接纳新客户。</string>
+    <!-- 三方五轮 SWX-02(批L):台账存在但读不出=重放防线故障即拒,不静默当空白账本 -->
+    <string name="pair_gate_ledger_bad">此公共会话的配对台账无法读取,已拒绝新配对;删除并重建此公共会话即可恢复。</string>
     <string name="public_delete_title">删除公共会话</string>
     <string name="public_delete_text">删除后其他人无法再根据此公共会话的静态邀请码与你配对,已建立的会话不受影响。</string>
 

@@ -2234,6 +2234,55 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 审计五轮修复批L:账本三态故障即拒+无棘轮边界披露+SAF 零返回
+  防御(2026-12-03,五轮审计三中风险残余处置+低优先级两项,SWX-AUDIT-13
+  翻案)**:五轮结论"未发现严重/高危实现漏洞",三中风险残余映射:
+  **SWX-01**(静态公共邀请码前向保密弱化)→1.1.2 立项已覆盖(审计与
+  我方安全推演独立得出同结论,双向交叉确认);**SWX-02**(账本不可读时
+  fail-open 静默降级重放防护)→本批 L-1 修复;**SWX-03**(无 ratchet
+  协议能力限制)→L-2 文档披露路线(wire-spec §5 补威胁边界句:消息级
+  HKDF 提供密钥分离不提供前向安全棘轮,session_key 存活期泄露则全历史
+  可重派生;取舍依据=会话即焚模型下泄露场景伴随端点沦陷,棘轮边际收益
+  低;SWX-01 的前向性披露二十七轮已入 §5 L70-83 不重复)。**L-1 三态
+  账本(SWX-02 修复,五轮 SWX-AUDIT-13 取舍翻案)**:replySeen/
+  replySeenAt/replySeenLedger 由 Boolean 改 LedgerRead{SEEN,UNSEEN,
+  UNREADABLE}:文件不存在=UNSEEN(新门常态放行,否则新门永远无法
+  迎客),存在但读不出=UNREADABLE(故障即拒);completeInvite 三分支:
+  SEEN→SWX_E_REPLAY(既有),UNREADABLE→SWX_E_LEDGER(新错误码,走
+  既有 stableError 映射链,PairingScreen/PublicSessionScreen 双屏
+  映射+pair_gate_ledger_bad 双语文案指路"删门重建"),UNSEEN→放行;
+  恢复语义复用既有删门重建无新机制;尾部半行截断跳过不算损坏(断电
+  物理截断是正常态);翻案依据(所有者 2026-12-03 裁决):fail-open
+  令重放防护存在与否不可知,故障即拒才可裁决——五轮 SWX-AUDIT-13 的
+  取舍记录保留入册,结论推翻。PersistenceReplyLedgerTest 全面改写
+  (28 用例断言三态化;unreadableLedgerDegradesOpen 翻转为
+  unreadableLedgerRejectsPairing;内存兜底写失败后 fp(2) 断
+  UNREADABLE=占位目录盘查故障即拒;清兜底后断 UNREADABLE)。
+  **L-4(SAF 零返回防御,五轮低优先级建议)**:SettingsScreen SAF 读取
+  循环 read()==0 时退回单字节 read() 消歧义(单字节只返 -1 或字节值,
+  0 只能是数据字节 0x00),四十二轮 SessionManager 三处先例同款照抄。
+  **L-3(熵不足提示强化)所有者裁撤**:现有 public_secret_hint 高熵提示
+  已够,补前向保密措辞"多余",并入 L-2 文档层处理。**L-5(sanitizer)
+  诚实降级**:本机工具链 MinGW gcc(WinLibs)无 ASan 且无 libubsan
+  (链接实证 cannot find -lubsan),本机无 clang/MSVC 可替代,ASan/UBSan
+  覆盖归 CI 挂账如实记录,不假通过。**审计口径差如实注明**:审计
+  "8/8 通过"与我方本地"9/9"计数差=审计环境构建差异;fuzz 300s 超时
+  =审计容器性能非代码问题(本地 24.74s),CI 处理建议=放宽时限不改
+  代码。验证:host ctest 9/9+gradle 全链绿(assembleDebug+
+  testDebugUnitTest)+PersistenceReplyLedgerTest 28/28。
+* **1.1.2 立项入册(2026-12-03,预告非开工;1.1.1 静态审计收口中)**:
+  主题=被攻破前提下的低熵暗号保护三件套:①Argon2id 垫层(换
+  password_hash 派生,每配对随机盐,套件号绑定);②随机暗号生成器
+  (人类倾向于固定暗号);③熵检测提示。约束(所有者完整表达):"将
+  整个版本作为第一个版本(根本就没有旧用户)"=无回退/无兼容/无旧版本
+  识别方案,wire-spec 不写套件变迁史,直接替换派生。PQ 套件不立项,
+  触发条件挂账观察:ECDLP 公开可复现工具出现/低熵暗号成主流攻击面/
+  对称原语全轮实用攻击进展。立项依据(本轮安全推演两处修正入册,
+  均经所有者质询逼出):①SPAKE2 盲化(X=p·G+暗号标量×M)令 ECDLP
+  被解也不直接恢复会话密钥(单方程双未知数,暗号标量与 p 纠缠,被动
+  剥离不可行);②公共门存档离线暴力不可行=静态码无验证物(confirm
+  只在回复码帧,发起方在线裁决),剩余暴露面=低熵暗号+存档完整配对
+  交互的组合场景,三件套即针对此面。
 * **1.1.1 批K:ja/ko 语言包(2026-12-03,三档制中档=官方包文件走导入通道,
   APK 不内置)**:语种扩展收口,路由位 ja=0x07A4/ko=0x07A5(低 8 位
   A4/A5 与 A1/A2/A3 不冲突)。**语料获取(换源工程)**:CSC 官网源

@@ -63,6 +63,8 @@
     <string name="pair_reply_mismatch">Passphrase mismatch</string>
     <!-- 三方审计四十二轮:公共门台账达限(65536 条已配对记录)的可行动提示 -->
     <string name="pair_gate_full">This public session has reached its pairing limit. Delete and recreate it to accept new clients.</string>
+    <!-- 三方五轮 SWX-02(批L):台账存在但读不出=重放防线故障即拒,不静默当空白账本 -->
+    <string name="pair_gate_ledger_bad">This public session\'s pairing ledger can\'t be read, so new pairings are rejected. Delete and recreate this public session to restore pairing.</string>
     <string name="public_delete_title">Delete public session</string>
     <string name="public_delete_text">After deletion, no one can pair with you via this public session\'s static invite code; established sessions are unaffected.</string>
 

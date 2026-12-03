@@ -42,10 +42,10 @@ class PersistenceReplyLedgerTest {
 
     @Test
     fun missingLedgerAllows() {
-        /* 审计#4:台账文件不存在 = 无记录放行(SWX-AUDIT-13 明示的
-         * 降级行为,新门首客必须能过) */
+        /* 审计#4:台账文件不存在 = 无记录放行(新门首客必须能过;
+         *  五轮批L 起仍是 UNSEEN,缺失是正常态不在故障即拒范围) */
         val d = dir()
-        assertFalse(Persistence.replySeenLedger(d, fp(1)))
+        assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenLedger(d, fp(1)))
     }
 
     @Test
@@ -53,7 +53,7 @@ class PersistenceReplyLedgerTest {
         /* 审计#1:同一旧回复码重复提交必须拒绝(核心攻击链防线) */
         val d = dir()
         assertEquals(Persistence.LedgerWrite.FULL, Persistence.recordReplyLedger(d, fp(1)))
-        assertTrue(Persistence.replySeenLedger(d, fp(1)))
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenLedger(d, fp(1)))
     }
 
     @Test
@@ -61,10 +61,10 @@ class PersistenceReplyLedgerTest {
         /* 审计#3:两个不同客户先后配对,互不误拒 */
         val d = dir()
         Persistence.recordReplyLedger(d, fp(1))
-        assertFalse(Persistence.replySeenLedger(d, fp(2)))
+        assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenLedger(d, fp(2)))
         Persistence.recordReplyLedger(d, fp(2))
-        assertTrue(Persistence.replySeenLedger(d, fp(1)))
-        assertTrue(Persistence.replySeenLedger(d, fp(2)))
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenLedger(d, fp(1)))
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenLedger(d, fp(2)))
     }
 
     @Test
@@ -80,22 +80,23 @@ class PersistenceReplyLedgerTest {
         java.io.RandomAccessFile(File(d, "replies"), "rw").use {
             it.setLength(16L + 4)
         }
-        assertTrue(Persistence.replySeenLedger(d, fp(1)))    /* 完整行仍可查 */
-        assertFalse(Persistence.replySeenLedger(d, fp(2)))   /* 被截掉的查不到(既定残余) */
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenLedger(d, fp(1)))    /* 完整行仍可查 */
+        assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenLedger(d, fp(2)))   /* 被截掉的查不到(既定残余) */
         /* 新记录:裁齐 4B 残尾后从行界追加,可查(修复点) */
         Persistence.recordReplyLedger(d, fp(4))
-        assertTrue(Persistence.replySeenLedger(d, fp(4)))
-        assertTrue(Persistence.replySeenLedger(d, fp(1)))
-        assertFalse(Persistence.replySeenLedger(d, fp(2)))
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenLedger(d, fp(4)))
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenLedger(d, fp(1)))
+        assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenLedger(d, fp(2)))
     }
 
     @Test
-    fun unreadableLedgerDegradesOpen() {
-        /* 审计#13:台账不可读(此处用目录占位制造损坏态)= 按无
-         * 记录放行,不抛不崩,fail-open 是可用性优先的明示取舍 */
+    fun unreadableLedgerRejectsPairing() {
+        /* 五轮 SWX-02(批L,翻案七轮 SWX-AUDIT-13):台账不可读(此处
+         * 用目录占位制造损坏态)= 故障即拒(fail-closed),不再按无
+         * 记录放行——门禁的重放防线不静默降级,删门重建即恢复 */
         val d = dir()
         File(d, "replies").mkdirs()
-        assertFalse(Persistence.replySeenLedger(d, fp(1)))
+        assertEquals(Persistence.LedgerRead.UNREADABLE, Persistence.replySeenLedger(d, fp(1)))
     }
 
     @Test
@@ -113,25 +114,28 @@ class PersistenceReplyLedgerTest {
          * 目录占位),指纹必须进内存兜底;进程存活期间重放必拒、
          * 互不误伤,重复失败记账不误事;recordReplyAt 返回 FAILED
          * (字节未上盘,十三轮建议A 拒配对信号;四十二轮起返回
-         * 枚举) */
+         * 枚举)。批L 起,占位期间非兜底码的盘查按 UNREADABLE 故
+         * 障即拒(旧语义为放行,但记账 FAILED 本就会拒配对,查询
+         * 分支的变化不影响结局,只更早一步拒绝) */
         val d = dir()
         File(d, "replies").mkdirs()
         assertEquals(Persistence.LedgerWrite.FAILED, Persistence.recordReplyAt(d, fp(1)))
-        assertTrue(Persistence.replySeenAt(d, fp(1)))
-        assertFalse(Persistence.replySeenAt(d, fp(2)))
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenAt(d, fp(1)))
+        assertEquals(Persistence.LedgerRead.UNREADABLE, Persistence.replySeenAt(d, fp(2)))
         assertEquals(Persistence.LedgerWrite.FAILED, Persistence.recordReplyAt(d, fp(1)))
-        assertTrue(Persistence.replySeenAt(d, fp(1)))
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenAt(d, fp(1)))
     }
 
     @Test
     fun deleteSessionClearsMemoryLedger() {
-        /* SWX-AUDIT-15:删门随清内存兜底(deleteSession 的内存半边) */
+        /* SWX-AUDIT-15:删门随清内存兜底(deleteSession 的内存半边);
+         * 清后盘查落到占位目录 = UNREADABLE(批L fail-closed) */
         val d = dir()
         File(d, "replies").mkdirs()
         Persistence.recordReplyAt(d, fp(1))
-        assertTrue(Persistence.replySeenAt(d, fp(1)))
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenAt(d, fp(1)))
         Persistence.forgetRepliesAt(d)
-        assertFalse(Persistence.replySeenAt(d, fp(1)))
+        assertEquals(Persistence.LedgerRead.UNREADABLE, Persistence.replySeenAt(d, fp(1)))
     }
 
     @Test
@@ -144,9 +148,10 @@ class PersistenceReplyLedgerTest {
             assertEquals(Persistence.LedgerWrite.FULL, Persistence.recordReplyLedger(d, fp(i)))
         }
         for (i in 1..n) {
-            assertTrue("fp($i) 记账后必须可查", Persistence.replySeenLedger(d, fp(i)))
+            assertEquals("fp($i) 记账后必须可查",
+                Persistence.LedgerRead.SEEN, Persistence.replySeenLedger(d, fp(i)))
         }
-        assertFalse(Persistence.replySeenLedger(d, fp(n + 1)))
+        assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenLedger(d, fp(n + 1)))
     }
 
     @Test
@@ -164,7 +169,7 @@ class PersistenceReplyLedgerTest {
         }
         assertEquals(Persistence.LedgerWrite.CAPPED, Persistence.recordReplyLedger(d, fp(1)))
         assertEquals(Persistence.LedgerWrite.CAPPED, Persistence.recordReplyAt(d, fp(1)))
-        assertFalse(Persistence.replySeenAt(d, fp(1)))    /* 未烧:重贴不是 REPLAY */
+        assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenAt(d, fp(1)))    /* 未烧:重贴不是 REPLAY */
         assertEquals(    /* 旧台账未被动:仍是 MAX 条 */
             16L * Persistence.REPLY_LEDGER_MAX, f.length(),
         )
@@ -188,14 +193,14 @@ class PersistenceReplyLedgerTest {
             Persistence.LedgerWrite.CONTENT_ONLY,
             Persistence.recordReplyLedger(d, fp(1), fail),
         )
-        assertTrue(Persistence.replySeenLedger(d, fp(1)))    /* 盘上其实写上了 */
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenLedger(d, fp(1)))    /* 盘上其实写上了 */
         assertEquals(    /* 字节上盘:CONTENT_ONLY=配对照常 */
             Persistence.LedgerWrite.CONTENT_ONLY,
             Persistence.recordReplyAt(d, fp(2), fail),
         )
-        assertTrue(Persistence.replySeenAt(d, fp(1)))         /* 盘上真记录 */
-        assertTrue(Persistence.replySeenAt(d, fp(2)))         /* 内存兜底记录 */
-        assertFalse(Persistence.replySeenAt(d, fp(3)))        /* 他人不受影响 */
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenAt(d, fp(1)))         /* 盘上真记录 */
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenAt(d, fp(2)))         /* 内存兜底记录 */
+        assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenAt(d, fp(3)))        /* 他人不受影响 */
     }
 
     @Test
@@ -210,14 +215,14 @@ class PersistenceReplyLedgerTest {
         val fail = { _: File -> calls++; succeed }
         /* 首次:新建 + 目录同步失败 → 按写失败降级,标记保留 */
         Persistence.recordReplyAt(d, fp(1), fail)
-        assertTrue(Persistence.replySeenAt(d, fp(1)))    /* 内存兜底已接管 */
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenAt(d, fp(1)))    /* 内存兜底已接管 */
         /* 第二次:重试目录同步,成功 → 清标记 */
         succeed = true
         Persistence.recordReplyAt(d, fp(2), fail)
-        assertTrue(Persistence.replySeenAt(d, fp(2)))    /* 盘上真记录 */
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenAt(d, fp(2)))    /* 盘上真记录 */
         /* 第三次:标记已清 → 不再重复同步 */
         Persistence.recordReplyAt(d, fp(3), fail)
-        assertTrue(Persistence.replySeenAt(d, fp(3)))
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenAt(d, fp(3)))
         assertEquals("重试恰一次:首建 1 次 + 重试 1 次", 2, calls)
     }
 

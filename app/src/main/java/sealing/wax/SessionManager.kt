@@ -220,8 +220,19 @@ object SessionManager {
         val gate = armedGateId
         if (gate != null) {
             val fp = replyFingerprint(repWire)
-            if (Persistence.replySeen(ctx(), gate, fp)) {
-                throw IllegalStateException("SWX_E_REPLAY")
+            /* 台账查询三态(五轮批L,翻案 SWX-AUDIT-13"不可读=放行"):
+             *  重放防线故障即拒不静默降级——台账存在但读不出
+             *  (IO 故障/占位)时拒绝新配对,删门重建即恢复;文件
+             *  不存在=新门常态照常放行(不拒,否则新门永远无法
+             *  迎客)。审计原文:"账本缺失或不可读时按未见过处理"
+             *  的表述里只有"不可读"是故障态,缺失是首配对的
+             *  正常路径,语义边界在这里分开。 */
+            when (Persistence.replySeen(ctx(), gate, fp)) {
+                Persistence.LedgerRead.SEEN ->
+                    throw IllegalStateException("SWX_E_REPLAY")
+                Persistence.LedgerRead.UNREADABLE ->
+                    throw IllegalStateException("SWX_E_LEDGER")
+                Persistence.LedgerRead.UNSEEN -> {}
             }
             /* 记账失败拒配对(十三轮审计建议A,所有者裁决):字节未
              *  上盘(磁盘满/IO 错)即拒绝 finish——"记账即消费"自洽:

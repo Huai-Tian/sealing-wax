@@ -276,6 +276,18 @@ fun SettingsScreen(onBack: () -> Unit) {
                                 while (total < cap) {
                                     val n = i.read(chunk, 0, minOf(chunk.size, cap - total))
                                     if (n < 0) break
+                                    /* 零返回防御(三方五轮 SWX-健壮性,四十二轮
+                                     *  SessionManager 同款):契约外 provider
+                                     *  反复返 0 令循环空转;退回单字节读取
+                                     *  消歧义——单字节 read 只返回 -1(EOF)
+                                     *  或字节值,0 只能是数据字节 0x00 */
+                                    if (n == 0) {
+                                        val one = i.read()
+                                        if (one < 0) break
+                                        out.write(one)
+                                        total++
+                                        continue
+                                    }
                                     out.write(chunk, 0, n)
                                     total += n
                                 }

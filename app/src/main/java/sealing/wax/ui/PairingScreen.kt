@@ -135,6 +135,8 @@ fun NewSessionScreen(
                     "SWX_E_STATE" -> context.getString(R.string.pair_state_error_new)
                     /* 台账达限(四十二轮):给出可行动的提示而非泛失败 */
                     "SWX_E_LIMIT" -> context.getString(R.string.pair_gate_full)
+                    /* 台账不可读(五轮批L):重放防线故障即拒,删门重建恢复 */
+                    "SWX_E_LEDGER" -> context.getString(R.string.pair_gate_ledger_bad)
                     else -> SessionManager.stableError(
                         context.getString(R.string.pair_fail_new), e,
                     )

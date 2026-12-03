@@ -500,8 +500,10 @@ object Persistence {
      *  首建屏障。 */
     private val pendingDirSync = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    /** 门 [id] 是否已消费过指纹 [fp]:内存兜底优先,再扫盘上台账。 */
-    fun replySeen(context: Context, id: String, fp: ByteArray): Boolean =
+    /** 门 [id] 的台账查询:内存兜底优先,再扫盘上台账。三态(五轮批L):
+     *  文件不存在=UNSEEN(新门首配对常态);文件存在但读不出=
+     *  UNREADABLE(门禁侧拒绝新配对,fail-closed)。 */
+    fun replySeen(context: Context, id: String, fp: ByteArray): LedgerRead =
         replySeenAt(sessionDir(context, id), fp)
 
     /** 追加一条消费指纹(十二轮 AUDIT-22:记账先于 finish,"记账即
@@ -515,8 +517,8 @@ object Persistence {
 
     /** 台账查询(业务组合层,internal 供 JVM 单测直调):内存兜底
      *  优先,再扫盘上文件台账。 */
-    internal fun replySeenAt(dir: File, fp: ByteArray): Boolean {
-        if (memLedger[dir.path]?.contains(java.nio.ByteBuffer.wrap(fp)) == true) return true
+    internal fun replySeenAt(dir: File, fp: ByteArray): LedgerRead {
+        if (memLedger[dir.path]?.contains(java.nio.ByteBuffer.wrap(fp)) == true) return LedgerRead.SEEN
         return replySeenLedger(dir, fp)
     }
 
@@ -551,21 +553,29 @@ object Persistence {
         pendingDirSync.remove(dir.path)
     }
 
-    /** 台账查询(文件层):线性扫 16B/条。台账缺失/不可读 = 视为无记录
-     *  放行(三方七轮 SWX-AUDIT-13 明示取舍:可用性优先,此时公共门
-     *  重放防护降级为尽力而为),不写任何日志(logcat 本身是落盘,
-     *  与反持久化原则冲突)。尾部残缺记录(断电截断)跳过:残缺的
-     *  那次配对按"写失败照常配对"残余处理。 */
-    internal fun replySeenLedger(dir: File, fp: ByteArray): Boolean {
-        val b = runCatching {
-            File(dir, "replies").takeIf { it.exists() }?.readBytes()
-        }.getOrNull() ?: return false
+    /** 台账查询(文件层):线性扫 16B/条。三态(五轮批L,翻案三方七轮
+     *  SWX-AUDIT-13"不可读=放行"的可用性取舍,2026-12-03 所有者裁决:
+     *  门禁类功能的重放防线不静默降级,故障即拒,删门重建即恢复):
+     *  文件不存在 = UNSEEN(无记录放行,新门首客必须能过,此半边
+     *  维持原语义);文件存在但读不出 = UNREADABLE(调用方拒绝新
+     *  配对);不写任何日志(logcat 本身是落盘,与反持久化原则冲突)。
+     *  尾部残缺记录(断电截断)跳过:残缺的那次配对按"写失败照常
+     *  配对"残余处理,半行不算损坏态(物理截断是正常现象,若半行
+     *  即锁门则一次断电永久打不开门,过度)。 */
+    internal fun replySeenLedger(dir: File, fp: ByteArray): LedgerRead {
+        val f = File(dir, "replies")
+        if (!f.exists()) return LedgerRead.UNSEEN
+        val b = try {
+            f.readBytes()
+        } catch (_: Exception) {
+            return LedgerRead.UNREADABLE
+        }
         var i = 0
         while (i + REPLY_FP_LEN <= b.size) {
-            if (b.copyOfRange(i, i + REPLY_FP_LEN).contentEquals(fp)) return true
+            if (b.copyOfRange(i, i + REPLY_FP_LEN).contentEquals(fp)) return LedgerRead.SEEN
             i += REPLY_FP_LEN
         }
-        return false
+        return LedgerRead.UNSEEN
     }
 
     /** 台账追加(文件层):append 前先把文件裁齐到整行。断电截断的
@@ -628,4 +638,10 @@ object Persistence {
      *  =字节未上盘(调用方拒绝配对,内存兜底烧码);CAPPED=容量
      *  上限已达(拒绝新配对,码未消费)。 */
     internal enum class LedgerWrite { FULL, CONTENT_ONLY, FAILED, CAPPED }
+
+    /** 台账查询结果(五轮批L,翻案 SWX-AUDIT-13):SEEN=指纹已见
+     *  (重放拒);UNSEEN=未见且台账健康(含文件不存在=新门常态,
+     *  放行);UNREADABLE=台账文件存在但读不出(故障即拒:门禁的
+     *  重放防线不静默降级为"当空白账本",删门重建即恢复)。 */
+    enum class LedgerRead { SEEN, UNSEEN, UNREADABLE }
 }
