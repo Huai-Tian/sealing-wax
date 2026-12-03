@@ -64,6 +64,31 @@ class PersistenceReplyLedgerTest {
     }
 
     @Test
+    fun corruptedOrphanLedgerRebuiltOnNewGate() {
+        /* 八轮 SWX-02:无信封孤儿目录里的损坏账本(新门 ID 碰撞落点)
+         *  =无人引用的垃圾,新门初始化覆盖重建头——新门照常可用,
+         *  不出现"建成即坏"(武装时头不匹配被拒);清零/无头/超限
+         *  孤儿同样重建 */
+        val d = dir()
+        File(d, "replies").writeBytes(ByteArray(48))    /* 无头损坏孤儿 */
+        assertTrue(Persistence.gateLedgerPreSave(d))
+        assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenLedger(d, fp(1)))
+        assertEquals(Persistence.LedgerWrite.FULL, Persistence.recordReplyLedger(d, fp(1)))
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenLedger(d, fp(1)))
+        /* 清零孤儿同样重建(仍无信封=仍新门分支) */
+        java.io.RandomAccessFile(File(d, "replies"), "rw").use { it.setLength(0L) }
+        assertTrue(Persistence.gateLedgerPreSave(d))
+        assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenLedger(d, fp(2)))
+        /* 超限孤儿同样重建 */
+        java.io.RandomAccessFile(File(d, "replies"), "rw").use {
+            it.setLength(Persistence.REPLY_LEDGER_HEAD.size + 16L * (Persistence.REPLY_LEDGER_MAX + 2))
+        }
+        assertTrue(Persistence.gateLedgerPreSave(d))
+        assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenLedger(d, fp(3)))
+        assertEquals(Persistence.REPLY_LEDGER_HEAD.size.toLong(), File(d, "replies").length())
+    }
+
+    @Test
     fun ledgerLifecycleBlocksReplayAfterLoss() {
         /* 七轮批N(审计要求的生命周期回归,文件层等价:信封存在性=
          *  门判据):创建(信封落)→消费→删账本→重新保存必须拒→

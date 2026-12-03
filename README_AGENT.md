@@ -2234,6 +2234,23 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 审计八轮修复批O:孤儿损坏账本覆盖重建(2026-12-03,八轮
+  审计=SWX-01 修复确认关闭(调用链复核全过,可关闭项)+新 SWX-02
+  低风险可用性)**:八轮唯一行动项:无信封孤儿目录里的损坏 replies
+  遭新门 ID 碰撞(64 位随机,概率 2^-64)时,ensureLedgerHeadAt 的
+  "文件存在即跳过"令新门建成即坏(武装时头不匹配被拒,可自愈=
+  删门重建,安全无损:读取仍 UNREADABLE 无重放绕过)。修复(所有者
+  2026-12-03 裁决采纳覆盖重建,弃审计"重新生成 ID 重试"路径):
+  ensureLedgerHeadAt 对已存在文件三分——健康=幂等跳过;损坏=无信封
+  孤儿目录里的垃圾(门不存在=文件无人引用),覆盖重写头=自动清理
+  (用户无感);不存在=新建。新门分支永不"成功但账本坏"。测试
+  35→36:新增 corruptedOrphanLedgerRebuiltOnNewGate(无头/清零/
+  超限三形态孤儿重建+重建后可正常记账配对)。**审计环境口径入册**:
+  八轮 8/8+ASan/UBSan 7/7+JNI smoke PASS+vectors 逐字节一致
+  (sanitizer 轮 test_disguise 超时=时限限制,Release 版通过);
+  fuzz/Android JVM(35 用例)/APK=审计环境阻塞(镜像 DNS+无 SDK,
+  35 项本地已全绿,CI 挂账既有)。验证:host ctest 9/9+gradle 全链
+  绿+PersistenceReplyLedgerTest 36/36。
 * **1.1.1 审计七轮修复批N:台账初始化生命周期收口(2026-12-03,
   七轮审计 SWX-01 续:批M 的 ensureLedgerHeadAt 挂通用保存路径,
   arm 每次武装触发保存→账本丢失的门被重建为合法空本,正常操作

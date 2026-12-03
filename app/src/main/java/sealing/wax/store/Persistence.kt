@@ -548,10 +548,15 @@ object Persistence {
      *  mkdirs 后二者对目录新建的探测恒为否,补链责任在此。头写
      *  失败抛=建门失败(头是门禁件,非信封的尽力而为件);目录
      *  fsync 失败走 pendingDirSync 标记链重试(不阻断;真断电丢
-     *  文件名则台账缺失,读取侧故障即拒兜底)。 */
+     *  文件名则台账缺失,读取侧故障即拒兜底)。已存在文件三分
+     *  (八轮审计 SWX-02):健康=幂等跳过;损坏=无信封孤儿目录里的
+     *  垃圾(本函数只在新门分支被调,门不存在=文件无人引用),
+     *  覆盖重写头=自动清理——否则新门 ID 撞上损坏孤儿时建成
+     *  即坏(武装时头不匹配被拒),新门分支永不"成功但账本坏";
+     *  不存在=新建。 */
     private fun ensureLedgerHeadAt(dir: File) {
         val f = File(dir, "replies")
-        if (f.exists()) return
+        if (ledgerBytesIfHealthy(dir) != null) return    /* 健康:幂等 */
         val freshDir = !dir.exists()
         dir.mkdirs()
         java.io.FileOutputStream(f).use { o ->
