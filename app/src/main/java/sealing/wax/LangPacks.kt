@@ -85,13 +85,19 @@ object LangPacks {
         runCatching {
             /* 批H-2 启动路径数量门(审计二轮):超 8 个导入包不再逐个
              *  加载(防 filesDir 残留超量文件启动即内存压力),截断枚举 */
+            /* 批J-1(审计四轮 P2):计数独立——sources.size 含内置 3 包,
+             *  旧门只容 5 个导入包(导入侧 Full 按 8 过),落盘 8 个重启
+             *  后 6-8 号静默消失;超*剩余*预算 continue 跳过(按名序
+             *  非按大小序,后面小包可能装得下,旧 break 中断枚举) */
             var packBudget = TOTAL_PACK_BUDGET   /* 批I-2 启动总字节预算 */
-            outer@ for (name in FileDirPacks(context)) {
+            var importedCount = 0
+            for (name in FileDirPacks(context)) {
                 val pf = java.io.File(context.filesDir, "packs/$name")
-                if (pf.length() > packBudget) break@outer
+                if (pf.length() > packBudget) continue
                 packBudget -= pf.length()
                 sources.add("files:$name")
-                if (sources.size >= MAX_IMPORTED_PACKS) break@outer
+                importedCount++
+                if (importedCount >= MAX_IMPORTED_PACKS) break
             }
         }
         for (src in sources) {
@@ -262,6 +268,15 @@ object LangPacks {
                 tmp.delete()
             }
             reload(context)
+            /* 批J-2(审计四轮 P2):Ok 前核对注册表——落盘成功但加载被
+             *  门截断(预算/撞位让位/计数)时,如实报失败并回滚落盘
+             *  文件,不让"导入成功"与"实际可用"脱节(文件留存占配额
+             *  却不可见不可删);回滚后注册表回到导入前态 */
+            if (packs?.none { it.id == id } != false) {
+                final.delete()
+                reload(context)
+                return ImportResult.Full    /* 落盘可达但加载不可达=配额/预算类拒收 */
+            }
             return ImportResult.Ok(id)
         } finally {
             /* 试载句柄使命完成即回收("拒收即释放"同款纪律):成功路径

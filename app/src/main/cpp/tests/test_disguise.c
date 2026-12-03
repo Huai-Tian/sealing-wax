@@ -92,6 +92,79 @@ static size_t count_cps(const char *s, size_t n)
     return c;
 }
 
+/* mini 恶意包构造(批J-3,审计四轮建议:原始 V=2/wlen=32/32+34 复现
+ * 用例永久入测):最小合法结构(V=2 词、BOS 组、manifest、BLAKE2b),
+ * 词0='a'×w0,词1='a'×(w1-1)+'b'(字节序词0<词1);wlen 写 32。
+ * w1=34 → 词1 第 33 码点写入前门拒(批I-1 修复;批H-1 版本先写
+ * 完才拒=堆越界,ASan 实证容量 65 写 66);w1=32 → n_cp=64 恰满
+ * 容量合法加载。 */
+static uint8_t *make_mini_pack(size_t w0, size_t w1, size_t *out_len)
+{
+    size_t blob_len = w0 + w1;
+    size_t total = 24 + 2 + 12 + blob_len + 8 + 8 + 17 + 4 + 10 + 16;
+    uint8_t *b = (uint8_t *) calloc(total, 1);
+    uint32_t wl_off, woff_off, uni_off, cgrp_off, mf_off;
+
+    if (b == NULL) {
+        return NULL;
+    }
+    memcpy(b, "SWXP", 4);
+    b[4] = 3;      /* ver */
+    b[5] = 0;      /* flags */
+    b[6] = 0xAA; b[7] = 0x07;            /* id 0x07AA(小端 u16) */
+    b[8] = 2; b[9] = 0;                  /* V=2 */
+    {   /* SU=2^22 与密度毫位对(500/500 值域下限):小端 memcpy,单字节
+         * 直写曾把 500 写成 0xF4(高字节丢)在密度值域门被拒 */
+        uint32_t su = 0x400000;
+        uint16_t hh = 500, hw = 500;
+        memcpy(b + 10, &su, 4);
+        memcpy(b + 20, &hh, 2);
+        memcpy(b + 22, &hw, 2);
+    }
+    b[14] = 8;    /* K */
+    b[15] = 32;   /* wlen */
+    b[16] = 1; b[17] = b[18] = b[19] = 0;   /* n_ctx=1(仅 BOS 组) */
+    wl_off = 24;
+    b[wl_off] = (uint8_t) w0;
+    b[wl_off + 1] = (uint8_t) w1;
+    woff_off = 26;
+    {   /* woff[0]=0, woff[1]=w0, woff[2]=w0+w1(小端 u32×3) */
+        uint32_t o[3] = { 0, (uint32_t) w0, (uint32_t) (w0 + w1) };
+        memcpy(b + woff_off, o, 12);
+    }
+    {   /* blob: 词0 'a'×w0, 词1 'a'×(w1-1)+'b' */
+        uint8_t *blob = b + woff_off + 12;
+        memset(blob, 'a', w0 + w1 - 1);
+        blob[w0 + w1 - 1] = 'b';
+    }
+    uni_off = woff_off + 12 + blob_len;
+    {   /* uni/bo 各 [SU/2, SU/2] 归一(非零) */
+        uint32_t half = 0x200000;
+        memcpy(b + uni_off, &half, 4);
+        memcpy(b + uni_off + 4, &half, 4);
+        memcpy(b + uni_off + 8, &half, 4);
+        memcpy(b + uni_off + 12, &half, 4);
+    }
+    cgrp_off = uni_off + 16;
+    {   /* 组0 BOS: cid=V(2) | n=2 | SB=0x10000 | 2×(succ u16, share u16) */
+        uint32_t cid = 2, sb = 0x10000;
+        uint16_t e[4] = { 0, 0x8000, 1, 0x8000 };
+        memcpy(b + cgrp_off, &cid, 4);
+        b[cgrp_off + 4] = 2;
+        memcpy(b + cgrp_off + 5, &sb, 4);
+        memcpy(b + cgrp_off + 9, e, 8);
+    }
+    mf_off = cgrp_off + 17;
+    {   /* manifest_len=10 + "pack=mini test"截 10B("pack=mini ") */
+        uint32_t ml = 10;
+        memcpy(b + mf_off, &ml, 4);
+        memcpy(b + mf_off + 4, "pack=mini ", 10);
+    }
+    crypto_generichash(b + total - 16, 16, b, total - 16, NULL, 0);
+    *out_len = total;
+    return b;
+}
+
 int main(void)
 {
     uint8_t *pack;
@@ -290,6 +363,26 @@ int main(void)
             mut[blob_off6 + w6 + 1] = 0x81;    /* … → U+2066 LRI */
             crypto_generichash(mut + pack_len - 16, 16, mut, pack_len - 16, NULL, 0);
             CHECK(swx_pack_load(mut, pack_len, &bad) != SWX_OK && bad == NULL);
+        }
+        /* 门8: mini 恶意包原始复现(批J-3,审计四轮永久用例):
+         *  ①词0=32/词1=34 码点(词1>wlen=32)→ 写入前门拒(批H-1
+         *  版本先写完才拒=ASan 越界实证);②两词各恰 32 码点 →
+         *  n_cp=64=V×wlen 恰满容量,合法加载(名/组结构全验证) */
+        {
+            size_t mini_len = 0;
+            uint8_t *mini = make_mini_pack(32, 34, &mini_len);
+            swx_pack *mp = NULL;
+            CHECK(mini != NULL);
+            CHECK(swx_pack_load(mini, mini_len, &mp) != SWX_OK && mp == NULL);
+            free(mini);
+            mini = make_mini_pack(32, 32, &mini_len);
+            CHECK(mini != NULL);
+            CHECK(swx_pack_load(mini, mini_len, &mp) == SWX_OK && mp != NULL);
+            if (mp != NULL) {
+                CHECK(strcmp(swx_pack_name(mp), "mini") == 0);
+                swx_pack_free(mp);
+            }
+            free(mini);
         }
         free(mut);
     }
