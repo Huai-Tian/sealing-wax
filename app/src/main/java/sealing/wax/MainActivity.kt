@@ -338,10 +338,23 @@ private fun App() {
                 },
                 onRenamePublic = { p, name ->
                     /* 同 onRenameSession:队列+改名收敛到层(二十一轮
-                     *  AUDIT-68,gateSeed/gateSecret 层内清零) */
+                     *  AUDIT-68,gateSeed/gateSecret 层内清零);坏账本
+                     *  门保存被拒(批N SWX_E_LEDGER)如实提示 */
                     scope.launch {
-                        withContext(SessionManager.sessionDispatcher) {
-                            Persistence.renamePublicSession(context, p.id, name)
+                        runCatching {
+                            withContext(SessionManager.sessionDispatcher) {
+                                Persistence.renamePublicSession(context, p.id, name)
+                            }
+                        }.onFailure { e ->
+                            Toast.makeText(
+                                context,
+                                if (e.message == "SWX_E_LEDGER") {
+                                    context.getString(R.string.pair_gate_ledger_bad)
+                                } else {
+                                    context.getString(R.string.err_rename_failed)
+                                },
+                                Toast.LENGTH_LONG,
+                            ).show()
                         }
                         reload()
                     }
@@ -462,8 +475,20 @@ private fun App() {
                  *  与武装/配对同队列;密钥清零由层统一承担 */
                 onRename = { newName ->
                     scope.launch {
-                        withContext(SessionManager.sessionDispatcher) {
-                            Persistence.renamePublicSession(context, pub.id, newName)
+                        runCatching {
+                            withContext(SessionManager.sessionDispatcher) {
+                                Persistence.renamePublicSession(context, pub.id, newName)
+                            }
+                        }.onFailure { e ->
+                            Toast.makeText(
+                                context,
+                                if (e.message == "SWX_E_LEDGER") {
+                                    context.getString(R.string.pair_gate_ledger_bad)
+                                } else {
+                                    context.getString(R.string.err_rename_failed)
+                                },
+                                Toast.LENGTH_LONG,
+                            ).show()
                         }
                     }
                 },

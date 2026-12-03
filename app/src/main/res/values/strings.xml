@@ -126,6 +126,7 @@
          internal exception details go to logs, never on screen) -->
     <string name="err_open_failed">Open failed</string>
     <string name="err_delete_failed">Delete failed</string>
+    <string name="err_rename_failed">Rename failed</string>
     <string name="err_seal_failed">Encryption failed</string>
     <string name="err_read_failed">Read failed</string>
     <string name="err_decrypt_failed">Decryption failed</string>

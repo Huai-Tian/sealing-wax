@@ -87,7 +87,13 @@ fun PublicSessionScreen(
         }
             .onSuccess { code = it }
             .onFailure {
-                loadError = context.getString(R.string.home_load_failed)
+                /* 台账不可读(批N,七轮 SWX-01):坏账本的门在武装入口
+                 *  即拒,不再等配对提交时才拦;删门重建即恢复 */
+                loadError = if (it.message == "SWX_E_LEDGER") {
+                    context.getString(R.string.pair_gate_ledger_bad)
+                } else {
+                    context.getString(R.string.home_load_failed)
+                }
             }
     }
 

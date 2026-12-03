@@ -53,13 +53,50 @@ class PersistenceReplyLedgerTest {
     @Test
     fun gateInitWritesHeadAndEmptyLedgerIsValid() {
         /* 六轮批M:建门台账头初始化——空账本=含 16B 头的非零文件,
-         *  首客放行(UNSEEN);幂等(已带头不重写不追加) */
+         *  首客放行(UNSEEN);批N 起初始化入口=gateLedgerPreSave 的
+         *  新门分支(信封不存在);幂等(已带头不重写不追加) */
         val d = dir()
-        Persistence.ensureLedgerHeadAt(d)
+        assertTrue(Persistence.gateLedgerPreSave(d))
         assertEquals(Persistence.REPLY_LEDGER_HEAD.size.toLong(), File(d, "replies").length())
         assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenLedger(d, fp(1)))
-        Persistence.ensureLedgerHeadAt(d)
+        assertTrue(Persistence.gateLedgerPreSave(d))
         assertEquals(Persistence.REPLY_LEDGER_HEAD.size.toLong(), File(d, "replies").length())
+    }
+
+    @Test
+    fun ledgerLifecycleBlocksReplayAfterLoss() {
+        /* 七轮批N(审计要求的生命周期回归,文件层等价:信封存在性=
+         *  门判据):创建(信封落)→消费→删账本→重新保存必须拒→
+         *  旧码必须拒——批M 缺口:arm 再保存会重建合法空头令旧码
+         *  重放,此用例为发布阻断级 */
+        val d = dir()
+        /* 新门创建事务:初始化头(信封尚不存在) */
+        assertTrue(Persistence.gateLedgerPreSave(d))
+        File(d, "envelope").writeBytes(ByteArray(8))    /* 信封落盘=门建成 */
+        /* 首配对:客户 A 回复码记账 */
+        assertEquals(Persistence.LedgerWrite.FULL, Persistence.recordReplyLedger(d, fp(1)))
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenLedger(d, fp(1)))
+        /* 账本丢失(误删/备份降级)后重新武装/保存:必须拒绝 */
+        File(d, "replies").delete()
+        assertFalse(Persistence.gateLedgerPreSave(d))
+        assertEquals(Persistence.LedgerRead.UNREADABLE, Persistence.replySeenLedger(d, fp(1)))
+        /* 清零/旧格式/超限同样在保存入口即拒 */
+        File(d, "replies").writeBytes(ByteArray(0))
+        assertFalse(Persistence.gateLedgerPreSave(d))
+        File(d, "replies").writeBytes(fp(1))
+        assertFalse(Persistence.gateLedgerPreSave(d))
+        java.io.RandomAccessFile(File(d, "replies"), "rw").use {
+            it.setLength(Persistence.REPLY_LEDGER_HEAD.size + 16L * (Persistence.REPLY_LEDGER_MAX + 2))
+        }
+        assertFalse(Persistence.gateLedgerPreSave(d))
+        /* 正常门(头+记录)保存放行且不动台账 */
+        File(d, "replies").delete()
+        Persistence.recordReplyLedger(d, fp(1))
+        assertTrue(Persistence.gateLedgerPreSave(d))
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenLedger(d, fp(1)))
+        assertEquals(    /* 台账未被初始化函数覆盖:记录仍在 */
+            Persistence.REPLY_LEDGER_HEAD.size + 16L, File(d, "replies").length(),
+        )
     }
 
     @Test

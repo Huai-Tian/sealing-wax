@@ -126,10 +126,15 @@ object Persistence {
         }.getOrNull()
 
     /** 同 [saveSession]:主信封=事务提交点,摘要尽力而为(写失败
-     *  失效旧摘要,同三十六轮 NEW-02)。台账头先于信封初始化
-     *  (批M,六轮审计 SWX-01):门存在则账本必已带头。 */
+     *  失效旧摘要,同三十六轮 NEW-02)。台账生命周期拆分(批N,七轮
+     *  审计 SWX-01 收口):初始化只属于新门创建事务(信封不存在),
+     *  已有门的保存先校验账本健康,缺失/损坏一律拒绝——初始化挂
+     *  在通用保存上会令 arm(每次武装都再保存)重建丢失的账本为
+     *  合法空本,旧回复码重放绕过整个台账防线(批M 缺口)。 */
     fun savePublicSession(context: Context, p: PublicSession) {
-        ensureLedgerHeadAt(sessionDir(context, p.id))
+        if (!gateLedgerPreSave(sessionDir(context, p.id))) {
+            throw IllegalStateException("SWX_E_LEDGER")
+        }
         writeEnvelope(context, p.id, p.toJson().toString().toByteArray(Charsets.UTF_8))
         runCatching { writeSummary(context, p.id, summaryOf(p)) }
             .onFailure { invalidateSummary(sessionDir(context, p.id)) }
@@ -518,9 +523,25 @@ object Persistence {
     fun replySeen(context: Context, id: String, fp: ByteArray): LedgerRead =
         replySeenAt(sessionDir(context, id), fp)
 
-    /** 建门台账头初始化(批M,六轮审计 SWX-01,internal 供 JVM 单测
-     *  直调):replies 生来带头,"门已初始化"与"账本存在"从此绑定,
-     *  读取侧文件缺失即故障,不再与"新门未迎客"混淆。头先于信封
+    /** 公共门保存前置(批N,七轮审计 SWX-01 收口,internal 供 JVM
+     *  单测直调):信封不存在=新门创建事务,初始化台账头;信封存在
+     *  =已有门,只校验账本健康(四查),缺失/损坏一律拒绝保存——
+     *  武装/改名/lastUsedMs 更新全走保存入口,坏账本的门在入口即拒
+     *  (SWX_E_LEDGER),不再等配对提交时才拦;初始化权限从通用保存
+     *  收回到新门事务,批M 的"arm 重建丢失账本为合法空本"绕过路径
+     *  (正常操作即可触发旧码重放)关闭。返回 false=调用方拒绝保存。 */
+    internal fun gateLedgerPreSave(dir: File): Boolean {
+        if (!File(dir, "envelope").exists()) {
+            ensureLedgerHeadAt(dir)
+            return true
+        }
+        return ledgerBytesIfHealthy(dir) != null
+    }
+
+    /** 建门台账头初始化(批M,六轮审计 SWX-01):replies 生来带头,
+     *  "门已初始化"与"账本存在"从此绑定,读取侧文件缺失即故障,
+     *  不再与"新门未迎客"混淆。批N 起只在新门创建事务内被
+     *  gateLedgerPreSave 调用,不再挂通用保存路径。头先于信封
      *  落盘:崩溃半态只剩"头在信封不在"的孤儿(启动清扫回收),
      *  "门在头缺"非本宇宙可达态。目录首建的父链补 fsync 对齐
      *  三十八轮 writeCountersAt/writeEnvelope 同款——本函数抢先
@@ -528,7 +549,7 @@ object Persistence {
      *  失败抛=建门失败(头是门禁件,非信封的尽力而为件);目录
      *  fsync 失败走 pendingDirSync 标记链重试(不阻断;真断电丢
      *  文件名则台账缺失,读取侧故障即拒兜底)。 */
-    internal fun ensureLedgerHeadAt(dir: File) {
+    private fun ensureLedgerHeadAt(dir: File) {
         val f = File(dir, "replies")
         if (f.exists()) return
         val freshDir = !dir.exists()
@@ -591,38 +612,42 @@ object Persistence {
         pendingDirSync.remove(dir.path)
     }
 
+    /** 台账健康检查(批N,供保存前置与查询共用):四查全过返回台账
+     *  字节(含头),任一不过返回 null。①文件不存在;②长度超上限
+     *  (六轮 SWX-02:读前检查,不做大分配,防异常膨胀文件 OOM;
+     *  头+满额条数之外的字节只可能来自异常膨胀,写侧 CAPPED 拒绝
+     *  续写);③读异常;④头 magic 不匹配(清零/截短/替换/旧格式)。
+     *  不写任何日志(logcat 本身是落盘,与反持久化原则冲突)。 */
+    private fun ledgerBytesIfHealthy(dir: File): ByteArray? {
+        val f = File(dir, "replies")
+        if (!f.exists()) return null
+        if (f.length() > REPLY_LEDGER_HEAD.size + REPLY_FP_LEN.toLong() * REPLY_LEDGER_MAX) {
+            return null
+        }
+        val b = try {
+            f.readBytes()
+        } catch (_: Exception) {
+            return null
+        }
+        if (b.size < REPLY_LEDGER_HEAD.size ||
+            !b.copyOfRange(0, REPLY_LEDGER_HEAD.size).contentEquals(REPLY_LEDGER_HEAD)
+        ) {
+            return null
+        }
+        return b
+    }
+
     /** 台账查询(文件层):带头线性扫 16B/条。三态(五轮批L,翻案三方
      *  七轮 SWX-AUDIT-13"不可读=放行"的可用性取舍,2026-12-03 所有者
      *  裁决:门禁类功能的重放防线不静默降级,故障即拒,删门重建即
      *  恢复);批M(六轮 SWX-01)补全"被掏空"半边:建门即落头
      *  (ensureLedgerHeadAt)之后,"门在而账本不在"只剩外部删除与
      *  1.1.0 无头旧门两态,皆按故障即拒——"文件不存在=新门放行"
-     *  的猜测语义废止。四查:①不存在=UNREADABLE;②长度超上限
-     *  (六轮 SWX-02:读前检查,不做大分配,防异常膨胀文件 OOM)
-     *  =UNREADABLE;③读异常=UNREADABLE;④头 magic 不匹配(清零/
-     *  截短/替换/旧格式)=UNREADABLE。不写任何日志(logcat 本身
-     *  是落盘,与反持久化原则冲突)。尾部残缺记录(断电截断)
-     *  跳过:残缺的那次配对按"写失败照常配对"残余处理,半行不算
-     *  损坏态(物理截断是正常现象,若半行即锁门则一次断电永久打
-     *  不开门,过度)。 */
+     *  的猜测语义废止。尾部残缺记录(断电截断)跳过:残缺的那次
+     *  配对按"写失败照常配对"残余处理,半行不算损坏态(物理截断
+     *  是正常现象,若半行即锁门则一次断电永久打不开门,过度)。 */
     internal fun replySeenLedger(dir: File, fp: ByteArray): LedgerRead {
-        val f = File(dir, "replies")
-        if (!f.exists()) return LedgerRead.UNREADABLE
-        /* 读上限(六轮 SWX-02):头 + 满额条数之外的字节只可能来自
-         *  异常膨胀(写侧 CAPPED 拒绝续写),超限即故障即拒 */
-        if (f.length() > REPLY_LEDGER_HEAD.size + REPLY_FP_LEN.toLong() * REPLY_LEDGER_MAX) {
-            return LedgerRead.UNREADABLE
-        }
-        val b = try {
-            f.readBytes()
-        } catch (_: Exception) {
-            return LedgerRead.UNREADABLE
-        }
-        if (b.size < REPLY_LEDGER_HEAD.size ||
-            !b.copyOfRange(0, REPLY_LEDGER_HEAD.size).contentEquals(REPLY_LEDGER_HEAD)
-        ) {
-            return LedgerRead.UNREADABLE
-        }
+        val b = ledgerBytesIfHealthy(dir) ?: return LedgerRead.UNREADABLE
         var i = REPLY_LEDGER_HEAD.size
         while (i + REPLY_FP_LEN <= b.size) {
             if (b.copyOfRange(i, i + REPLY_FP_LEN).contentEquals(fp)) return LedgerRead.SEEN

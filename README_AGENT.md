@@ -2234,6 +2234,40 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 审计七轮修复批N:台账初始化生命周期收口(2026-12-03,
+  七轮审计 SWX-01 续:批M 的 ensureLedgerHeadAt 挂通用保存路径,
+  arm 每次武装触发保存→账本丢失的门被重建为合法空本,正常操作
+  即可绕过整个台账防线,旧回复码重放;批M 台账曾把"未配对旧门
+  arm 补头复活"当特性记录,方向就是错的,本批勘误)**:修复=
+  gateLedgerPreSave(保存前置,信封存在性判门):信封不存在=新门
+  创建事务(初始化头,ensureLedgerHeadAt 收为 private 只被此分支
+  调用);信封存在=已有门,只校验账本健康(ledgerBytesIfHealthy
+  四查提取共用),缺失/损坏一律拒绝保存——武装/改名/lastUsedMs
+  更新全走保存入口,坏账本的门在入口即拒(SWX_E_LEDGER),不再等
+  配对提交时才拦。1.1.0 未配对旧门补头复活通道随之关闭(信封在+
+  无头=拒绝武装,删门重建;与已配对旧门同代价,所有者裁决"这一版
+  也没有旧用户"接受)。UI:PublicSessionScreen 武装失败映射
+  pair_gate_ledger_bad;MainActivity 两处 rename 加 runCatching+
+  toast(SWX_E_LEDGER→pair_gate_ledger_bad,其余→err_rename_failed
+  新双语文案;此前 rename 异常无捕获会崩协程)。测试 34→35:
+  gateInit 改走 gateLedgerPreSave,新增 ledgerLifecycleBlocks
+  ReplayAfterLoss(发布阻断级,审计八项的文件层等价:信封存在性=
+  门判据——创建→消费→删账本→重新保存必须拒→清零/旧格式/超限
+  入口即拒→正常门保存不动台账;Context 层全链归真机回归挂账,
+  JVM 无 Tink AEAD)。**全仓旧用户兼容代码排查(所有者指令"其他
+  地方也需要排查是否为不存在的旧用户多写了代码",结论=零残留)**:
+  ①stateBlob 版本(SWX_STATE_VER=1)读侧不匹配即拒,无旧版分支
+  (版本字段是未来防错位,非兼容开关);②旧封条 AAD 三十六轮已删
+  迁移路径,现仅存"无旧用户不设兼容"注释(十八轮 AUDIT-49+所有者
+  裁决);③C 核"旧版"命中全为修复历史注释;④test_session.c 静态
+  门重放剧本=C 核防线分层证据测试(防线在 Kotlin 台账层),保留;
+  ⑤LangPacks 同语种多版本共存=运行时功能;⑥多片粘贴细切兜底=
+  输入容错;⑦SWX_E_UNSUPPORTED=未来套件错误码预留;⑧Theme SDK_INT
+  =设备能力分支。唯一违例即批M 自身(本批已修)。**审计环境口径
+  入册**:七轮 8/8+ASan/UBSan 7/7+JNI smoke PASS+vectors 一致;
+  fuzz 超时=容器性能;Android 侧环境阻塞(镜像 DNS+无 SDK,34 项
+  JVM 测试未在审计环境跑)。验证:host ctest 9/9+gradle 全链绿+
+  PersistenceReplyLedgerTest 35/35。
 * **1.1.1 审计六轮修复批M:台账 magic 头+建门落头+"被掏空"故障即拒
   (2026-12-03,六轮审计三项:SWX-01 已配对门账本删除/清空回退放行
   +SWX-02 读无上限+SWX-03 测试缺口;五轮修复的对称补全)**:六轮
