@@ -6,9 +6,10 @@
  * en/ru 空格显示层令显示口径密度 ≈ 词字符口径 ×0.82(空格摊薄,
  * 标点贴靠回血),故 en/ru 用显示口径实测值覆写构包(与 zh 5880 同
  * 工序——zh 无空格,显示=词字符,5880 即显示口径实测)。
- * 用法: cal_density <pack.bin> [帧数]
+ * 用法: cal_density <pack.bin> [帧数] [dump]
  * 构建后手动跑(host ctest 只构建不注册测试):本工具产出构表工序
- * 的校准输入,不是回归测试。
+ * 的校准输入,不是回归测试。dump(任一非空参)= 打印前 3 帧生成
+ * 文本(母语观感抽查,构表侧工序)。
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,6 +56,7 @@ int main(int argc, char **argv)
     swx_pack *p = NULL;
     uint16_t h_mb = 0, hw_mb = 0;
     int n_frames = argc > 2 ? atoi(argv[2]) : 300;
+    int dump = argc > 3;               /* dump 模式: 打印前 3 帧文本 */
     uint64_t bits = 0, chars = 0;
     double h_cal;
     char *text;
@@ -121,6 +123,9 @@ int main(int argc, char **argv)
         }
         bits += (uint64_t) (flen + 14) * 8;
         chars += utf8_len((const uint8_t *) text, tlen);
+        if (dump && i < 3) {
+            printf("--- frame %d (flen=%zu) ---\n%s\n", i, flen, text);
+        }
     }
     if (chars == 0) {
         fprintf(stderr, "no output\n");

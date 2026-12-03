@@ -50,6 +50,7 @@ LANGS = {
         descale='.,!?',
         word_len=14, fold=True,
         max_lines=20000000,
+        source='OpenSubtitles(v2018 via OPUS)',
     ),
     # ru: 西里尔词(ё 折叠 е);俄语排版标点(无词内撇号)
     'ru': dict(
@@ -59,21 +60,30 @@ LANGS = {
         descale='.,!?',
         word_len=14, fold=True,
         max_lines=20000000,
+        source='OpenSubtitles(v2018 via OPUS)',
     ),
     # ja: 无空格连写(flags=0 同 zh 路线,日文书写无词间空格);
     # 词内字符=平假名/片假名/汉字+长音符ー(コーヒー);
     # 引号「」『』开闭异字不丢;直引号按非 zh 统一 DROP 处理;
     # 无大小写概念 fold=False
+    # word_len=16(实测裁决,2026-12):连写语种"词"=标点间整段,无空格无
+    # 预分词,段长 P50=6/P90=17/P99=28(OpenSubtitles ja 前 26 万行实测);
+    # 上限 8 只留质量 29.3%(71% 语料被剔,断链遍布),16 留 70.4%——
+    # 与 en/ru 的 14 在"P90 附近"惯例一致,C 核 WLEN_MAX=32 留半余量
     'ja': dict(
         pack_id=0x07A4, name='ja', flags=0,
         punct='、。「」『』〜・？！：；（）()【】…―',
         inner='ー',
         descale='、。？！',
-        word_len=8, fold=False,
+        word_len=16, fold=False,
         max_lines=20000000,
+        source='OpenSubtitles(2023-04 dump via HF Nan-Do/OpenSubtitlesJapanese)',
     ),
     # ko: 空格分写(flags=1 同 en/ru 路线,韩文正字法 띄어쓰기,
     # IM 中松散但存在);谚文音节词,无大小写概念 fold=False
+    # 语料=en-ko 平行句库 ko 侧(140 万行;官网 mono 8.2MB 下载因续传
+    # 拼接损坏弃用——CSC 源 Range 忽略时 robust_dl 无害 append 会写
+    # 坏文件,前段仅 32 万行可用)
     'ko': dict(
         pack_id=0x07A5, name='ko', flags=1,
         punct=".,!?;:\"'()–—",
@@ -81,6 +91,7 @@ LANGS = {
         descale='.,!?',
         word_len=14, fold=False,
         max_lines=20000000,
+        source='OpenSubtitles(en-ko bitext via HF sentence-transformers/parallel-sentences-opensubtitles)',
     ),
 }
 
@@ -174,13 +185,29 @@ def tokens_of(utt):
         # 标点段保留在结果里(与 en/ru 剥离段同款独立 token,词表有
         # 标点词条,伪装输出才有标点);词段=纯假名/汉字串走 tokens_word
         # 常规校验。无此切段则整行成单 token,句中标点致整行丢弃。
+        # 超长段切块不剔除(实测裁决):连写语种段长 P90=17/P99=28,
+        # 剔除 16 字上限外的段=丢 30% 质量+丢其全部邻接证据(bigram
+        # 断链遍布);切块令超长段以 word_len 块进入统计——切点在显示
+        # 层不可见(连写无分隔,块相邻拼接显示与原段逐字相同),且保
+        # 留切点处的 prev→succ 邻接对(上下文连续性)。贪心切分一致性
+        # 由既有禁用项机制保证(与任意词表成员正交,长词不破坏协议)。
         # (punct 先提升再插 f-string:嵌套引号替换域在 3.13 解析器
         # 误判括号配对,提升式两全)
+        # 无假名行整行剔除(实测裁决):ja 语料 5.4% 行无假名,主体是英
+        # 文/中文混入行——中文行与日文共享 CJK 统一区(4E00-9FFF),
+        # core_ok 无法按码点区分,简体字形(应/给/这)会进词表成错字
+        # (实测污染 ~0.05%);日语行几乎必含假名(助词/送り仮名),无假
+        # 名行剔除以 5.4% 量级(多为噪声)换纯度。ko 无此问题(谚文区
+        # 与汉字区码点隔离,混入走 core_ok 断链)。
+        if not any((0x3041 <= ord(c) <= 0x309F) or
+                   (0x30A1 <= ord(c) <= 0x30FA) or
+                   ord(c) == 0x30FC for c in utt):
+            return []
         punct_cls = re.escape(LANG['punct'])
         for seg in re.split(f'([{punct_cls}]+)', utt):
             seg = seg.strip()
-            if seg:
-                out.extend(tokens_word(seg))
+            for i in range(0, len(seg), WORD_LEN_MAX):
+                out.extend(tokens_word(seg[i:i + WORD_LEN_MAX]))
         return out
     for w in utt.split():
         w2 = w.strip()
@@ -534,7 +561,7 @@ else:
     manifest = (
         f"pack={LANG['name']} word={Vn} K={K} SU={SU} sb-scale=share-v2 "
         f"sentence-model=baked-f-init-backoff-v2 ctx={n_ctx} "
-        f"source=OpenSubtitles(v2018 via OPUS, first {n_units} lines, {total_tokens} tokens) "
+        f"source={LANG['source']}, first {n_units} lines, {total_tokens} tokens "
         f"curation=verbatim-frequency-top-V(收录不变量 2026-11) "
         f"license-note=derived statistics, attribution: OPUS/OpenSubtitles(Tiedemann 2012)"
     ).encode('utf-8')

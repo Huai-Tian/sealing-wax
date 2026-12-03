@@ -487,12 +487,21 @@ manifest_len u32 | manifest | blake2b-128(覆盖整包除尾部 16B)
   空格显示,密度 H=1220 显示口径/HW=5012;OpenSubtitles 前 2000 万
   行,小写折叠+引号丢弃,attribution: OPUS/OpenSubtitles Tiedemann
   2012);ru(ver3,id 0x07A3,flags=1,密度 H=1257 显示口径/HW=5450;
-  同源,ё→е 归一)。
-  模型变更 = 新包并列收录,旧包永久保留(自首个公开发布起);全部随
-  APK 内置,永不联网下载(导入通道 1.1.1 开放 filesDir/packs,官方
-  包文件分档分发见 README_AGENT §16.4)。收录断言:包 id 低 8 位互不
-  冲突(§13.2 路由位唯一),同名(pack=)不重复收录。格式门(1.1.1
-  审计批G-2,导入通道开放后的包格式硬约束):整包 ≤16MiB(超限
+  同源,ё→е 归一);ja(ver3,id 0x07A4,flags=0 连写,密度 H=1899 实测
+  校准/HW=4668;OpenSubtitles 2023-04 dump(HF Nan-Do/
+  OpenSubtitlesJapanese)前 686 万行,词内=平假名/片假名/汉字+长音符ー,
+  无假名行剔除(中文混入与日文共享 CJK 统一区,core_ok 无法按码点
+  区分,以行级假名判据清污染),超长段按 wlen=16 切块不剔除(连写
+  显示层切点不可见且保邻接证据);attribution 同 en);ko(ver3,
+  id 0x07A5,flags=1,密度 H=2394 实测校准/HW=7412;OpenSubtitles
+  en-ko bitext(HF sentence-transformers/parallel-sentences-opensubtitles)
+  前 140 万行 ko 侧,谚文音节空格分写(띄어쓰기),attribution 同 en;
+  谚文区与汉字区码点隔离,混入语种在 core_ok 断链,无 ja 式污染问题)。
+  模型变更 = 新包并列收录,旧包永久保留(自首个公开发布起);内置包
+  (zh/en/ru)随 APK 分发,导入包(ja/ko)官方包文件走导入通道(中档
+  分发裁决 2026-12-01,APK 永不膨胀),永不联网下载。收录断言:包 id
+  低 8 位互不冲突(§13.2 路由位唯一),同名(pack=)不重复收录。格式门
+  (1.1.1 审计批G-2,导入通道开放后的包格式硬约束):整包 ≤16MiB(超限
   E_LEN);包名仅 [A-Za-z0-9._-] 且 ≤64 字节(越界整包拒——JNI
   Modified-UTF-8 边界与落盘文件名两面对齐);词条码点拒绝非 BMP/
   空白/控制/格式类(词内空白破坏行解析与贪心切分一致性,格式符
