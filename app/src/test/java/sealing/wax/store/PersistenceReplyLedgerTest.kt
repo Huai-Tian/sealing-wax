@@ -41,11 +41,83 @@ class PersistenceReplyLedgerTest {
             .copyOf(16)
 
     @Test
-    fun missingLedgerAllows() {
-        /* 审计#4:台账文件不存在 = 无记录放行(新门首客必须能过;
-         *  五轮批L 起仍是 UNSEEN,缺失是正常态不在故障即拒范围) */
+    fun missingLedgerRejected() {
+        /* 六轮批M(翻案"缺失=新门放行"):建门即落头(ensureLedgerHeadAt)
+         *  之后,"门目录在而台账不在"只剩外部删除与 1.1.0 无头旧门
+         *  两态,皆按故障即拒——新门迎客由建门时的头文件保证,不再
+         *  依赖对缺失的猜测 */
         val d = dir()
+        assertEquals(Persistence.LedgerRead.UNREADABLE, Persistence.replySeenLedger(d, fp(1)))
+    }
+
+    @Test
+    fun gateInitWritesHeadAndEmptyLedgerIsValid() {
+        /* 六轮批M:建门台账头初始化——空账本=含 16B 头的非零文件,
+         *  首客放行(UNSEEN);幂等(已带头不重写不追加) */
+        val d = dir()
+        Persistence.ensureLedgerHeadAt(d)
+        assertEquals(Persistence.REPLY_LEDGER_HEAD.size.toLong(), File(d, "replies").length())
         assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenLedger(d, fp(1)))
+        Persistence.ensureLedgerHeadAt(d)
+        assertEquals(Persistence.REPLY_LEDGER_HEAD.size.toLong(), File(d, "replies").length())
+    }
+
+    @Test
+    fun deletedLedgerAfterPairingRejected() {
+        /* 六轮 SWX-01 主场景:已配对门的历史账本被删除(误删/清理
+         *  工具/备份降级)→ 查询回 UNREADABLE 拒新配对,不再回退成
+         *  "新门"放行旧码重放 */
+        val d = dir()
+        Persistence.recordReplyLedger(d, fp(1))
+        File(d, "replies").delete()
+        assertEquals(Persistence.LedgerRead.UNREADABLE, Persistence.replySeenLedger(d, fp(1)))
+        assertEquals(Persistence.LedgerRead.UNREADABLE, Persistence.replySeenLedger(d, fp(2)))
+    }
+
+    @Test
+    fun zeroedLedgerRejected() {
+        /* 六轮 SWX-01:账本被清空成零字节文件(掏空)→ 头缺失即拒;
+         *  这是 16B 头存在的意义:空账本是含头的非零文件,清零与
+         *  合法空态可区分 */
+        val d = dir()
+        Persistence.recordReplyLedger(d, fp(1))
+        java.io.RandomAccessFile(File(d, "replies"), "rw").use { it.setLength(0L) }
+        assertEquals(Persistence.LedgerRead.UNREADABLE, Persistence.replySeenLedger(d, fp(1)))
+        assertEquals(Persistence.LedgerRead.UNREADABLE, Persistence.replySeenLedger(d, fp(2)))
+    }
+
+    @Test
+    fun replacedHeadlessLedgerRejected() {
+        /* 六轮 SWX-01:账本被替换成无头内容(同长零块)→ 头不匹配
+         *  即拒;SWX-01 的删除/清空/替换三态全部覆盖 */
+        val d = dir()
+        Persistence.recordReplyLedger(d, fp(1))
+        File(d, "replies").writeBytes(ByteArray(48))
+        assertEquals(Persistence.LedgerRead.UNREADABLE, Persistence.replySeenLedger(d, fp(1)))
+    }
+
+    @Test
+    fun legacyHeadlessLedgerRejected() {
+        /* 六轮批M 迁移代价钉死:1.1.0 旧格式(纯 16B 指纹流,无头)
+         *  读为 UNREADABLE 锁门,删门重建即恢复(所有者裁决:无旧
+         *  用户宇宙,代价约等于零) */
+        val d = dir()
+        File(d, "replies").writeBytes(fp(1))
+        assertEquals(Persistence.LedgerRead.UNREADABLE, Persistence.replySeenLedger(d, fp(1)))
+    }
+
+    @Test
+    fun oversizedLedgerRejectedBeforeLoad() {
+        /* 六轮 SWX-02:台账超上限(异常膨胀,写侧 CAPPED 不可能有
+         *  合法超限)→ 读前长度检查即拒,不做 readBytes 大分配 */
+        val d = dir()
+        val f = File(d, "replies")
+        java.io.RandomAccessFile(f, "rw").use {
+            it.write(Persistence.REPLY_LEDGER_HEAD)
+            it.setLength(Persistence.REPLY_LEDGER_HEAD.size +
+                16L * (Persistence.REPLY_LEDGER_MAX + 2))
+        }
+        assertEquals(Persistence.LedgerRead.UNREADABLE, Persistence.replySeenLedger(d, fp(1)))
     }
 
     @Test
@@ -76,9 +148,9 @@ class PersistenceReplyLedgerTest {
         Persistence.recordReplyLedger(d, fp(1))
         Persistence.recordReplyLedger(d, fp(2))
         Persistence.recordReplyLedger(d, fp(3))
-        /* 模拟断电截断:1 条完整 + 4B 半行 */
+        /* 模拟断电截断:头 + 1 条完整 + 4B 半行(批M 起文件含 16B 头) */
         java.io.RandomAccessFile(File(d, "replies"), "rw").use {
-            it.setLength(16L + 4)
+            it.setLength(32L + 4)
         }
         assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenLedger(d, fp(1)))    /* 完整行仍可查 */
         assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenLedger(d, fp(2)))   /* 被截掉的查不到(既定残余) */
@@ -165,16 +237,19 @@ class PersistenceReplyLedgerTest {
         val f = File(d, "replies")
         f.parentFile.mkdirs()
         java.io.RandomAccessFile(f, "rw").use {
-            it.setLength(16L * Persistence.REPLY_LEDGER_MAX)    /* 预填满 */
+            it.write(Persistence.REPLY_LEDGER_HEAD)    /* 批M:合法满额态含头 */
+            it.setLength(16L * (Persistence.REPLY_LEDGER_MAX + 1))    /* 头 + MAX 条 */
         }
         assertEquals(Persistence.LedgerWrite.CAPPED, Persistence.recordReplyLedger(d, fp(1)))
         assertEquals(Persistence.LedgerWrite.CAPPED, Persistence.recordReplyAt(d, fp(1)))
         assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenAt(d, fp(1)))    /* 未烧:重贴不是 REPLAY */
-        assertEquals(    /* 旧台账未被动:仍是 MAX 条 */
-            16L * Persistence.REPLY_LEDGER_MAX, f.length(),
+        assertEquals(    /* 旧台账未被动:仍是头 + MAX 条 */
+            16L * (Persistence.REPLY_LEDGER_MAX + 1), f.length(),
         )
         /* 未达限时正常记账(上限-1 条处恰可再记一条) */
-        java.io.RandomAccessFile(f, "rw").use { it.setLength(16L * (Persistence.REPLY_LEDGER_MAX - 1)) }
+        java.io.RandomAccessFile(f, "rw").use {
+            it.setLength(16L * Persistence.REPLY_LEDGER_MAX)
+        }
         assertEquals(Persistence.LedgerWrite.FULL, Persistence.recordReplyLedger(d, fp(2)))
         assertEquals(Persistence.LedgerWrite.CAPPED, Persistence.recordReplyLedger(d, fp(3)))
         d.deleteRecursively()

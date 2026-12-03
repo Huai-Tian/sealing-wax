@@ -126,8 +126,10 @@ object Persistence {
         }.getOrNull()
 
     /** 同 [saveSession]:主信封=事务提交点,摘要尽力而为(写失败
-     *  失效旧摘要,同三十六轮 NEW-02)。 */
+     *  失效旧摘要,同三十六轮 NEW-02)。台账头先于信封初始化
+     *  (批M,六轮审计 SWX-01):门存在则账本必已带头。 */
     fun savePublicSession(context: Context, p: PublicSession) {
+        ensureLedgerHeadAt(sessionDir(context, p.id))
         writeEnvelope(context, p.id, p.toJson().toString().toByteArray(Charsets.UTF_8))
         runCatching { writeSummary(context, p.id, summaryOf(p)) }
             .onFailure { invalidateSummary(sessionDir(context, p.id)) }
@@ -480,6 +482,16 @@ object Persistence {
      *  预记账的"错码也烧"语义不受影响(烧码发生在上限检查之后)。 */
     internal const val REPLY_LEDGER_MAX = 65_536
 
+    /** 台账文件头(批M,六轮审计 SWX-01):16B magic,建门即随目录
+     *  诞生(ensureLedgerHeadAt),把"合法空账本"与"被清零/掏空/
+     *  旧格式"区分开——空台账是含头的非零文件,清零后头缺失即故障。
+     *  无完整性认证:蓄意伪造合法头需本地文件写权限,意味着攻击者
+     *  已有 shell/root 级能力(直接窃取会话密钥更优),所有者裁决
+     *  2026-12-03 不防;本头防的是误删、清零、截断、替换与异常
+     *  膨胀(全部故障场景),非抗篡改。 */
+    internal val REPLY_LEDGER_HEAD: ByteArray =
+        "SWXREPLY1".toByteArray(Charsets.US_ASCII).let { it.copyOf(REPLY_FP_LEN) }
+
     /** 写盘失败兜底(三方七轮 SWX-AUDIT-14 增补):recordReply 落盘
      *  失败时指纹进内存集合,replySeen 先查内存再查盘——磁盘满期间
      *  只要进程存活,重放防线不断;进程重启后回到现状(盘上没写上
@@ -505,6 +517,32 @@ object Persistence {
      *  UNREADABLE(门禁侧拒绝新配对,fail-closed)。 */
     fun replySeen(context: Context, id: String, fp: ByteArray): LedgerRead =
         replySeenAt(sessionDir(context, id), fp)
+
+    /** 建门台账头初始化(批M,六轮审计 SWX-01,internal 供 JVM 单测
+     *  直调):replies 生来带头,"门已初始化"与"账本存在"从此绑定,
+     *  读取侧文件缺失即故障,不再与"新门未迎客"混淆。头先于信封
+     *  落盘:崩溃半态只剩"头在信封不在"的孤儿(启动清扫回收),
+     *  "门在头缺"非本宇宙可达态。目录首建的父链补 fsync 对齐
+     *  三十八轮 writeCountersAt/writeEnvelope 同款——本函数抢先
+     *  mkdirs 后二者对目录新建的探测恒为否,补链责任在此。头写
+     *  失败抛=建门失败(头是门禁件,非信封的尽力而为件);目录
+     *  fsync 失败走 pendingDirSync 标记链重试(不阻断;真断电丢
+     *  文件名则台账缺失,读取侧故障即拒兜底)。 */
+    internal fun ensureLedgerHeadAt(dir: File) {
+        val f = File(dir, "replies")
+        if (f.exists()) return
+        val freshDir = !dir.exists()
+        dir.mkdirs()
+        java.io.FileOutputStream(f).use { o ->
+            o.write(REPLY_LEDGER_HEAD)
+            o.fd.sync()
+        }
+        if (fsyncDir(dir)) pendingDirSync.remove(dir.path) else pendingDirSync.add(dir.path)
+        if (freshDir) {
+            dir.parentFile?.let(::fsyncDir)
+            dir.parentFile?.parentFile?.let(::fsyncDir)
+        }
+    }
 
     /** 追加一条消费指纹(十二轮 AUDIT-22:记账先于 finish,"记账即
      *  消费",崩溃窗口分析见 SessionManager.completeInvite;十三轮
@@ -553,24 +591,39 @@ object Persistence {
         pendingDirSync.remove(dir.path)
     }
 
-    /** 台账查询(文件层):线性扫 16B/条。三态(五轮批L,翻案三方七轮
-     *  SWX-AUDIT-13"不可读=放行"的可用性取舍,2026-12-03 所有者裁决:
-     *  门禁类功能的重放防线不静默降级,故障即拒,删门重建即恢复):
-     *  文件不存在 = UNSEEN(无记录放行,新门首客必须能过,此半边
-     *  维持原语义);文件存在但读不出 = UNREADABLE(调用方拒绝新
-     *  配对);不写任何日志(logcat 本身是落盘,与反持久化原则冲突)。
-     *  尾部残缺记录(断电截断)跳过:残缺的那次配对按"写失败照常
-     *  配对"残余处理,半行不算损坏态(物理截断是正常现象,若半行
-     *  即锁门则一次断电永久打不开门,过度)。 */
+    /** 台账查询(文件层):带头线性扫 16B/条。三态(五轮批L,翻案三方
+     *  七轮 SWX-AUDIT-13"不可读=放行"的可用性取舍,2026-12-03 所有者
+     *  裁决:门禁类功能的重放防线不静默降级,故障即拒,删门重建即
+     *  恢复);批M(六轮 SWX-01)补全"被掏空"半边:建门即落头
+     *  (ensureLedgerHeadAt)之后,"门在而账本不在"只剩外部删除与
+     *  1.1.0 无头旧门两态,皆按故障即拒——"文件不存在=新门放行"
+     *  的猜测语义废止。四查:①不存在=UNREADABLE;②长度超上限
+     *  (六轮 SWX-02:读前检查,不做大分配,防异常膨胀文件 OOM)
+     *  =UNREADABLE;③读异常=UNREADABLE;④头 magic 不匹配(清零/
+     *  截短/替换/旧格式)=UNREADABLE。不写任何日志(logcat 本身
+     *  是落盘,与反持久化原则冲突)。尾部残缺记录(断电截断)
+     *  跳过:残缺的那次配对按"写失败照常配对"残余处理,半行不算
+     *  损坏态(物理截断是正常现象,若半行即锁门则一次断电永久打
+     *  不开门,过度)。 */
     internal fun replySeenLedger(dir: File, fp: ByteArray): LedgerRead {
         val f = File(dir, "replies")
-        if (!f.exists()) return LedgerRead.UNSEEN
+        if (!f.exists()) return LedgerRead.UNREADABLE
+        /* 读上限(六轮 SWX-02):头 + 满额条数之外的字节只可能来自
+         *  异常膨胀(写侧 CAPPED 拒绝续写),超限即故障即拒 */
+        if (f.length() > REPLY_LEDGER_HEAD.size + REPLY_FP_LEN.toLong() * REPLY_LEDGER_MAX) {
+            return LedgerRead.UNREADABLE
+        }
         val b = try {
             f.readBytes()
         } catch (_: Exception) {
             return LedgerRead.UNREADABLE
         }
-        var i = 0
+        if (b.size < REPLY_LEDGER_HEAD.size ||
+            !b.copyOfRange(0, REPLY_LEDGER_HEAD.size).contentEquals(REPLY_LEDGER_HEAD)
+        ) {
+            return LedgerRead.UNREADABLE
+        }
+        var i = REPLY_LEDGER_HEAD.size
         while (i + REPLY_FP_LEN <= b.size) {
             if (b.copyOfRange(i, i + REPLY_FP_LEN).contentEquals(fp)) return LedgerRead.SEEN
             i += REPLY_FP_LEN
@@ -600,19 +653,21 @@ object Persistence {
         val f = File(dir, "replies")
         /* 容量上限(四十二轮 NEXT-01):达限拒新配对,不淘汰旧指纹
          *  (重开旧码重放),删门重建恢复;检查在一切写之前,拒绝
-         *  路径零写入零状态 */
-        if (f.length() >= REPLY_FP_LEN.toLong() * REPLY_LEDGER_MAX) {
+         *  路径零写入零状态。批M 口径含头:满额=头 16B+MAX 条 */
+        if (f.length() >= REPLY_FP_LEN.toLong() * (REPLY_LEDGER_MAX + 1)) {
             return LedgerWrite.CAPPED
         }
         val fresh = !f.exists()    /* 新建文件:记账后需补父目录 fsync */
         val wrote = runCatching {
             dir.mkdirs()
             if (!fresh && f.length() % REPLY_FP_LEN != 0L) {
+                /* 头恰 16B=整行对齐,裁齐恒保头(截断残尾收在条目区) */
                 java.io.RandomAccessFile(f, "rw").use { raf ->
                     raf.setLength(f.length() / REPLY_FP_LEN * REPLY_FP_LEN)
                 }
             }
             java.io.FileOutputStream(f, true).use { o ->
+                if (fresh) o.write(REPLY_LEDGER_HEAD)    /* 批M:新生账本带头 */
                 o.write(fp)
                 o.fd.sync()
             }
@@ -640,8 +695,9 @@ object Persistence {
     internal enum class LedgerWrite { FULL, CONTENT_ONLY, FAILED, CAPPED }
 
     /** 台账查询结果(五轮批L,翻案 SWX-AUDIT-13):SEEN=指纹已见
-     *  (重放拒);UNSEEN=未见且台账健康(含文件不存在=新门常态,
-     *  放行);UNREADABLE=台账文件存在但读不出(故障即拒:门禁的
-     *  重放防线不静默降级为"当空白账本",删门重建即恢复)。 */
+     *  (重放拒);UNSEEN=未见且台账健康(带头、在限内、指纹未录,
+     *  放行);UNREADABLE=故障即拒(六轮批M 起含:文件不存在/读
+     *  异常/头缺失/超限——门禁的重放防线不静默降级为"当空白
+     *  账本",删门重建即恢复)。 */
     enum class LedgerRead { SEEN, UNSEEN, UNREADABLE }
 }
