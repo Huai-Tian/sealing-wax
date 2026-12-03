@@ -2234,6 +2234,29 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 审计十轮修复批Q:JNI pending 守卫+计数器有界读取(2026-12-03,
+  十轮=上轮四项修复全部确认(SWX-01 正式关闭保持)+两项 P3 加固,
+  无新高危)**:①**SWX-01 JNI pending exception**:批P 的
+  secret_to_buf 返回 SWX_E_ARG 后调用方 throw_swx 会在 pending
+  exception 状态下调 FindClass/ThrowNew(CheckJNI 下受限调用,可
+  触发使用错误/终止)——throw_swx 入口加 ExceptionCheck 守卫,
+  异常在场直接返回保留 JVM 原始异常,一处收敛所有调用点=审计
+  建议的统一清理约定。②**SWX-02 readCounters 有界读取**:合法
+  恒 16B,读前 f.length()!=16 即拒(异常膨胀不做 readBytes 大
+  分配,与台账读上限同哲学),读后复验实际长度(窄窗截断防御),
+  读异常收敛 null(fail-closed 拒打开不传播崩溃);拆
+  readCountersAt 文件层供 JVM 直测,新增 countersBoundedRead
+  RejectsAbnormalSizes(膨胀/截断/缺失三态+roundtrip)。
+  ③ci.yml 注释勘误:28 用例(四十六轮口径)→37(十轮审计点名,
+  批L~批Q 实际)。**协议层四项长期限制重申入册(维持披露不动)**:
+  静态邀请码前向保密/无 Double Ratchet/magic header 无认证(截到
+  完整记录边界仍可丢历史,本地篡改者模型)/CONTENT_ONLY 目录项
+  断电窗口;审计另建议未来长期密钥账本设计独立完整性认证
+  (1.1.2 一并评估,方案乙 2026-12-03 否决记录在案)。**审计环境
+  口径**:十轮 8/8+ASan/UBSan 7/7+JNI smoke ALL PASSED+vectors
+  逐字节一致;fuzz/37 JVM/APK=审计环境阻塞(镜像 DNS+无 SDK,
+  本地 37/37 已绿,CI 挂账既有)。验证:host ctest 9/9+gradle
+  全链绿(NDK 重编 wax_jni)+全部 JVM 37/37。
 * **1.1.1 审计九轮修复批P:孤儿目录占位清理+注释勘误+UUID 全熵
   +JNI 异常清零(2026-12-03,九轮=SWX-01 正式关闭(跨五~八轮四批
   的公共门台账防线完整:读四查/magic 头/生命周期拆分/孤儿重建)

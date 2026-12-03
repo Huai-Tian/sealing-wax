@@ -15,6 +15,7 @@ import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import sealing.wax.SessionManager
@@ -61,6 +62,28 @@ class PersistenceReplyLedgerTest {
         assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenLedger(d, fp(1)))
         assertTrue(Persistence.gateLedgerPreSave(d))
         assertEquals(Persistence.REPLY_LEDGER_HEAD.size.toLong(), File(d, "replies").length())
+    }
+
+    @Test
+    fun countersBoundedReadRejectsAbnormalSizes() {
+        /* 十轮审计 SWX-02:计数器合法恒 16B,读前长度即拒(异常膨胀
+         *  不做 readBytes 大分配,与台账读上限同哲学);读后复验
+         *  (窄窗截断防御);正常 roundtrip 不受影响 */
+        val d = dir()
+        Persistence.writeCountersAt(d, 1L, 0L) { true }
+        val c = Persistence.readCountersAt(d)
+        assertEquals(2, c!!.size)
+        assertEquals(1L, c[0])
+        assertEquals(0L, c[1])
+        /* 膨胀:读前即拒 */
+        java.io.RandomAccessFile(File(d, "counters"), "rw").use { it.setLength(1024L) }
+        assertNull(Persistence.readCountersAt(d))
+        /* 截断:读前即拒 */
+        java.io.RandomAccessFile(File(d, "counters"), "rw").use { it.setLength(8L) }
+        assertNull(Persistence.readCountersAt(d))
+        /* 缺失:null(既有 fail-closed 语义) */
+        File(d, "counters").delete()
+        assertNull(Persistence.readCountersAt(d))
     }
 
     @Test

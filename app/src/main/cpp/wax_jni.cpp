@@ -32,6 +32,13 @@
 
 static void throw_swx(JNIEnv *env, int code)
 {
+    /* pending 守卫(十轮审计 SWX-01,批P secret_to_buf 补 ExceptionCheck
+     * 的收口):异常在场时 FindClass/ThrowNew 属受限调用(CheckJNI 下
+     * 可触发使用错误/终止),保留 JVM 原始异常直接返回——所有调用点
+     * 统一走本出口,即审计建议的统一清理约定 */
+    if (env->ExceptionCheck()) {
+        return;
+    }
     const char *name = "SWX_E_UNKNOWN";
     switch (code) {
     case SWX_E_ARG:         name = "SWX_E_ARG"; break;

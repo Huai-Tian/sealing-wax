@@ -383,10 +383,23 @@ object Persistence {
      * fail-closed(三方审计五轮 SWX-AUDIT-07):缺失/损坏不得静默初始化
      * 成 [1,0],否则把损坏状态伪装成合法初始状态,防重放高水位被清零,
      * 旧密文重放全过 AEAD。调用方必须拒绝打开该会话。 */
-    fun readCounters(context: Context, id: String): LongArray? {
-        val f = File(sessionDir(context, id), "counters")
+    fun readCounters(context: Context, id: String): LongArray? =
+        readCountersAt(sessionDir(context, id))
+
+    /** 计数器读取(文件层,十轮批Q 有界读取,internal 供 JVM 单测直调):
+     *  合法文件恒 16B,读前长度即拒——异常膨胀文件不做 readBytes 大
+     *  分配(十轮审计 SWX-02,与台账读上限同哲学);读后再验实际长度
+     *  (长度检查与读取之间被外部截断的窄窗防御);读异常收敛为 null
+     *  (fail-closed 拒绝打开,不向上传播崩溃)。 */
+    internal fun readCountersAt(dir: File): LongArray? {
+        val f = File(dir, "counters")
         if (!f.exists()) return null
-        val b = f.readBytes()
+        if (f.length() != 16L) return null
+        val b = try {
+            f.readBytes()
+        } catch (_: Exception) {
+            return null
+        }
         if (b.size != 16) return null
         val buf = ByteBuffer.wrap(b)
         return longArrayOf(buf.long, buf.long)

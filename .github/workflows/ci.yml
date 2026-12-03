@@ -61,8 +61,8 @@ jobs:
 
       # JVM 单元测试入 CI(三方审计三十四轮 NEW-02):28 个用例
       # (四十六轮复审修正计数,台账/持久化失败/目录同步/填充校验/
-      # 删除与孤儿清理)此前只在
-      # 本地跑,未成为提交门槛
+      # 删除与孤儿清理)此前只在本地跑,未成为提交门槛;批L~批Q
+      # 后实际 37 个用例(十轮审计勘误,以 ctest 风格计数为准)
       - name: Android JVM unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
