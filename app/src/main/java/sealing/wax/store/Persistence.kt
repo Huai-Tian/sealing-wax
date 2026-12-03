@@ -517,9 +517,12 @@ object Persistence {
      *  首建屏障。 */
     private val pendingDirSync = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    /** 门 [id] 的台账查询:内存兜底优先,再扫盘上台账。三态(五轮批L):
-     *  文件不存在=UNSEEN(新门首配对常态);文件存在但读不出=
-     *  UNREADABLE(门禁侧拒绝新配对,fail-closed)。 */
+    /** 门 [id] 的台账查询:内存兜底优先,再扫盘上台账。三态(五轮批L;
+     *  批M 起语义勘误,九轮审计 SWX-03 注释同步):UNSEEN=台账健康
+     *  (带头、在限内)且指纹未录;文件不存在与存在但读不出同为
+     *  UNREADABLE(门禁侧拒绝新配对,fail-closed)——建门即落头后
+     *  "不存在"只剩外部删除/旧格式两态,皆故障。不变量:不存在
+     *  合法账本的已创建公共门,永远不能通过正常配对流程。 */
     fun replySeen(context: Context, id: String, fp: ByteArray): LedgerRead =
         replySeenAt(sessionDir(context, id), fp)
 
@@ -553,10 +556,15 @@ object Persistence {
      *  垃圾(本函数只在新门分支被调,门不存在=文件无人引用),
      *  覆盖重写头=自动清理——否则新门 ID 撞上损坏孤儿时建成
      *  即坏(武装时头不匹配被拒),新门分支永不"成功但账本坏";
-     *  不存在=新建。 */
+     *  不存在=新建。非普通文件(九轮审计 SWX-02:replies 是目录,
+     *  FileOutputStream 打开必抛令新门创建失败):同为孤儿垃圾,
+     *  受控清理(deleteRecursively)后重建头——已有门场景的目录
+     *  占位不经过本函数(批L/批N 的读取/保存拒绝面),此处只
+     *  服务新门自愈。 */
     private fun ensureLedgerHeadAt(dir: File) {
         val f = File(dir, "replies")
         if (ledgerBytesIfHealthy(dir) != null) return    /* 健康:幂等 */
+        if (f.isDirectory) f.deleteRecursively()    /* 目录占位=孤儿垃圾 */
         val freshDir = !dir.exists()
         dir.mkdirs()
         java.io.FileOutputStream(f).use { o ->

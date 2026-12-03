@@ -86,6 +86,13 @@ class PersistenceReplyLedgerTest {
         assertTrue(Persistence.gateLedgerPreSave(d))
         assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenLedger(d, fp(3)))
         assertEquals(Persistence.REPLY_LEDGER_HEAD.size.toLong(), File(d, "replies").length())
+        /* 目录占位孤儿(九轮 SWX-02):受控清理后重建,新门照常可用
+         *  (已有门场景的目录占位不经过新门分支,批L 拒绝面仍在) */
+        File(d, "replies").delete()
+        File(File(d, "replies").apply { mkdirs() }, "entry").writeBytes(ByteArray(1))
+        assertTrue(Persistence.gateLedgerPreSave(d))
+        assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenLedger(d, fp(4)))
+        assertEquals(Persistence.REPLY_LEDGER_HEAD.size.toLong(), File(d, "replies").length())
     }
 
     @Test

@@ -220,13 +220,14 @@ object SessionManager {
         val gate = armedGateId
         if (gate != null) {
             val fp = replyFingerprint(repWire)
-            /* 台账查询三态(五轮批L,翻案 SWX-AUDIT-13"不可读=放行"):
-             *  重放防线故障即拒不静默降级——台账存在但读不出
-             *  (IO 故障/占位)时拒绝新配对,删门重建即恢复;文件
-             *  不存在=新门常态照常放行(不拒,否则新门永远无法
-             *  迎客)。审计原文:"账本缺失或不可读时按未见过处理"
-             *  的表述里只有"不可读"是故障态,缺失是首配对的
-             *  正常路径,语义边界在这里分开。 */
+            /* 台账查询三态(五轮批L,翻案 SWX-AUDIT-13"不可读=放行";
+             *  批M 起读取语义勘误,九轮审计 SWX-03 注释同步):重放
+             *  防线故障即拒不静默降级——UNREADABLE(文件不存在/
+             *  读不出/头不匹配/超限)一律拒绝新配对,删门重建即恢复。
+             *  建门即落头后"不存在"只剩外部删除与旧格式两态,皆故障
+             *  (批L 注释的"不存在=新门常态"语义已废止,新门迎客由
+             *  建门时的头文件保证)。不变量:不存在合法账本的已创建
+             *  公共门,永远不能通过正常配对流程。 */
             when (Persistence.replySeen(ctx(), gate, fp)) {
                 Persistence.LedgerRead.SEEN ->
                     throw IllegalStateException("SWX_E_REPLAY")
@@ -307,7 +308,10 @@ object SessionManager {
         val seed = ByteArray(GATE_SEED_LEN).also { SecureRandom().nextBytes(it) }
         val now = System.currentTimeMillis()
         val p = PublicSession(
-            id = UUID.randomUUID().toString().replace("-", "").substring(0, 16),
+            /* 完整 UUID 无连字符(九轮审计 P3:截 16 hex 仅 60 位随机
+             *  熵——v4 版本字段占 4 位;全量 32 hex=122 位,目录碰撞
+             *  概率可忽略;无旧用户,格式自由改) */
+            id = UUID.randomUUID().toString().replace("-", ""),
             name = name.ifBlank { str(R.string.public_unnamed) },
             gateSeed = seed,
             gateSecret = secret.copyOf(),
@@ -536,7 +540,9 @@ object SessionManager {
         try {
             c = WaxNative.counters(handle)
             s = SavedSession(
-                id = UUID.randomUUID().toString().replace("-", "").substring(0, 16),
+                /* 完整 UUID(九轮审计 P3,同 createPublicSession 勘误:
+                 *  截 16 hex 仅 60 位熵,全量 32 hex=122 位) */
+                id = UUID.randomUUID().toString().replace("-", ""),
                 name = name,
                 role = WaxNative.sessionRole(handle),
                 sas = sas ?: "",

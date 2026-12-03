@@ -98,7 +98,11 @@ Java_sealing_wax_bridge_WaxNative_sessionRole(JNIEnv *, jclass, jlong h)
  * share (44 chars), reply = 64B share||confirm (88 chars) */
 #define B64_PAIR_CAP (SWX_PAIR_REPLY_LEN * 4 / 3 + 8)
 
-/* copies a jbyteArray into a bounded stack buffer; -1 on bad args */
+/* copies a jbyteArray into a bounded stack buffer; -1 on bad args.
+ * 九轮审计 P3:复制后必须检查 pending exception——不检查则错误码
+ * 返回 SWX_OK 路径带着悬挂异常继续跑核心逻辑,末次 throw/return
+ * 行为未定义;部分写入的副本就地清零(调用方尾部的全量清零仍在,
+ * 双保险)。 */
 static int secret_to_buf(JNIEnv *env, jbyteArray secret,
                          uint8_t *buf, size_t cap, size_t *out_len)
 {
@@ -107,6 +111,10 @@ static int secret_to_buf(JNIEnv *env, jbyteArray secret,
         return SWX_E_ARG;
     }
     env->GetByteArrayRegion(secret, 0, n, (jbyte *) buf);
+    if (env->ExceptionCheck()) {
+        sodium_memzero(buf, (size_t) n);
+        return SWX_E_ARG;
+    }
     *out_len = (size_t) n;
     return SWX_OK;
 }
@@ -165,9 +173,12 @@ Java_sealing_wax_bridge_WaxNative_inviteSeeded(JNIEnv *env, jclass, jlong h,
         return NULL;
     }
     /* GetByteArrayRegion copies by value into the stack buffer — no
-     * pinning, nothing to release; the stack copy is zeroed below */
+     * pinning, nothing to release; the stack copy is zeroed below.
+     * 九轮审计 P3:异常路径提前返回前就地清零(部分复制的种子
+     * 副本不留栈上;尾部统一清零管不到这条 return) */
     env->GetByteArrayRegion(seed_arr, 0, SWX_GATE_SEED_LEN, (jbyte *) seed);
     if (env->ExceptionCheck()) {
+        sodium_memzero(seed, sizeof seed);
         return NULL;
     }
     if (secret != NULL) {

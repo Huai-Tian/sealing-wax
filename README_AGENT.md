@@ -2234,6 +2234,39 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 审计九轮修复批P:孤儿目录占位清理+注释勘误+UUID 全熵
+  +JNI 异常清零(2026-12-03,九轮=SWX-01 正式关闭(跨五~八轮四批
+  的公共门台账防线完整:读四查/magic 头/生命周期拆分/孤儿重建)
+  +四项低优先级收口,无新高危)**:①**SWX-02 剩余边界**:replies
+  为目录时(九轮:批O 只覆盖普通文件形态)FileOutputStream 打开
+  必抛令新门创建失败——同批O 哲学(无信封孤儿=垃圾无人引用),
+  isDirectory 受控清理 deleteRecursively 后重建头,新门分支对
+  任意非普通文件形态自愈;已有门场景的目录占位不经过新门分支
+  (批L/批N 拒绝面不动)。corruptedOrphanLedger 用例扩目录占位
+  形态(36 用例)。②**SWX-03 注释勘误**:批M 语义翻转后
+  replySeen doc 与 completeInvite 注释仍写"文件不存在=UNSEEN=
+  新门常态"(实际=UNREADABLE 故障),两处同步+写入审计提议的
+  不变量:"不存在合法账本的已创建公共门,永远不能通过正常配对
+  流程"。③**UUID 熵勘误(九轮 P3)**:16 hex 截取仅 60 位随机熵
+  (v4 版本字段占 4 位),批N/O 台账"2^-64 碰撞"说法随时代实为
+  2^-60,勘误入册;两处(公共门 createPublicSession+普通会话
+  SavedSession)改完整 UUID 无连字符(32 hex=122 位),无旧用户
+  格式自由改。④**JNI 异常路径清零(九轮 P3)**:inviteSeeded 的
+  GetByteArrayRegion 异常提前 return 前不清栈上种子副本(尾部
+  统一清零管不到该 return),补就地 sodium_memzero;secret_to_buf
+  复制后补 ExceptionCheck(原实现悬挂异常下继续跑核心逻辑,
+  错误码仍返 SWX_OK,末次 throw 行为未定义),部分写入就地清零
+  返回 SWX_E_ARG(三调用方尾部全量清零仍在,双保险)。供应链两
+  项不动:腾讯镜像(审计环境 DNS 是其环境限制,保留所有者选择
+  +distributionSha256Sum)、CodeQL @v4(已注明主动取舍)。**审计
+  环境口径入册**:九轮 8/8+ASan/UBSan 7/7+JNI smoke PASS+vectors
+  逐字节一致;fuzz/36 JVM/APK=审计环境阻塞(镜像 DNS+无 SDK;
+  36 项本地已全绿,CI 挂账既有);依赖核验=libsodium 1.0.22/
+  Tink 1.24.0(项目用直接 Aead+AES256_GCM,不受其 Streaming/
+  Envelope AEAD 已知问题影响)均当前最新,Kotlin 2.4.21 支持
+  期内(2.5.0 已发布,兼容性测试后排期升)。验证:host ctest 9/9+
+  gradle 全链绿(NDK 重编 wax_jni)+PersistenceReplyLedgerTest
+  36/36。
 * **1.1.1 审计八轮修复批O:孤儿损坏账本覆盖重建(2026-12-03,八轮
   审计=SWX-01 修复确认关闭(调用链复核全过,可关闭项)+新 SWX-02
   低风险可用性)**:八轮唯一行动项:无信封孤儿目录里的损坏 replies
