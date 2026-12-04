@@ -386,22 +386,36 @@ object Persistence {
     fun readCounters(context: Context, id: String): LongArray? =
         readCountersAt(sessionDir(context, id))
 
-    /** 计数器读取(文件层,十轮批Q 有界读取,internal 供 JVM 单测直调):
-     *  合法文件恒 16B,读前长度即拒——异常膨胀文件不做 readBytes 大
-     *  分配(十轮审计 SWX-02,与台账读上限同哲学);读后再验实际长度
-     *  (长度检查与读取之间被外部截断的窄窗防御);读异常收敛为 null
-     *  (fail-closed 拒绝打开,不向上传播崩溃)。 */
+    /** 计数器读取(文件层,十轮批Q 有界读取;十一轮批R 严格封死:
+     *  17B 固定缓冲,internal 供 JVM 单测直调):合法文件恒 16B,
+     *  读前长度即拒(异常膨胀不做 readBytes 大分配,十轮审计 SWX-02);
+     *  读循环最多读 17B(恰 16 且 EOF 才接受,不足=截断拒,读到第
+     *  17B=长度检查与读取之间被同 UID 并发扩展的 TOCTOU 窄窗,
+     *  批Q 的 readBytes 在此窗仍做全量分配,十一轮审计点名的
+     *  防御性缺口;固定缓冲后无论读取瞬间文件多大,分配恒 17B,
+     *  结构上封死)。读异常收敛为 null(fail-closed 拒打开)。
+     *  并发注入式竞态测试不做(碰运气的 flaky 用例违背测试纪律,
+     *  该窗口由缓冲尺寸结构保证,十一轮批R 裁决)。 */
     internal fun readCountersAt(dir: File): LongArray? {
         val f = File(dir, "counters")
         if (!f.exists()) return null
         if (f.length() != 16L) return null
-        val b = try {
-            f.readBytes()
+        val b = ByteArray(17)
+        val n = try {
+            var m = 0
+            java.io.FileInputStream(f).use { s ->
+                while (m < b.size) {
+                    val r = s.read(b, m, b.size - m)
+                    if (r <= 0) break
+                    m += r
+                }
+            }
+            m
         } catch (_: Exception) {
             return null
         }
-        if (b.size != 16) return null
-        val buf = ByteBuffer.wrap(b)
+        if (n != 16) return null
+        val buf = ByteBuffer.wrap(b, 0, 16)
         return longArrayOf(buf.long, buf.long)
     }
 
