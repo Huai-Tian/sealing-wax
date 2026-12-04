@@ -770,6 +770,54 @@ int main(void)
         free(e2);
     }
 
+    /* 交替前缀击穿(批FF 二十四轮 SWX-AUDIT-NEW-02,审计 evilalt 实测
+     * 10000 token 交替 22.071s):x/z 各 7500 扩展词,"xz"交替每 token
+     * 缓存 miss 全量重建——计算预算(累计扩展词扫描 8M 上限)在
+     * 千级 token 处触顶响亮拒绝;断言拒绝+亚秒 */
+    {
+        size_t ea_len, fl = 0;
+        uint8_t *ea = make_evil_alt(&ea_len);
+        swx_pack *epa = NULL;
+        uint8_t *alt;
+        double secs;
+        int rret;
+        if (ea == NULL) {
+            fprintf(stderr, "test_disguise: evilalt alloc failed\n");
+            return 1;
+        }
+        {
+            int lr = swx_pack_load(ea, ea_len, &epa);
+            if (lr != SWX_OK) {
+                printf("evilalt load ret=%d len=%zu\n", lr, ea_len);
+            }
+            CHECK(lr == SWX_OK && epa != NULL);
+        }
+        alt = (uint8_t *) malloc(20001);
+        if (alt == NULL) {
+            swx_pack_free(epa);
+            free(ea);
+            return 1;
+        }
+        for (int q = 0; q < 10000; q++) {
+            alt[2 * q] = 'x';
+            alt[2 * q + 1] = 'z';
+        }
+        {
+            clock_t t0 = clock();
+            rret = swx_disguise_open(epa, (const char *) alt, 20000,
+                                      frame, sizeof frame, &fl);
+            secs = (double) (clock() - t0) / CLOCKS_PER_SEC;
+        }
+        free(alt);
+        printf("test_disguise: evilalt decode %.3fs ret=%d\n", secs, rret);
+        CHECK2(rret == SWX_E_LEN);
+        /* 基准:预算 4M 触顶于 ~533 次重建(实测 ~0.6s),阈值 1s=2x
+         * 余量;审计线性场景 22s→压降 40 倍 */
+        CHECK2(secs < 1.0);
+        swx_pack_free(epa);
+        free(ea);
+    }
+
     if (failures != 0) {
         fprintf(stderr, "test_disguise: %d failure(s)\n", failures);
         return 1;

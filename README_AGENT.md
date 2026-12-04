@@ -2238,6 +2238,38 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批FF:二十四轮审计修复·double free+计算预算+重载失败安全
+  (2026-12-04,二十四轮=批EE 全部确认+新 2 P2+1 P3;审计核心判言"风
+  险已从单次计算过慢转向生命周期/缓存失效/分配失败一致性")**:
+  **FF-1 NEW-01 double free(P2,批EE 自身引入,审计分配器注入实测
+  abort)**:ctx_build 双 realloc"一起做+最后统一赋值"在"第一次成功
+  移动+第二次失败"时留下已释放旧指针,work_free 再 free=double
+  free;修=逐指针更新(第一个成功立即赋回 w->all.cum,第二个失败返
+  回时 work_free 释放新地址,经典安全模式);测试=test_evil_ctx 宏
+  劫持 realloc(#define 前保存真函数地址,仅对 ≥50KB 分配计数——恰
+  命中 cum/seg_cum 60016B,hset lo/hi 32KB 不触发),注入 A(第一个
+  失败)/注入 B(第一个成功+第二个失败=审计 abort 精确场景,清 cached
+  逼同 prev 重建)双用例——进程存活即修复验证。**FF-2 NEW-02 交替
+  前缀击穿(P2)**:单槽缓存被 x,z,x,z 交替击穿,每 token 全量重建
+  (审计 evilalt 实测 10000 token 22.071s);裁决=计算预算(审计建议
+  主防线,LRU 多槽被审计警告仍可击穿;单槽缓存保留,正常连续输入
+  仍受益):dsg_work.ctx_units 累计每次构建扫描的扩展词数,超
+  SWX_DSG_CTX_BUDGET(4M)响亮 SWX_E_LEN,每次 open/undress 独立预算
+  (memset 归零);正常语种模型每构建扫描数十词恒不触顶,恶意 7500
+  词前缀交替 ~533 次重建触顶;测试=make_evil_alt(x/z 双前缀各 7499
+  扩展词,x 用奇数位词 z 用偶数位词保证互异有序,V=29999 避
+  SWX_PACK_V_MAX,"xz"交替 20000 字符实测 **0.606s 且 ret=-4 预算
+  拒绝**(审计 22s→0.6s,36 倍压降;实施坑入册:初版 V=30002 超
+  V_MAX=30000 被格式门拒,勘误)。**FF-3 NEW-03 LangPacks.reload
+  (P3)**:顺序反转——先 load 新列表成功,再 free 旧句柄+原子发布;
+  load 抛异常时旧列表未动(句柄仍有效,UAF 面消除,SettingsScreen
+  的 runCatching 后界面刷新继续安全);load 内部部分建立句柄清理属
+  load 内务;Android OOM 注入测试留审计方复测(台账注记)。**验证
+  与交付**:gradle 全链绿(assembleDebug+66/66)+host ctest 10/10
+  (test_evil_ctx 结构+注入双用例,test_disguise 含 evil1 0.000s/
+  evil2 0.014s/evilalt 0.606s 预算拒绝,fuzz 26.68s);审计环境口径
+  二十四轮 Release 9/9+ASan 9/9+UBSan 9/9+JNI smoke 全过(vectors
+  一致);patch 0129+git archive zip。
 * **1.1.1 批EE:二十三轮审计修复·区间扫描二分+流泄漏重排+全局兜底
   上限(2026-12-04,二十三轮=批DD 三项确认+新 7 项(SWX-AUDIT-01 区间
   线性扫描 P3 审计自建 7500 区间包+100k 字符实测 0.457s/02 排序 malloc

@@ -48,7 +48,12 @@
 #define SWX_RC_TOP         (1u << 24)
 #define SWX_DSG_SU_MAX     ((1u << 24) - (1u << 16))  /* 保证 r = range/tot >= 1 */
 #define SWX_DSG_SB_MAX     (1u << 23)  /* SB 上限; SB+SU ≤ 12.6M < 2^24 保 rc 不变式 */
-
+/* 上下文构建计算预算(批FF 二十四轮 SWX-AUDIT-NEW-02,交替前缀击穿
+ * 单槽缓存的硬防线):每次 open/undress 调用累计扫描扩展词数,超限
+ * 响亮 SWX_E_LEN——正常语种模型每构建扫描数十词,真实粘贴消息(词
+ * 数远低于 UI 100k 上限)恒不触顶;恶意 7500 词前缀交替在 ~500 token
+ * 即触顶(审计实测 10000 token 交替 22s 场景被打断在亚秒级) */
+#define SWX_DSG_CTX_BUDGET 4000000ULL
 struct swx_pack {
     uint8_t *buf;            /* 整包副本(自有) */
     size_t len;
@@ -1110,6 +1115,11 @@ typedef struct {
      * 时 ctx_build 直接复用;dsg_work 由 memset 归零,跨 stream
      * 不残留 */
     int cached;
+    /* 计算预算累计(批FF 二十四轮 SWX-AUDIT-NEW-02):每次 ctx_build
+     * 累计扫描的扩展词数(hi-lo),超 SWX_DSG_CTX_BUDGET 即拒——交替
+     * 前缀输入击穿单槽缓存时每 token 全量重建,预算是独立于缓存的
+     * 硬防线;memset 归零=每次 open/undress 调用独立预算 */
+    uint64_t ctx_units;
     /* open 侧: 贪心切分出的词 id 序列 */
     uint32_t *ids;
     size_t n_ids, cap_ids;
@@ -1193,6 +1203,10 @@ static int ctx_build(dsg_work *w, int32_t prev)
     if (w->cached && w->prev == prev) {
         return SWX_OK;
     }
+    /* 计算预算(批FF NEW-02):超限响亮拒绝——独立于缓存的防线 */
+    if (w->ctx_units > SWX_DSG_CTX_BUDGET) {
+        return SWX_E_LEN;
+    }
     w->cached = 0;
     w->prev = prev;
     w->s1_n = 0;
@@ -1208,6 +1222,9 @@ static int ctx_build(dsg_work *w, int32_t prev)
         const uint8_t *pw = word_b(p, (uint32_t) prev, &pw_n);
         uint32_t lo = lb_word(p, pw, pw_n);
         uint32_t hi = ub_prefix(p, lo, pw, pw_n);
+        /* 预算累计(批FF):本 prev 扫描的扩展词数——重建成本量,
+         * 交替输入每 token 全量重建时由此触顶 */
+        w->ctx_units += (uint64_t) (hi - lo);
         /* 连续重复跳过(批DD):不同延伸词的相同余段 s 产生重复
          * 区间/点洞,提前跳过减排序负担(合并段本消重叠,此处
          * 只省搬移量) */
@@ -1298,16 +1315,26 @@ static int ctx_build(dsg_work *w, int32_t prev)
 
     /* 4) 洞质量前缀和 + 段基前缀和(批EE 二十三轮 SWX-AUDIT-01:
      * hset_mass_before/ctx_decode 段间行走的二分依据;段 k ∈
-     * [hi_{k-1}, lo_k),k=0..all.n,空段质量 0,seg_cum[k]=段 k 基) */
+     * [hi_{k-1}, lo_k),k=0..all.n,空段质量 0,seg_cum[k]=段 k 基。
+     * realloc 逐指针更新(批FF 二十四轮 SWX-AUDIT-NEW-01):第一个
+     * 成功立即赋回——第二个失败返回时 work_free 释放的是新地址
+     * (双 realloc 一起做+最后统一赋值会在"第一次成功移动+第二次
+     * 失败"时留下已释放的旧指针,错误清理 double free,审计分配
+     * 器注入实测复现 abort) */
     {
         size_t nc = (size_t) w->all.n + 2;
-        uint64_t *hc = (uint64_t *) realloc(w->all.cum, nc * sizeof *hc);
-        uint64_t *sc = (uint64_t *) realloc(w->seg_cum, nc * sizeof *sc);
-        if (hc == NULL || sc == NULL) {
+        uint64_t *tmp = (uint64_t *) realloc(w->all.cum, nc * sizeof *tmp);
+        if (tmp == NULL) {
             return SWX_E_LEN;
         }
-        w->all.cum = hc;
-        w->seg_cum = sc;
+        w->all.cum = tmp;
+        tmp = (uint64_t *) realloc(w->seg_cum, nc * sizeof *tmp);
+        if (tmp == NULL) {
+            return SWX_E_LEN;
+        }
+        w->seg_cum = tmp;
+        uint64_t *hc = w->all.cum;
+        uint64_t *sc = w->seg_cum;
         hc[0] = 0;
         for (i = 0; i < w->all.n; i++) {
             hc[i + 1] = hc[i] + (p->bocum[w->all.hi[i]] - p->bocum[w->all.lo[i]]);

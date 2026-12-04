@@ -316,11 +316,19 @@ object LangPacks {
      *  in-flight 使用者天然先于后到的 reload 完成,UAF 结构性不
      *  可达。synchronized 只负责列表替换的原子性与 ensure 首载
      *  去重,不承担生命周期。新增句柄触点必须走同一调度器,这是
-     *  硬纪律。 */
+     *  硬纪律。
+     *
+     *  失败安全(批FF 二十四轮 SWX-AUDIT-NEW-03):**先 load 后 free
+     *  再发布**——load 抛异常(如 OOM)时旧列表未动(句柄仍有效,
+     *  route/current 不触已释放句柄,SettingsScreen 的 runCatching
+     *  之后界面刷新继续安全);旧序"先 free 后 load"在 load 失败时
+     *  packs 仍持全部已释放句柄,后续 packFree/route 即 UAF 面。
+     *  load 自身部分建立句柄的异常清理属 load 函数内务。 */
     private fun reload(context: Context) {
         synchronized(this) {
+            val fresh = load(context)
             packs?.forEach { runCatching { WaxNative.packFree(it.handle) } }
-            packs = load(context)
+            packs = fresh
         }
     }
 
