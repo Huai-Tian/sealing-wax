@@ -2250,8 +2250,10 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   (ACTION_VIEW/SAF)同一保护:非火漆文件不再复制整文件后才被拒,
   导出组件"任意大文件都复制"的资源面收窄为"须构造合法头部";
   MainActivity 旧预检段(复制完成后再读快照头)删除,失败统一走
-  catch 的 err_not_swx 分支文案区分;1GiB 上限维持(所有者理由:
-  合法收件可有真大文件,呈报项:确认弹窗/降上限另裁);测试
+  catch 的 err_not_swx 分支文案区分;1GiB 上限维持(**所有者终裁
+  2026-12-04:接收上限取决于发送上限——发送方本无上限,接收亦不必
+  另设,1GiB 已合理,不动;确认弹窗/降上限两建议均不采纳,呈报项
+  关闭**);测试
   magicMismatchAbortsBeforeCopy(断言 1MiB 流零搬运:read≤4 次)+
   magicMatchWritesHeaderIntoSnapshot。**DD-2 语言包 CPU DoS(P2,
   本轮最重,C 伪装模块改动仅限排序算法与缓存,零协议触碰)**:
