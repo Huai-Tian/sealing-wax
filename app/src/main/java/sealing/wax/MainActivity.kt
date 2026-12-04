@@ -206,7 +206,11 @@ class MainActivity : ComponentActivity() {
      *  断开,三连发竞态结构封死:协调器锁等待可取消,持锁任务
      *  不退出谁都进不了复制段;②copyIn/claim(SWX-09)——快照
      *  创建即登记在途表,交接窗口孤儿必被下次回收;③预检通过
-     *  才替换旧快照(SWX-10)——坏文件只删自己,有效导入不受损 */
+     *  才替换旧快照(SWX-10)——坏文件只删自己,有效导入不受损。
+     *  批W(十五轮):复制全链 IO(SWX-11,主线程只剩可取消等待,
+     *  onNewIntent/supersede 随时可达,慢速 provider 下取消接管
+     *  依然即时)+开流回调化(SWX-12,流生命周期由协调器 use 收
+     *  口,等锁取消时开流零执行) */
     private fun handleViewIntent(intent: Intent?) {
         val uri = intent?.data ?: return
         if (intent.action != Intent.ACTION_VIEW) return
@@ -225,10 +229,15 @@ class MainActivity : ComponentActivity() {
             var snap: File? = null
             var transferred = false
             try {
-                val input = withContext(Dispatchers.IO) {
-                    app.contentResolver.openInputStream(uri) ?: error("SWX_E_META")
-                }
-                val s = ImportCoord.copyIn(input, app.cacheDir)
+                val s = ImportCoord.copyIn(
+                    /* 开流回调(批W SWX-12):锁内 IO 内执行,等锁被
+                     *  取消时零调用;流生命周期由协调器 use 收口 */
+                    open = {
+                        app.contentResolver.openInputStream(uri)
+                            ?: error("SWX_E_META")
+                    },
+                    tmpDir = app.cacheDir,
+                )
                 /* 所有权移交本任务局部(SWX-09):copyIn 返回即赋值,
                  *  同步代码无挂起点,取消只可能发生在 copyIn 内部
                  *  ——那里的孤儿由下次 copyIn 锁内回收 */

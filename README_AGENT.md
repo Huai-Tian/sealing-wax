@@ -2238,6 +2238,51 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批W:十五轮审计修复·导入状态机结构性收敛(2026-12-04,
+  所有者裁决"不头痛医头,结构性根治";十五轮=批V 三设计获肯定+
+  SWX-10 正式关闭,新 SWX-11(P1)+SWX-12/13(P2)+测试批评,无
+  密码学回归)**:**W-1 SWX-11 复制全链 IO(审计 P1,最重)**:批V
+  的 copyIn 虽为 suspend 但 read/write 是同步阻塞,两个入口
+  (ACTION_VIEW importScope=Main/SAF rememberCoroutineScope=Main)
+  都在主线程调它——1GiB 慢速 provider 即冻结主线程,且
+  onNewIntent/supersede 同在主线程,主线程卡在 read() 时取消机制
+  根本没机会执行,协调器全部设计在最需要时失效。修:copyIn 整体
+  withContext(Dispatchers.IO),锁等待/开流/复制/写盘全离主线程,
+  主线程只剩可取消等待,取消接管在慢速 provider 下依然即时。
+  **W-2 SWX-12 流所有权收进协调器**:调用方不再传裸流——copyIn
+  改收"开流回调",流在锁内 IO 内才打开,use 覆盖从此到复制完成
+  全部路径;审计四缺口结构消除:A(withContext 返回流时取消拿不
+  到引用)=流不再经调用方;B(createTempFile 失败流未关)=use
+  兜底;C(outputStream 打开失败 input.use 未进)=use 兜底;D(等
+  锁取消流未关)=开流回调零执行根本无流。claim 与下次回收的竞争
+  裁决为单槽后到覆盖(与 ACTION_VIEW 既有语义对齐,被覆盖链
+  exists 响亮失败),入册。**W-3 SWX-13 交付会话进程级槽**:
+  SAF 收件与 ACTION_VIEW 注入两链共用的交付状态(快照/hash/尺寸/
+  元数据名)此前是 ChatScreen 三个 remember,系统文件选择器
+  (CreateDocument)打开期间旋转即丢,回调读到 null:快照无人删
+  (claim 后已出协调器登记,remember 重建即弃)、已创建空目标不
+  清理,stagedCleanedOnce 又挡住本进程内清扫,反复操作累积大
+  文件。修:协调器新增 deliver 单槽(DeliverSession,构造收敛
+  内部),hash/peek 全部完成后原子开槽(openDeliver,后到覆盖
+  删旧快照),pickTarget 回调跨重建读槽,取消选择 cancelDeliver
+  (清槽删快照,旋转后同样可达),槽缺失而 uri 非空的防御分支
+  清理已创建空目标,交付收尾三路(成功/失败/取消)finally 统一
+  src.delete+closeDeliver;ChatScreen 三 remember 删除。
+  **W-4 测试重写(审计点名批V 版三连发是假场景:其 C 等 A 退出
+  后才启动)**:真 A/B/C——A 持锁阻塞→B 等锁取消→C 在 A 未退出
+  时启动,断言 cEntered 在 A 释放锁前不触发(400ms 反证)后
+  supersede 放行 C 正确完成;新增线程断言(read 线程≠调用线程
+  =SWX-11 IO 生效行为证据)、等锁取消零开流(SWX-12 D 结构
+  证明);批V 孤儿回收/claim/超限/顽固流随新 API 重写保留;交付
+  槽生命周期。8 用例 42→45。**旧项保持**:批V 三设计+批T/U
+  全链+计数器 17B/JNI/公共门复查无回归。**审计环境口径**:
+  十五轮 ZIP 完整/Native 8/8(fuzz 未计,本地 9/9 含 26.71s)/
+  ASan 选定 7 项/JNI smoke 双模式/vectors 一致/XML;42 JVM 审计
+  环境阻塞(镜像 DNS),本地 45/45+assembleDebug 绿。验证:gradle
+  全链绿(assembleDebug+testDebugUnitTest 45/45)+host ctest 9/9
+  (fuzz 26.71s 含)。**下一轮定位(审计建议)**:并发+取消+
+  Activity 重建专项复审;真机清单保留阻塞 provider/旋转恢复/
+  双入口并发。
 * **1.1.1 批V:十四轮审计修复·ImportCoord 进程级导入协调器(2026-12-04,
   十四轮=批U 七项中五项正式关闭(scheme/来源/dirty/魔数/取消异常),
   剩 SWX-08/09(P2)+SWX-10(P3) 全在导入生命周期并发交接边界,无

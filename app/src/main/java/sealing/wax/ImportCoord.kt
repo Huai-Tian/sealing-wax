@@ -13,32 +13,45 @@ package sealing.wax
 
 import java.io.File
 import java.io.InputStream
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
-/** 进程级导入协调器(十四轮批V SWX-08/09/10):ACTION_VIEW 与 SAF
- *  收件共用同一把互斥锁、同一个活动流登记与同一个在途快照登记。
+/** 进程级导入状态机(十五轮批W 结构性收敛,所有者裁决"不头痛医头"):
+ *  输入流、快照、交付会话在每一阶段的唯一且可验证所有者都在这里。
+ *  **IO 纪律(十五轮 SWX-11,P1)**:copyIn 整体 withContext(Dispatchers.
+ *  IO)——锁等待、开流、复制、写盘全部离开主线程;两个调用入口
+ *  (ACTION_VIEW 的 importScope=Main / SAF 的 rememberCoroutineScope)
+ *  在主线程只会挂起等待(可取消),onNewIntent 与 supersede 随时可
+ *  执行,取消接管在慢速 provider 下依然即时。此前复制跑主线程,
+ *  主线程卡在 read() 时取消机制根本没机会执行,协调器全部设计在
+ *  最需要它的时刻失效。
  *  快照本身的历史理由(五轮 SWX-AUDIT-09):provider 对同一 URI 的
  *  多次打开可能返回不同内容(云桥接/同步竞态),hash/元数据/解密
- *  三次读取必须同源——首次打开即整流复制进应用私有快照,后续
- *  inspect/peek/decrypt 全部读快照。
- *  批V 结构裁决:①审计对"join 链可被中间取消断开"(SWX-08)的
- *  批评由 Mutex 结构封死——锁等待是可取消挂起点,被取代任务立即
- *  退出不复制;持锁任务不退出,任何新任务都进不了复制段,A/B/C
- *  任意连发时"同时刻至多一个复制任务"是结构保证;②临时文件在
- *  createTempFile 瞬间登记进 inFlightSnap(SWX-09),复制成功返回
- *  时不清登记——调用方拿到返回值并完成赋值后显式 claim 移交
- *  所有权;任何挂起点被取消产生的"复制完成却无人接收"交接窗口
- *  孤儿,都留在登记表内,由下次 copyIn 锁内开头回收(串行保证
- *  回收时无并发持有者);③finally 清理带所有权检查(=== 比对),
- *  旧任务退出不误清新任务的登记(审计 SWX-08 第二点)。
- *  纯 Kotlin 不依赖 Android:A/B/C 连发、阻塞流取消、所有权误清、
- *  交接孤儿回收等场景可 JVM 确定性直测(ImportCoordTest)。
- *  极端挂账(close 无效的 provider 流):单任务卡锁,后续任务在
- *  锁上可取消退出——不变量为"无并行复制、无文件堆积",滞留半
- *  成品由进程重启清扫(clearDecryptStaging)兜底,入册台账。 */
+ *  三次读取必须同源——首次打开即整流复制进应用私有快照。
+ *  **流所有权(十五轮 SWX-12)**:调用方不再传裸流——copyIn 收
+ *  "开流回调",流在锁内 IO 内才打开,use 覆盖从此到复制完成的
+ *  全部路径;等锁被取消时开流回调零执行(无物可泄),创建临时
+ *  文件失败/输出流打开失败/复制异常/正常返回四路流必关(批V 的
+ *  四个缺口结构消除)。
+ *  **快照交接协议(批V 语义保留)**:createTempFile 瞬间登记进
+ *  lastSnap,成功返回不清(等调用方 claim 移交),挂起点被取消的
+ *  "复制完成却无人接收"交接窗口孤儿由下次 copyIn 锁内开头回收
+ *  (串行保证回收时无并发持有者);claim 与下次回收的竞争裁决为
+ *  单槽后到覆盖语义——与 ACTION_VIEW 既有语义对齐,被覆盖链
+ *  exists 检查响亮失败,入册。
+ *  **交付会话槽(十五轮 SWX-13)**:SAF 收件与 ACTION_VIEW 注入
+ *  两链共用的交付状态(快照/hash/尺寸/元数据名)由协调器单槽
+ *  持有,hash/peek 全部完成后原子开槽——系统文件选择器
+ *  (CreateDocument)打开期间旋转设备不再丢状态,回调跨重建读取;
+ *  ChatScreen 不再用 remember 持有交付状态。
+ *  纯 Kotlin 不依赖 Android:并发、取消、所有权、交接、交付槽
+ *  全场景 JVM 确定性直测(ImportCoordTest)。
+ *  极端挂账(close 无效的 provider 流):单任务卡锁,不变量为
+ *  "无并行复制、无文件堆积",滞留半成品由进程重启清扫兜底。 */
 object ImportCoord {
 
     /** 收件容器尺寸上限(三方审计三十三轮):用户主动选择的提供器
@@ -47,21 +60,37 @@ object ImportCoord {
      *  中止并删快照,防 cacheDir 无界增长耗尽存储。测试可注入小值 */
     private const val IMPORT_MAX_BYTES = 1L shl 30
 
+    /** 交付会话(十五轮批W SWX-13):pickTarget 回调跨 Activity
+     *  重建读取的全部状态;构造收敛到 openDeliver,外部只读 */
+    class DeliverSession internal constructor(
+        val file: File,
+        val hash: ByteArray,
+        val size: Long,
+        val name: String,
+    )
+
     /** 单任务串行互斥(十四轮 SWX-08):同一时刻至多一个任务在
      *  复制段内;锁等待可取消,被取代即退出 */
     private val mutex = Mutex()
 
     /** 当前活动输入流:新请求 supersede 主动 close,令阻塞 read
-     *  以异常解除(协程取消不打断阻塞 IO,close 才是解除手段,
-     *  十三轮批U SWX-01 语义迁入);清理带所有权检查 */
+     *  以异常解除(协程取消不打断阻塞 IO,close 才是解除手段);
+     *  清理带所有权检查(===input 比对,旧任务不误清新任务) */
     @Volatile
     private var activeStream: InputStream? = null
 
-    /** 在途快照登记(十四轮 SWX-09):创建瞬间登记,成功返回不清
-     *  (等 claim),取消/异常路径函数内删;交接窗口孤儿由下次
-     *  copyIn 开头回收 */
+    /** 在途快照登记(批V SWX-09):创建瞬间登记,成功返回不清(等
+     *  claim),取消/异常路径函数内删;交接窗口孤儿由下次回收 */
     @Volatile
-    private var inFlightSnap: File? = null
+    private var lastSnap: File? = null
+
+    /** 交付会话槽(批W SWX-13):唯一所有者=协调器,跨重建存续;
+     *  生命周期:openDeliver(原子开槽,后到覆盖)→ pickTarget 回调
+     *  读取 → closeDeliver(交付收尾)或 cancelDeliver(取消,连快照
+     *  一并删除) */
+    @Volatile
+    var deliver: DeliverSession? = null
+        private set
 
     /** 新请求接管(调用方在取消旧任务后调用):close 当前活动流,
      *  令旧任务的阻塞 read 立即解除,随后旧任务走异常清理退出。
@@ -71,66 +100,89 @@ object ImportCoord {
         activeStream = null
     }
 
-    /** 锁内单槽串行复制:交接孤儿回收→登记流→复制(取消检查在
-     *  每轮 read 返回后生效)→半成品异常即删。返回后调用方必须
-     *  完成赋值并 claim;成功移交前文件始终在登记表内。
-     *  maxBytes 参数供 JVM 测试注入小值触发超限路径 */
+    /** 交付会话原子开槽(hash/peek 全部完成后调用):后到覆盖——
+     *  槽被上一轮占用时先删旧快照再写(单槽语义) */
+    fun openDeliver(file: File, hash: ByteArray, size: Long, name: String) {
+        deliver?.let { it.file.delete() }
+        deliver = DeliverSession(file, hash, size, name)
+    }
+
+    /** 交付收尾(成功/失败/取消三路统一):清槽;快照文件删除归
+     *  交付协程 finally(槽不做删除,避免双删竞争) */
+    fun closeDeliver() {
+        deliver = null
+    }
+
+    /** 取消交付(pickTarget 用户取消选择):清槽并删快照,
+     *  旋转重建后同样可达(批W SWX-13 修复点) */
+    fun cancelDeliver() {
+        deliver?.let { it.file.delete() }
+        deliver = null
+    }
+
+    /** 锁内单槽串行复制(十五轮批W:全链 IO+开流回调化):交接孤儿
+     *  回收→锁内开流→登记流→复制(取消检查每轮 read 返回后生效)
+     *  →半成品异常即删→返回后调用方完成赋值并 claim。
+     *  open 回调在锁内 IO 内执行——等锁被取消时零调用,流的生命
+     *  周期完全由 use 收口;maxBytes 参数供 JVM 测试注入小值 */
     suspend fun copyIn(
-        input: InputStream,
+        open: () -> InputStream,
         tmpDir: File,
         maxBytes: Long = IMPORT_MAX_BYTES,
-    ): File = mutex.withLock {
-        /* 上次任务的交接窗口孤儿(返回后赋值前被取消):串行保证
-         *  此刻无并发持有者,直接回收 */
-        inFlightSnap?.let { it.delete() }
-        inFlightSnap = null
-        activeStream = input
-        try {
-            val f = File.createTempFile("swxin", ".tmp", tmpDir)
-            inFlightSnap = f
-            try {
-                f.outputStream().use { o ->
-                    input.use { i ->
-                        var total = 0L
-                        val buf = ByteArray(1 shl 16)
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val n = i.read(buf)
-                            if (n < 0) break
-                            /* 零返回防御(三方审计四十二轮):契约外
-                             *  provider 反复返 0 令循环空转;退回单
-                             *  字节读取消歧义 */
-                            if (n == 0) {
-                                val one = i.read()
-                                if (one < 0) break
-                                o.write(one)
-                                if (++total > maxBytes) {
-                                    error("SWX_E_LEN")    /* 超限中止(三十三轮) */
+    ): File = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            /* 上次任务的交接窗口孤儿(返回后赋值前被取消):串行
+             *  保证此刻无并发持有者,直接回收 */
+            lastSnap?.let { it.delete() }
+            lastSnap = null
+            open().use { i ->
+                activeStream = i
+                try {
+                    val f = File.createTempFile("swxin", ".tmp", tmpDir)
+                    lastSnap = f
+                    try {
+                        f.outputStream().use { o ->
+                            var total = 0L
+                            val buf = ByteArray(1 shl 16)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val n = i.read(buf)
+                                if (n < 0) break
+                                /* 零返回防御(三方审计四十二轮):契约外
+                                 *  provider 反复返 0 令循环空转;退回
+                                 *  单字节读取消歧义 */
+                                if (n == 0) {
+                                    val one = i.read()
+                                    if (one < 0) break
+                                    o.write(one)
+                                    if (++total > maxBytes) {
+                                        error("SWX_E_LEN")    /* 超限(三十三轮) */
+                                    }
+                                    continue
                                 }
-                                continue
+                                total += n
+                                if (total > maxBytes) {
+                                    error("SWX_E_LEN")    /* 超限(三十三轮) */
+                                }
+                                o.write(buf, 0, n)
                             }
-                            total += n
-                            if (total > maxBytes) {
-                                error("SWX_E_LEN")    /* 超限中止(三十三轮) */
-                            }
-                            o.write(buf, 0, n)
                         }
+                    } catch (e: Exception) {
+                        f.delete()
+                        if (lastSnap === f) lastSnap = null
+                        throw e
                     }
+                    f
+                } finally {
+                    if (activeStream === i) activeStream = null
                 }
-            } catch (e: Exception) {
-                f.delete()
-                if (inFlightSnap === f) inFlightSnap = null
-                throw e
             }
-            f
-        } finally {
-            if (activeStream === input) activeStream = null
         }
     }
 
     /** 调用方成功接收(返回值已赋给局部)后移交所有权:清在途登记;
      *  claim 前在挂起点被取消的文件由下次 copyIn 回收 */
     fun claim(f: File) {
-        if (inFlightSnap === f) inFlightSnap = null
+        if (lastSnap === f) lastSnap = null
     }
 }

@@ -144,9 +144,6 @@ fun ChatScreen(
     var saveDialog by remember { mutableStateOf(false) }
     var saveNowOpen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf<String?>(null) }
-    var pendingSwx by remember { mutableStateOf<File?>(null) }
-    var swxHash by remember { mutableStateOf<ByteArray?>(null) }
-    var swxSize by remember { mutableStateOf<Long?>(null) }
     var limitNotified by remember { mutableStateOf(false) }
 
     val sas = SessionManager.sas
@@ -293,10 +290,14 @@ fun ChatScreen(
     val pickTarget = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
-        val src = pendingSwx
-        val hash = swxHash
-        val size = swxSize
-        if (uri != null && src != null && hash != null && size != null) scope.launch {
+        /* 交付会话读槽(批W SWX-13):状态由协调器进程级持有,系统
+         *  选择器打开期间旋转不再丢——旧 remember 三元组在此读
+         *  null 导致快照滞留/空目标不清理的路径结构性消除 */
+        val session = ImportCoord.deliver
+        if (uri != null && session != null) scope.launch {
+            val src = session.file
+            val hash = session.hash
+            val size = session.size
             /* 事务状态(三方审计四十六轮发现二):交付完成(目标写毕+
              * 账本提交)后,失败/取消回程都不得再按失败清理用户目标 */
             var delivered = false
@@ -355,9 +356,6 @@ fun ChatScreen(
                     }
                 }
                 deliver.bubble?.let { SessionManager.messages.add(it) }
-                pendingSwx = null
-                swxHash = null
-                swxSize = null
                 busy = null
                 Toast.makeText(
                     context, context.getString(R.string.decrypted_exported), Toast.LENGTH_SHORT,
@@ -386,15 +384,18 @@ fun ChatScreen(
                     Toast.LENGTH_LONG,
                 ).show()
             } finally {
+                /* 交付收尾三路统一(批W):快照删除+槽清空 */
                 src.delete()
+                ImportCoord.closeDeliver()
             }
         } else {
-            /* 取消目标选择(SWX-REC-03):立即清理私有快照,不留滞留件;
-             * hash/尺寸状态一并复位 */
-            src?.delete()
-            pendingSwx = null
-            swxHash = null
-            swxSize = null
+            /* 取消目标选择(SWX-REC-03):清槽删快照,旋转重建后同样
+             *  可达;槽缺失而 uri 非空=防御分支——清理已创建的空
+             *  目标,不给用户留半成品(批W SWX-13) */
+            if (uri != null) {
+                runCatching { context.contentResolver.delete(uri, null, null) }
+            }
+            ImportCoord.cancelDeliver()
         }
     }
 
@@ -410,44 +411,39 @@ fun ChatScreen(
             var snap: File? = null
             try {
                 busy = context.getString(R.string.busy_reading_name)
-                /* SAF 收件与 ACTION_VIEW 同一套导入协调(批V SWX-09):
-                 *  同锁串行+活动流登记(阻塞 read 可被 close 解除)
-                 *  +在途快照登记(交接窗口孤儿必被下次回收) */
-                val input = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)!!
-                }
-                val s = ImportCoord.copyIn(input, context.cacheDir)
+                /* SAF 收件与 ACTION_VIEW 同一套导入状态机(批V
+                 *  SWX-09 起同锁串行;批W SWX-11/12):复制全链
+                 *  IO,开流回调锁内执行,流生命周期由协调器 use
+                 *  收口 */
+                val s = ImportCoord.copyIn(
+                    open = { context.contentResolver.openInputStream(uri)!! },
+                    tmpDir = context.cacheDir,
+                )
                 ImportCoord.claim(s)
                 snap = s
                 val hash = withContext(Dispatchers.IO) {
                     s.inputStream().use { SessionManager.inspectSwx(it) }
                 }
-                swxHash = hash
-                pendingSwx = snap
                 /* peekSwxMeta 触碰 handle 的 throwaway 导入,走会话串行
                  * 调度器(AUDIT-37);copyIn/inspect 不碰 handle,
                  * 留通用 IO */
                 val meta = withContext(SessionManager.sessionDispatcher) {
                     s.inputStream().use { SessionManager.peekSwxMeta(it) }
                 }
-                swxSize = meta.size
+                /* 交付会话原子开槽(批W SWX-13):hash/peek 全部
+                 *  完成后一次写槽,跨旋转存续;SAF 与注入两链共用 */
+                ImportCoord.openDeliver(s, hash, meta.size, meta.name)
                 busy = null
                 pickTarget.launch(meta.name)
             } catch (e: CancellationException) {
-                /* 取消不是错误(十三轮批U SWX-07):清理半成品,
-                 *  协程规范静默重抛,不弹"读取失败" */
+                /* 取消不是错误(批U SWX-07):清理半成品,静默重抛;
+                 *  开槽失败路径槽未写,无槽可清 */
                 busy = null
                 snap?.delete()
-                pendingSwx = null
-                swxHash = null
-                swxSize = null
                 throw e
             } catch (e: Exception) {
                 busy = null
                 snap?.delete()
-                pendingSwx = null
-                swxHash = null
-                swxSize = null
                 Toast.makeText(
                     context,
                     SessionManager.stableError(context.getString(R.string.err_read_failed), e),
@@ -493,14 +489,13 @@ fun ChatScreen(
             val hash = withContext(Dispatchers.IO) {
                 f.inputStream().use { SessionManager.inspectSwx(it) }
             }
-            swxHash = hash
-            pendingSwx = f
             /* peekSwxMeta 触碰 handle 的 throwaway 导入,走会话串行
              *  调度器(AUDIT-37),与 SAF 收件同款 */
             val meta = withContext(SessionManager.sessionDispatcher) {
                 f.inputStream().use { SessionManager.peekSwxMeta(it) }
             }
-            swxSize = meta.size
+            /* 交付会话原子开槽(批W SWX-13):hash/peek 完成后一次写槽 */
+            ImportCoord.openDeliver(f, hash, meta.size, meta.name)
             busy = null
             pickTarget.launch(meta.name)
         } catch (e: CancellationException) {
@@ -508,16 +503,10 @@ fun ChatScreen(
              *  不弹"读取失败" */
             busy = null
             f.delete()
-            pendingSwx = null
-            swxHash = null
-            swxSize = null
             throw e
         } catch (e: Exception) {
             busy = null
             f.delete()
-            pendingSwx = null
-            swxHash = null
-            swxSize = null
             Toast.makeText(
                 context,
                 SessionManager.stableError(context.getString(R.string.err_read_failed), e),
