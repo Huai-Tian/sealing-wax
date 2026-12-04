@@ -11,6 +11,7 @@
  */
 package sealing.wax
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
@@ -40,16 +41,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import java.io.File
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sealing.wax.store.Persistence
 import sealing.wax.ui.ChatScreen
+import sealing.wax.ui.DecryptPickScreen
 import sealing.wax.ui.HomeScreen
 import sealing.wax.ui.JoinSessionScreen
 import sealing.wax.ui.NewSessionScreen
@@ -69,6 +73,8 @@ private sealed interface Dest {
     data object Settings : Dest
     /* 公共会话运营屏(§5):打开即武装,返回即焚毁 */
     data class Public(val id: String, val name: String) : Dest
+    /* 选会话解密页(批S):file = ACTION_VIEW 暂存快照绝对路径 */
+    data class DecryptPick(val file: String) : Dest
 }
 
 /** dest 的 Bundle 序列化(真机反馈修复 2026-12):横竖屏切换 = Activity
@@ -88,6 +94,7 @@ private val DestSaver: androidx.compose.runtime.saveable.Saver<Dest, Any> =
                 Dest.OpenSource -> "oss"
                 Dest.Settings -> "set"
                 is Dest.Public -> listOf("pub", d.id, d.name)
+                is Dest.DecryptPick -> listOf("dpk", d.file)
             }
         },
         restore = { v ->
@@ -98,9 +105,15 @@ private val DestSaver: androidx.compose.runtime.saveable.Saver<Dest, Any> =
                 "chat" -> Dest.Chat
                 "oss" -> Dest.OpenSource
                 "set" -> Dest.Settings
-                else -> (v as? List<*>)?.takeIf { l ->
-                    l.size == 3 && l[0] == "pub"
-                }?.let { Dest.Public(it[1] as String, it[2] as String) }
+                else -> (v as? List<*>)?.let { l ->
+                    when {
+                        l.size == 3 && l[0] == "pub" ->
+                            Dest.Public(l[1] as String, l[2] as String)
+                        l.size == 2 && l[0] == "dpk" ->
+                            Dest.DecryptPick(l[1] as String)
+                        else -> null
+                    }
+                }
             }
         },
     )
@@ -119,6 +132,65 @@ private fun navDepth(d: Dest): Int = when (d) {
 private const val NAV_TRANSITION_MS = 300
 
 class MainActivity : ComponentActivity() {
+
+    /** ACTION_VIEW 暂存快照路径(批S):外部"其他应用打开"复制进
+     *  cache/swxin*.tmp 后置位,App 观察并导航 DecryptPick;进程死
+     *  亡由启动清扫兜底(clearDecryptStaging),恢复的 DecryptPick
+     *  指向缺失文件时注入流程响亮报错自愈 */
+    var pendingViewFile by mutableStateOf<String?>(null)
+        private set
+
+    /** App 侧消费导航信号(批S):触发态清零,路径权威移交 Dest */
+    fun consumePendingView() {
+        pendingViewFile = null
+    }
+
+    /** ACTION_VIEW 接收(批S,所有者裁决全类型匹配):content URI 复制
+     *  进私有快照(snapshotSwx 随机名防路径逃逸既有语义)+ 魔数预检
+     *  (SWX1,零句柄)——非火漆文件响亮提示并删暂存;成功置位待选
+     *  会话状态。密钥不经 intent,产物只写用户手选 SAF 目标 */
+    private fun handleViewIntent(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (intent.action != Intent.ACTION_VIEW) return
+        /* 旧待选快照先删(单槽语义:后到覆盖) */
+        pendingViewFile?.let { File(it).delete() }
+        pendingViewFile = null
+        lifecycleScope.launch {
+            try {
+                val snap = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.use { i ->
+                        SessionManager.snapshotSwx(applicationContext, i)
+                    } ?: error("SWX_E_META")
+                }
+                /* 魔数预检:首 4B 非 SWX1 = 不是火漆容器,响亮拒绝零残留 */
+                val magic = ByteArray(4)
+                val n = withContext(Dispatchers.IO) {
+                    snap.inputStream().use { it.read(magic) }
+                }
+                if (n != 4 || !magic.contentEquals("SWX1".toByteArray())) {
+                    snap.delete()
+                    Toast.makeText(
+                        applicationContext, getString(R.string.err_not_swx),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return@launch
+                }
+                pendingViewFile = snap.absolutePath
+            } catch (e: Exception) {
+                Toast.makeText(
+                    applicationContext,
+                    SessionManager.stableError(getString(R.string.err_read_failed), e),
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        /* singleTask 下已运行实例经此接收后续 VIEW intent */
+        handleViewIntent(intent)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -157,6 +229,9 @@ class MainActivity : ComponentActivity() {
          *  不可能存在(合项目主线程串行哲学,openSaved/listSessions
          *  同款先例;量级=几十目录 listFiles+exists,毫秒级) */
         Persistence.clearOrphanSessions(applicationContext)
+
+        /* ACTION_VIEW 冷启动入口(批S):暂存+预检后进选会话页 */
+        handleViewIntent(intent)
 
         setContent {
             SealingWaxTheme {
@@ -198,6 +273,19 @@ private fun App() {
      * LaunchedEffect 自动重读;列表数据本就该刷新(后台可能已同步
      * 或改名),恢复旧快照没有意义 */
     var listState by remember { mutableStateOf<SessionListState>(SessionListState.Loading) }
+    /* Chat 注入暂存(批S):DecryptPick 选定会话后随 dest=Chat 传入,
+     * ChatScreen 消费(注入解密发起)后回调清除,避免重组重复触发 */
+    var chatInject by rememberSaveable { mutableStateOf<String?>(null) }
+
+    /* ACTION_VIEW 暂存就绪(批S):导航进选会话页;路径权威在 Dest 里,
+     * activity 态仅作触发信号,导航后即清 */
+    val activity = context as? MainActivity
+    LaunchedEffect(activity?.pendingViewFile) {
+        activity?.pendingViewFile?.let { f ->
+            activity.consumePendingView()
+            dest = Dest.DecryptPick(f)
+        }
+    }
 
     /* 读取是一个显式状态机,空列表只在 Ready 里有意义——"还在加载"与
      * "读不出来"不再伪装成"没有会话"(真机反馈 2026-11 的结构性修复)。
@@ -495,6 +583,71 @@ private fun App() {
             )
         }
 
+        is Dest.DecryptPick -> {
+            val pick = d as Dest.DecryptPick
+            /* 返回 = 弃单:删暂存快照零残留,回首页 */
+            BackHandler {
+                File(pick.file).delete()
+                goHome()
+            }
+            /* "当前会话"=正在对话(handle 非 0 且非配对/武装态),
+             * 无论是否保存;已保存的当前会话由下方列表剔除同 id 项 */
+            val hasCurrent =
+                SessionManager.handle != 0L && !SessionManager.pairing
+            val curSavedId = SessionManager.saved?.id
+            /* 列表:全部已保存普通会话(公共门不列:只有种子与暗号,
+             * 没有会话密钥,无法解密——所有者裁决 2026-12-04);
+             * 当前已保存会话的重复项剔除(置顶项代表它) */
+            val savedSessions =
+                (listState as? SessionListState.Ready)?.sessions
+                    ?.filterNot { it.id == curSavedId }
+                    ?: emptyList()
+            val curTitle = SessionManager.saved?.name
+                ?: context.getString(R.string.unnamed_session)
+            DecryptPickScreen(
+                sessions = savedSessions,
+                hasCurrent = hasCurrent,
+                currentTitle = curTitle,
+                onPickCurrent = {
+                    chatTitle = curTitle
+                    chatSaved = SessionManager.saved != null
+                    chatInject = pick.file
+                    dest = Dest.Chat
+                },
+                onPick = { s ->
+                    /* 与首页打开会话同款队列语义;随后注入解密 */
+                    scope.launch {
+                        val opened = runCatching {
+                            withContext(SessionManager.sessionDispatcher) {
+                                SessionManager.openSaved(context, s.id)
+                            }
+                        }
+                        opened
+                            .onSuccess {
+                                chatTitle = SessionManager.saved?.name
+                                    ?: context.getString(R.string.chat_default_title)
+                                chatSaved = true
+                                chatInject = pick.file
+                                dest = Dest.Chat
+                            }
+                            .onFailure {
+                                Toast.makeText(
+                                    context,
+                                    SessionManager.stableError(
+                                        context.getString(R.string.err_open_failed), it,
+                                    ),
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                    }
+                },
+                onBack = {
+                    File(pick.file).delete()
+                    goHome()
+                },
+            )
+        }
+
         Dest.Chat -> {
             /* 进程被杀后恢复(非旋转):saveable 恢复的 dest 指向已随旧
              * 进程消失的会话(handle=0),不组合 ChatScreen,回 Home
@@ -509,6 +662,10 @@ private fun App() {
             ChatScreen(
                 title = chatTitle,
                 isSaved = chatSaved,
+                /* ACTION_VIEW 注入解密(批S):DecryptPick 选定会话后
+                 * 传入暂存快照路径,消费后回调清除 */
+                injectSwx = chatInject,
+                onInjectDone = { chatInject = null },
                 onRenameTitle = { name ->
                     /* 改名走会话串行调度器(十七轮 AUDIT-44):renameCurrent
                      *  内含 syncNow(读 native 计数器+写信封),主线程直调与

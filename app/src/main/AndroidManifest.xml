@@ -22,12 +22,24 @@
             android:name=".MainActivity"
             android:exported="true"
             android:label="@string/app_name"
+            android:launchMode="singleTask"
             android:theme="@style/Theme.SealingWax"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- 系统文件管理器/IM 的"其他应用打开"入口(批S,所有者裁决
+                 2026-12-04):加密文件可能被发送方改成任意名称与类型,
+                 只能全类型匹配(mimeType */*),用户手动选火漆;入口只
+                 收 content URI 并复制进私有暂存,密钥不经 intent -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
 

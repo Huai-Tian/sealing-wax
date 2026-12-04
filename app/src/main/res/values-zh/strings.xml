@@ -117,6 +117,11 @@
     <!-- components -->
     <string name="qr_sas_cd">SAS 二维码</string>
     <string name="rename_title">重命名会话</string>
+    <!-- 批S:ACTION_VIEW 选会话解密页 -->
+    <string name="pick_decrypt_title">选择会话解密</string>
+    <string name="pick_current_session">当前会话:%1$s</string>
+    <string name="pick_empty">还没有可用的会话,请先配对或打开一个会话。</string>
+    <string name="err_not_swx">这不是火漆加密文件</string>
 
     <!-- errors (stable-code display, §9: localized prefix + SWX_E_* code;
          internal exception details go to logs, never on screen) -->

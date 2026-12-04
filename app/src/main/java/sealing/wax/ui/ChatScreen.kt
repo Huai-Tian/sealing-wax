@@ -121,6 +121,11 @@ fun ChatScreen(
     title: String,
     isSaved: Boolean,
     onExit: () -> Unit,
+    /** ACTION_VIEW 注入解密(批S):DecryptPick 选定会话后传入暂存
+     *  快照路径,复用收件 pass1 的 inspect+peek+目标选择流程;消费
+     *  (含失败)后回调清除,避免重组重复发起 */
+    injectSwx: String? = null,
+    onInjectDone: () -> Unit = {},
     onRenameTitle: ((String) -> Unit)? = null,
     /** 未保存会话点顶栏标题 → 命名并立即保存后回调(第九批):
      *  宿主借此翻转 title/isSaved,此后点题走改名 */
@@ -453,6 +458,50 @@ fun ChatScreen(
 
     /* system back follows the same save-or-discard flow (§5) */
     androidx.activity.compose.BackHandler { doExit() }
+
+    /* ACTION_VIEW 注入解密(批S):暂存快照(已在 MainActivity 复制+魔数
+     *  预检)走收件 pass1 的后半段——hash/元数据/目标选择与 SAF 收件
+     *  完全同链;失败或文件缺失响亮报错并清理。消费即回调清除,一次
+     *  性;进程死亡恢复的悬空路径由 exists 兜底自愈(启动清扫已删) */
+    LaunchedEffect(injectSwx) {
+        val path = injectSwx ?: return@LaunchedEffect
+        onInjectDone()
+        val f = java.io.File(path)
+        if (!f.exists()) {
+            Toast.makeText(
+                context, context.getString(R.string.err_read_failed),
+                Toast.LENGTH_LONG,
+            ).show()
+            return@LaunchedEffect
+        }
+        try {
+            busy = context.getString(R.string.busy_reading_name)
+            val hash = withContext(Dispatchers.IO) {
+                f.inputStream().use { SessionManager.inspectSwx(it) }
+            }
+            swxHash = hash
+            pendingSwx = f
+            /* peekSwxMeta 触碰 handle 的 throwaway 导入,走会话串行
+             *  调度器(AUDIT-37),与 SAF 收件同款 */
+            val meta = withContext(SessionManager.sessionDispatcher) {
+                f.inputStream().use { SessionManager.peekSwxMeta(it) }
+            }
+            swxSize = meta.size
+            busy = null
+            pickTarget.launch(meta.name)
+        } catch (e: Exception) {
+            busy = null
+            f.delete()
+            pendingSwx = null
+            swxHash = null
+            swxSize = null
+            Toast.makeText(
+                context,
+                SessionManager.stableError(context.getString(R.string.err_read_failed), e),
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
 
     Scaffold(
         topBar = {

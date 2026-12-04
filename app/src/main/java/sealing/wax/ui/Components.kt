@@ -134,7 +134,9 @@ fun QrCode(content: String, size: Int = 220, modifier: Modifier = Modifier) {
     }
 }
 
-/** Wire-code card: monospace body + optional trailing copy button. */
+/** Wire-code card: monospace body + optional trailing copy button.
+ *  码区固定 4 行高(批S,2026-12-04 所有者裁决):长外衣(俄文邀请码等)
+ *  纵向滚动查看,不再撑开界面;短码不满 4 行按内容自适应,观感不变 */
 @Composable
 fun CodeCard(
     title: String,
@@ -162,10 +164,15 @@ fun CodeCard(
                 fontFamily = FontFamily.Monospace,
                 fontSize = 13.sp,
                 lineHeight = 20.sp,
-                modifier = Modifier.background(
-                    MaterialTheme.colorScheme.surface,
-                    RoundedCornerShape(8.dp),
-                ).padding(10.dp).fillMaxWidth(),
+                modifier = Modifier
+                    .background(
+                        MaterialTheme.colorScheme.surface,
+                        RoundedCornerShape(8.dp),
+                    )
+                    .heightIn(max = 80.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(10.dp)
+                    .fillMaxWidth(),
             )
         }
     }

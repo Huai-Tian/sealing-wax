@@ -121,6 +121,11 @@
     <!-- components -->
     <string name="qr_sas_cd">SAS QR code</string>
     <string name="rename_title">Rename session</string>
+    <!-- 批S:ACTION_VIEW 选会话解密页 -->
+    <string name="pick_decrypt_title">Decrypt with a session</string>
+    <string name="pick_current_session">Current session: %1$s</string>
+    <string name="pick_empty">No sessions available. Pair or open a session first.</string>
+    <string name="err_not_swx">This is not a Sealing Wax encrypted file</string>
 
     <!-- errors (stable-code display, §9: localized prefix + SWX_E_* code;
          internal exception details go to logs, never on screen) -->
