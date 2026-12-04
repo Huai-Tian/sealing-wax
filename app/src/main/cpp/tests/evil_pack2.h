@@ -254,4 +254,114 @@ static uint8_t *make_evil_alt(size_t *out_len)
     return b;
 }
 
+/* 恶意语言包构造器 IV(批GG 二十五轮,双槽 LRU 的穿透对照):三前缀
+ * x/y/z 各 9997 个 4B 延伸词(V 满配 30000)。轮换周期 3 > 槽位数 2,
+ * "xyz"交替输入每 token 双槽恒 miss 全量重建——证明双槽不是无限防
+ * 线,4M 计算预算在此兜底:每重建扣 ~9998 词,~400 token 触顶响亮
+ * SWX_E_LEN。字典序:3B 词(域[33,113])<'x'+w<'y'+w<'z'+w(首字
+ * 节 120<121<122,组内 w_k 递增)✓;三前缀共享同一 t 序列(组间互
+ * 异不要求,组内有序即可)。 */
+static uint8_t *make_evil_multi3(size_t *out_len)
+{
+    const uint32_t V = 30000;       /* V_MAX 满配 */
+    const uint32_t NW3 = 6;         /* 3B 填充词(t=0..5) */
+    const uint32_t NEXT = 9997;    /* 每前缀延伸词数 */
+    const uint32_t IX = 6;          /* 'x' id */
+    const uint32_t IY = IX + 1 + NEXT;      /* 10004 */
+    const uint32_t IZ = IY + 1 + NEXT;      /* 20002 */
+    const uint32_t SU = 0x400000;
+    const uint32_t PER = SU / V;            /* 139 */
+    const uint32_t W0 = SU - PER * (V - 1); /* 25443,余量归词 0 */
+    const size_t blob_len = (size_t) NW3 * 3 + 3 + 3u * NEXT * 4;
+    const size_t total = 24 + (size_t) V + 4u * ((size_t) V + 1) +
+                         blob_len + 8u * (size_t) V + 17u + 4 + 10 + 16;
+    uint8_t *b = (uint8_t *) calloc(total, 1);
+    uint32_t wl_off, woff_off, uni_off, cgrp_off, mf_off;
+    uint32_t i, off_acc;
+    uint8_t *blob;
+
+    if (b == NULL) {
+        return NULL;
+    }
+    memcpy(b, "SWXP", 4);
+    b[4] = 3;
+    b[5] = 0;
+    b[6] = 0x06; b[7] = 0;                  /* id 低字节 6(evil3) */
+    b[8] = (uint8_t) (V & 0xFF); b[9] = (uint8_t) (V >> 8);
+    ep2_wr32(b + 10, SU);
+    b[14] = 8;
+    b[15] = 32;
+    ep2_wr32(b + 16, 1);
+    {
+        uint16_t hh = 500, hw = 500;
+        memcpy(b + 20, &hh, 2);
+        memcpy(b + 22, &hw, 2);
+    }
+
+    wl_off = 24;
+    woff_off = wl_off + (uint32_t) V;
+    blob = b + woff_off + 4u * ((size_t) V + 1);
+    off_acc = 0;
+    for (i = 0; i < V; i++) {
+        uint8_t *w = blob + off_acc;
+        uint32_t wl;
+        if (i < NW3) {
+            uint32_t t = i;
+            w[0] = (uint8_t) (33 + t / (81u * 81u));
+            t %= 81u * 81u;
+            w[1] = (uint8_t) (33 + t / 81u);
+            w[2] = (uint8_t) (33 + t % 81u);
+            wl = 3;
+        } else if (i == IX || i == IY || i == IZ) {
+            w[0] = (uint8_t) (i == IX ? 'x' : (i == IY ? 'y' : 'z'));
+            wl = 1;
+        } else {
+            /* 延伸词 p+w_k:w_k = 3B 编码 t=k(0..9996,组内递增) */
+            uint32_t base = (i < IY) ? IX : ((i < IZ) ? IY : IZ);
+            uint32_t k = i - base - 1;
+            uint32_t t = k;
+            w[0] = (uint8_t) (i < IY ? 'x' : (i < IZ ? 'y' : 'z'));
+            w[1] = (uint8_t) (33 + t / (81u * 81u));
+            t %= 81u * 81u;
+            w[2] = (uint8_t) (33 + t / 81u);
+            w[3] = (uint8_t) (33 + t % 81u);
+            wl = 4;
+        }
+        b[wl_off + i] = (uint8_t) wl;
+        ep2_wr32(b + woff_off + 4u * i, off_acc);
+        off_acc += wl;
+    }
+    ep2_wr32(b + woff_off + 4u * V, (uint32_t) blob_len);
+    if (off_acc != (uint32_t) blob_len) {
+        free(b);
+        return NULL;
+    }
+
+    uni_off = woff_off + 4u * ((size_t) V + 1) + (uint32_t) blob_len;
+    for (i = 0; i < V; i++) {
+        uint32_t v = (i == 0) ? W0 : PER;
+        ep2_wr32(b + uni_off + 4u * i, v);
+        ep2_wr32(b + uni_off + 4u * (V + i), v);
+    }
+
+    cgrp_off = uni_off + 8u * (size_t) V;
+    {
+        uint32_t cid = V, sb = 0x10000;
+        uint16_t e[4] = { 0, 0x8000, (uint16_t) IX, 0x8000 };
+        memcpy(b + cgrp_off, &cid, 4);
+        b[cgrp_off + 4] = 2;
+        memcpy(b + cgrp_off + 5, &sb, 4);
+        memcpy(b + cgrp_off + 9, e, 8);
+    }
+    mf_off = cgrp_off + 17;
+    {
+        uint32_t ml = 10;
+        memcpy(b + mf_off, &ml, 4);
+        memcpy(b + mf_off + 4, "pack=alt3 ", 10);
+    }
+    crypto_generichash(b + total - 16, 16, b, total - 16, NULL, 0);
+    *out_len = total;
+    return b;
+}
+
 #endif /* SWX_EVIL_PACK2_H */

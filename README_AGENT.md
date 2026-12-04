@@ -2238,6 +2238,49 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批GG:二十五轮审计修复·双槽 LRU+路由共享时限+加载三分
+  (2026-12-04,二十五轮=批FF 三项全部确认(double free 注入/交替预算/
+  reload 失败安全复测通过)+新 3 项:NEW-01 多包叠加预算绕过 P2 审计
+  8 包实测 9.929s/NEW-02 单包性能回归 P3(evilalt 1.2s>1s 阈值+预算
+  检查时序+8M/4M 注释不一致)/NEW-03 重载静默丢包 P3;审计核心判言
+  "安全预算必须覆盖完整的用户操作,而不能只覆盖某一个内部函数")**:
+  **GG-1 双槽 LRU(swx_disguise.c,NEW-02 结构根治)**:dsg_work 增 save
+  槽=dsg_ctx_snap 完整上下文快照(s1_n/s1_w/s1_b/s1_cum/sb/cap_s1/dis/
+  all/hole_mass/last_word/tot/seg_cum 十二字段+valid/prev);ctx_build 三
+  段:live 命中直接复用→save 命中 ctx_swap_slots(整快照交换升槽,指针
+  所有权随槽移动 O(1) 零构建)→双 miss ctx_demote_live(旧 save 先释
+  放,live 快照让渡移入 save,live 清零重建);失败路径不置位 cached 与
+  批DD 同纪律;work_free 双槽九数组释放。**evilalt 实测 0.606s→
+  0.005s**(20000 token 仅 2 次构建,x/z 交替恒命中,120 倍压降)。
+  **GG-2 预算预扣+注释统一(NEW-02 时序项)**:旧序先累计后检查允许
+  最后一次越限构建,改 `ctx_units+(hi-lo)>SWX_DSG_CTX_BUDGET` 先判
+  后扫(审计点名);BUDGET 定义注释补双槽语义并统一 4M 口径(旧注释
+  误写 8M);evilalt 断言随双槽生效改 SWX_E_FORMAT(预算不再触顶,xz
+  乱文由格式门正常拒绝——语义变化入册)。**GG-2b evil3 三前缀穿透
+  对照**:make_evil_multi3(evil_pack2.h,x/y/z 三前缀各 9997 延伸词
+  V=30000 满配,"xyz"轮换周期 3>槽位 2 恒 miss)——双槽不是无限防线
+  的活体证据:实测 **0.348s 于 ~400 次重建触顶 ret=SWX_E_LEN**,预算
+  兜底 k>=3 穿透(与审计"固定槽 LRU 仍可击穿,应同时考虑计算预算"
+  判言一致)。**GG-2c zh 真实包探针(test_evil_ctx+SWX_TEST_PACK)**:
+  采样 257 词统计每构建扫描量 **max=22 avg=1**——真实语种"数十词
+  级"与恶意 9998 的对照=4M 预算尺寸依据铁证,护栏断言 max<4000 防
+  未来构表工序引入病态前缀。**GG-3 Kotlin 路由共享 wall 时限(NEW-01
+  主修,LangPacks.ROUTE_WALL_NANOS=2s)**:审计判言的修复——native 4M
+  预算护单次调用,但 Kotlin 候选路由逐包试解各获一份(8 个重叠认领
+  包对 1003 字符输入累计 9.9s,sessionDispatcher 串行独占);修=deadline
+  在**循环外**共享(非每包重置),undressPair/openToken 两处同闸,试后
+  即查超时停试;权衡:合法大消息(100k 字符≈0.55s 审计机)容 3-4 候选,
+  攻击 8 包压到 ~2-3s 上限,UI 可感知但调度器不被钉死。**GG-4
+  LangPacks.load() 收录三分(NEW-03)**:格式拒/超限/配额门=确定性跳过
+  (注册表只含可用包,批G-2 纪律不变);瞬态 IO/OOM 异常**传播**(读
+  bytes 与 packLoad 双入口 try-catch:recyclePartial 回收已建句柄后
+  rethrow)——ensure() 保 packs=null 下次重试,reload() 保旧列表(批
+  FF-3 的先 load 后 free 结构天然承接),审计场景"重载期暂时性故障令
+  原有有效包静默消失"结构性关闭。**验证与交付**:host ctest 10/10
+  (test_disguise 含 evil1 0.000s/evil2 0.013s/evilalt 0.005s/evil3
+  0.348s 预算拒绝;test_evil_ctx 结构+双注入+zh 探针;fuzz 25.9s)+
+  gradle 全链绿(assembleDebug 3 ABI+JVM 66/66);patch 0130+git
+  archive zip。
 * **1.1.1 批FF:二十四轮审计修复·double free+计算预算+重载失败安全
   (2026-12-04,二十四轮=批EE 全部确认+新 2 P2+1 P3;审计核心判言"风
   险已从单次计算过慢转向生命周期/缓存失效/分配失败一致性")**:

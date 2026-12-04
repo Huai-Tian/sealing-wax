@@ -49,10 +49,12 @@
 #define SWX_DSG_SU_MAX     ((1u << 24) - (1u << 16))  /* 保证 r = range/tot >= 1 */
 #define SWX_DSG_SB_MAX     (1u << 23)  /* SB 上限; SB+SU ≤ 12.6M < 2^24 保 rc 不变式 */
 /* 上下文构建计算预算(批FF 二十四轮 SWX-AUDIT-NEW-02,交替前缀击穿
- * 单槽缓存的硬防线):每次 open/undress 调用累计扫描扩展词数,超限
- * 响亮 SWX_E_LEN——正常语种模型每构建扫描数十词,真实粘贴消息(词
- * 数远低于 UI 100k 上限)恒不触顶;恶意 7500 词前缀交替在 ~500 token
- * 即触顶(审计实测 10000 token 交替 22s 场景被打断在亚秒级) */
+ * 单槽缓存的硬防线;批GG 二十五轮再分两层):批GG-1 双槽 LRU
+ * (live+save 各存一份完整上下文,x/z 两前缀交替恒命中)先消化 k=2 交
+ * 替攻击;本预算兜底 k>=3 多前缀轮换穿透——每次 open/undress 调用
+ * 累计扫描扩展词数,批GG-2 改为预扣式(ctx_units+本次扫描量先判后
+ * 扫,不再执行最后一次越限构建),超限响亮 SWX_E_LEN。正常语种模型
+ * 每构建扫描数十词,真实粘贴消息恒不触顶 */
 #define SWX_DSG_CTX_BUDGET 4000000ULL
 struct swx_pack {
     uint8_t *buf;            /* 整包副本(自有) */
@@ -1089,6 +1091,25 @@ static int hset_clone(dsg_hset *dst, const dsg_hset *src)
 
 /* ---- 上下文模型(逐上下文惰性构建) ---- */
 
+/* LRU 备槽快照(批GG 二十五轮):live 上下文降级时指针所有权整体
+ * 移入;命中时逐字段交换升回 live——零构建零分配 */
+typedef struct {
+    int valid;
+    int32_t prev;
+    uint32_t s1_n;
+    uint16_t *s1_w;
+    uint32_t *s1_b;
+    uint64_t *s1_cum;
+    uint64_t sb;
+    uint32_t cap_s1;
+    dsg_hset dis;
+    dsg_hset all;
+    uint64_t hole_mass;
+    uint32_t last_word;
+    uint64_t tot;
+    uint64_t *seg_cum;
+} dsg_ctx_snap;
+
 typedef struct {
     const swx_pack *p;
     int32_t prev;
@@ -1117,9 +1138,14 @@ typedef struct {
     int cached;
     /* 计算预算累计(批FF 二十四轮 SWX-AUDIT-NEW-02):每次 ctx_build
      * 累计扫描的扩展词数(hi-lo),超 SWX_DSG_CTX_BUDGET 即拒——交替
-     * 前缀输入击穿单槽缓存时每 token 全量重建,预算是独立于缓存的
+     * 前缀输入击穿缓存时每 token 全量重建,预算是独立于缓存的
      * 硬防线;memset 归零=每次 open/undress 调用独立预算 */
     uint64_t ctx_units;
+    /* LRU 备槽(批GG 二十五轮 NEW-02):live 字段之外的第二份完整
+     * 上下文(指针所有权随槽移动,O(1) 换入换出)——双槽 LRU 令
+     * x,z,x,z 交替完全命中(单槽被交替击穿是审计实测 22s 的根);
+     * 更多前缀(k≥3)穿透双槽,由预算兜底(审计建议缓存+预算并设) */
+    dsg_ctx_snap save;
     /* open 侧: 贪心切分出的词 id 序列 */
     uint32_t *ids;
     size_t n_ids, cap_ids;
@@ -1164,6 +1190,17 @@ static void work_free(dsg_work *w)
     free(w->all.hi);
     free(w->all.cum);
     free(w->seg_cum);
+    /* 备槽(批GG):LRU 槽内的数组同样归 free */
+    free(w->save.s1_w);
+    free(w->save.s1_b);
+    free(w->save.s1_cum);
+    free(w->save.dis.lo);
+    free(w->save.dis.hi);
+    free(w->save.dis.cum);
+    free(w->save.all.lo);
+    free(w->save.all.hi);
+    free(w->save.all.cum);
+    free(w->save.seg_cum);
     free(w->ids);
 }
 
@@ -1190,6 +1227,96 @@ static int work_push_id(dsg_work *w, uint32_t id)
  * 的 u, 切分歧义出现。因此对每个延伸词 u 的余段 s, 禁用所有与 s 可
  * 比较的词: 以 s 为前缀的词是字典序连续区间 [lb(s), ub(s)), s 的真前
  * 缀且为词者是点洞。发送端禁用后, 接收端贪心切分恒等于原词序列。 */
+/* live 降级到 save 槽(批GG 二十五轮):旧 save(LRU victim)释放,
+ * live 的指针所有权整体移入 save,live 清零供重建——双 miss 时调用;
+ * live 无效(首建/失败后)只清 save */
+static void ctx_demote_live(dsg_work *w)
+{
+    free(w->save.s1_w);
+    free(w->save.s1_b);
+    free(w->save.s1_cum);
+    free(w->save.dis.lo);
+    free(w->save.dis.hi);
+    free(w->save.dis.cum);
+    free(w->save.all.lo);
+    free(w->save.all.hi);
+    free(w->save.all.cum);
+    free(w->save.seg_cum);
+    w->save.s1_w = NULL;
+    w->save.s1_b = NULL;
+    w->save.s1_cum = NULL;
+    memset(&w->save.dis, 0, sizeof w->save.dis);
+    memset(&w->save.all, 0, sizeof w->save.all);
+    w->save.seg_cum = NULL;
+    w->save.s1_n = 0;
+    w->save.sb = 0;
+    w->save.cap_s1 = 0;
+    w->save.hole_mass = 0;
+    w->save.tot = 0;
+    w->save.valid = 0;
+    if (w->cached) {
+        w->save.valid = 1;
+        w->save.prev = w->prev;
+        w->save.s1_n = w->s1_n;
+        w->save.s1_w = w->s1_w;
+        w->save.s1_b = w->s1_b;
+        w->save.s1_cum = w->s1_cum;
+        w->save.sb = w->sb;
+        w->save.cap_s1 = w->cap_s1;
+        w->save.dis = w->dis;
+        w->save.all = w->all;
+        w->save.hole_mass = w->hole_mass;
+        w->save.last_word = w->last_word;
+        w->save.tot = w->tot;
+        w->save.seg_cum = w->seg_cum;
+        /* live 清零(指针已让渡,防后续 realloc 触碰已移入的数组) */
+        w->s1_w = NULL;
+        w->s1_b = NULL;
+        w->s1_cum = NULL;
+        memset(&w->dis, 0, sizeof w->dis);
+        memset(&w->all, 0, sizeof w->all);
+        w->seg_cum = NULL;
+        w->s1_n = 0;
+        w->sb = 0;
+        w->cap_s1 = 0;
+    }
+}
+
+/* save 命中升槽(批GG):请求的上下文与 live 逐字段指针交换——
+ * 零构建零分配,两前缀交替在双槽内恒命中 */
+static void ctx_swap_slots(dsg_work *w)
+{
+    dsg_ctx_snap t = w->save;
+    w->save.valid = 1;
+    w->save.prev = w->prev;
+    w->save.s1_n = w->s1_n;
+    w->save.s1_w = w->s1_w;
+    w->save.s1_b = w->s1_b;
+    w->save.s1_cum = w->s1_cum;
+    w->save.sb = w->sb;
+    w->save.cap_s1 = w->cap_s1;
+    w->save.dis = w->dis;
+    w->save.all = w->all;
+    w->save.hole_mass = w->hole_mass;
+    w->save.last_word = w->last_word;
+    w->save.tot = w->tot;
+    w->save.seg_cum = w->seg_cum;
+    w->s1_n = t.s1_n;
+    w->s1_w = t.s1_w;
+    w->s1_b = t.s1_b;
+    w->s1_cum = t.s1_cum;
+    w->sb = t.sb;
+    w->cap_s1 = t.cap_s1;
+    w->dis = t.dis;
+    w->all = t.all;
+    w->hole_mass = t.hole_mass;
+    w->last_word = t.last_word;
+    w->tot = t.tot;
+    w->seg_cum = t.seg_cum;
+    w->cached = 1;
+    w->prev = t.prev;
+}
+
 static int ctx_build(dsg_work *w, int32_t prev)
 {
     const swx_pack *p = w->p;
@@ -1203,10 +1330,14 @@ static int ctx_build(dsg_work *w, int32_t prev)
     if (w->cached && w->prev == prev) {
         return SWX_OK;
     }
-    /* 计算预算(批FF NEW-02):超限响亮拒绝——独立于缓存的防线 */
-    if (w->ctx_units > SWX_DSG_CTX_BUDGET) {
-        return SWX_E_LEN;
+    /* save 槽命中(批GG):升槽零构建——单槽被 x,z 交替击穿是审计
+     * 实测 22s 的根,双槽令两前缀交替恒命中 */
+    if (w->save.valid && w->save.prev == prev) {
+        ctx_swap_slots(w);
+        return SWX_OK;
     }
+    /* 双 miss:live 降级到 save(旧 save 释放),live 清零重建 */
+    ctx_demote_live(w);
     w->cached = 0;
     w->prev = prev;
     w->s1_n = 0;
@@ -1222,8 +1353,13 @@ static int ctx_build(dsg_work *w, int32_t prev)
         const uint8_t *pw = word_b(p, (uint32_t) prev, &pw_n);
         uint32_t lo = lb_word(p, pw, pw_n);
         uint32_t hi = ub_prefix(p, lo, pw, pw_n);
-        /* 预算累计(批FF):本 prev 扫描的扩展词数——重建成本量,
-         * 交替输入每 token 全量重建时由此触顶 */
+        /* 预算预扣(批GG 二十五轮 NEW-02):本次扫描量先判后扫——
+         * 超出即拒,不执行最后一次越限构建(审计点名的时序:旧序
+         * 允许最后一次使累计越限,下一次调用才拒绝);本 prev 扫描
+         * 的扩展词数即重建成本量,交替穿透缓存时由此触顶 */
+        if (w->ctx_units + (uint64_t) (hi - lo) > SWX_DSG_CTX_BUDGET) {
+            return SWX_E_LEN;
+        }
         w->ctx_units += (uint64_t) (hi - lo);
         /* 连续重复跳过(批DD):不同延伸词的相同余段 s 产生重复
          * 区间/点洞,提前跳过减排序负担(合并段本消重叠,此处

@@ -141,6 +141,78 @@ int main(void)
     swx_pack_free(gp);
     free(pack);
 
+#ifdef SWX_TEST_PACK
+    /* ④ zh 真实包扩展词探针(批GG 二十五轮):预算 4M 的尺寸依据——
+     * 采样真实语种每词构建的扩展词扫描量(hi-lo),证明正常模型
+     * 恒"数十词级"远低于预算;恶意包 7500+/前缀(evil2/alt/alt3)
+     * 与真实分布的差距即预算护栏的合法性来源 */
+    {
+        FILE *f = fopen(SWX_TEST_PACK, "rb");
+        uint8_t *zb;
+        swx_pack *zp = NULL;
+        long zlen;
+        uint32_t step, w, samples = 0;
+        uint64_t units = 0, maxu = 0, last;
+        if (f == NULL) {
+            fprintf(stderr, "FAIL: zh pack open\n");
+            return 1;
+        }
+        fseek(f, 0, SEEK_END);
+        zlen = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        zb = (uint8_t *) malloc((size_t) zlen);
+        if (zb == NULL || fread(zb, 1, (size_t) zlen, f) != (size_t) zlen) {
+            fprintf(stderr, "FAIL: zh pack read\n");
+            fclose(f);
+            free(zb);
+            return 1;
+        }
+        fclose(f);
+        if ((ret = swx_pack_load(zb, (size_t) zlen, &zp)) != SWX_OK ||
+            zp == NULL) {
+            fprintf(stderr, "FAIL: zh pack load ret=%d\n", ret);
+            free(zb);
+            return 1;
+        }
+        memset(&wb, 0, sizeof wb);
+        wb.p = zp;
+        step = zp->V / 256;
+        if (step == 0) {
+            step = 1;
+        }
+        for (w = 0; w < zp->V; w += step) {
+            last = wb.ctx_units;
+            if (ctx_build(&wb, (int32_t) w) != SWX_OK) {
+                fprintf(stderr, "FAIL: zh probe build w=%u\n", w);
+                failures++;
+                break;
+            }
+            {
+                uint64_t u = wb.ctx_units - last;
+                if (u > maxu) {
+                    maxu = u;
+                }
+                units += u;
+                samples++;
+            }
+        }
+        printf("test_evil_ctx: zh probe V=%u samples=%u max=%llu "
+               "avg=%llu\n", zp->V, samples,
+               (unsigned long long) maxu,
+               samples ? (unsigned long long) (units / samples) : 0ull);
+        /* 真实语种护栏:采样最大扫描量 < 4000 词(实测分布数十词级;
+         * 恶意包 9998)——若未来构表工序引入病态前缀,此处响亮失败 */
+        if (maxu >= 4000) {
+            fprintf(stderr, "FAIL: zh probe max=%llu >= 4000\n",
+                    (unsigned long long) maxu);
+            failures++;
+        }
+        work_free(&wb);
+        swx_pack_free(zp);
+        free(zb);
+    }
+#endif
+
     if (failures != 0) {
         return 1;
     }

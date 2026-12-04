@@ -772,8 +772,9 @@ int main(void)
 
     /* 交替前缀击穿(批FF 二十四轮 SWX-AUDIT-NEW-02,审计 evilalt 实测
      * 10000 token 交替 22.071s):x/z 各 7500 扩展词,"xz"交替每 token
-     * 缓存 miss 全量重建——计算预算(累计扩展词扫描 8M 上限)在
-     * 千级 token 处触顶响亮拒绝;断言拒绝+亚秒 */
+     * 缓存 miss 全量重建——批GG 双槽 LRU(save 槽保存上一前缀完整上下
+     * 文,x/z 交替恒命中)后 20000 token 仅 2 次构建,毫秒级;k>=3 前缀
+     * 穿透由 4M 计算预算兜底(见 evil3 用例),超限响亮 SWX_E_LEN */
     {
         size_t ea_len, fl = 0;
         uint8_t *ea = make_evil_alt(&ea_len);
@@ -810,12 +811,58 @@ int main(void)
         }
         free(alt);
         printf("test_disguise: evilalt decode %.3fs ret=%d\n", secs, rret);
-        CHECK2(rret == SWX_E_LEN);
-        /* 基准:预算 4M 触顶于 ~533 次重建(实测 ~0.6s),阈值 1s=2x
-         * 余量;审计线性场景 22s→压降 40 倍 */
+        /* 双槽恒命中后格式门正常拒绝 xz 乱文(旧 SWX_E_LEN 预算触顶路径
+         * 已被双槽消化,预算兜底责任移交 evil3 多前缀用例) */
+        CHECK2(rret == SWX_E_FORMAT);
+        /* 双槽 LRU 生效证据:旧单槽实测 0.606s,双槽恒命中后毫秒级 */
         CHECK2(secs < 1.0);
         swx_pack_free(epa);
         free(ea);
+    }
+
+    /* 三前缀穿透(批GG 二十五轮双槽 LRU 对照):轮换周期 3 > 槽位
+     * 2,xyz 交替恒 miss 全量重建——证明缓存不是无限防线,4M 计算
+     * 预算(预扣式)在 ~400 token(~9998 词/重建)处触顶响亮拒绝;
+     * 单槽时代审计线性场景 22s 同源,本用例为预算兜底的活体证据 */
+    {
+        size_t e3_len, fl = 0;
+        uint8_t *e3 = make_evil_multi3(&e3_len);
+        swx_pack *ep3 = NULL;
+        uint8_t *xyz;
+        double secs;
+        int rret;
+        if (e3 == NULL) {
+            fprintf(stderr, "test_disguise: evil3 alloc failed\n");
+            return 1;
+        }
+        {
+            int lr = swx_pack_load(e3, e3_len, &ep3);
+            CHECK(lr == SWX_OK && ep3 != NULL);
+        }
+        xyz = (uint8_t *) malloc(6001);
+        if (xyz == NULL) {
+            swx_pack_free(ep3);
+            free(e3);
+            return 1;
+        }
+        for (int q = 0; q < 2000; q++) {
+            xyz[3 * q] = 'x';
+            xyz[3 * q + 1] = 'y';
+            xyz[3 * q + 2] = 'z';
+        }
+        {
+            clock_t t0 = clock();
+            rret = swx_disguise_open(ep3, (const char *) xyz, 6000,
+                                      frame, sizeof frame, &fl);
+            secs = (double) (clock() - t0) / CLOCKS_PER_SEC;
+        }
+        free(xyz);
+        printf("test_disguise: evil3 decode %.3fs ret=%d\n", secs, rret);
+        CHECK2(rret == SWX_E_LEN);
+        /* 预算触顶于 ~400 次重建(~0.3s 实测),阈值 1s=3x 余量 */
+        CHECK2(secs < 1.0);
+        swx_pack_free(ep3);
+        free(e3);
     }
 
     if (failures != 0) {

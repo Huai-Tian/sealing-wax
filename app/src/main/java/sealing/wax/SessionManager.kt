@@ -728,15 +728,26 @@ object SessionManager {
      *  选路逐包试解(全串校验即硬判据)。返回明文(逻辑消息完整)或
      *  null(片已收、消息未完 = SWX_E_PARTIAL);无法解出任何形式抛
      *  IllegalStateException("SWX_E_FORMAT")。真实错误(REPLAY/CRYPTO
-     *  等)照常抛出,由调用方如实上屏。 */
+     *  等)照常抛出,由调用方如实上屏。
+     *  路由 wall 时限(批GG 二十五轮 NEW-01):与 LangPacks.undressPair
+     *  同闸——重叠认领包逐包试解各获一份 native 预算,deadline 在
+     *  循环外共享,超时停止试剩余候选(走 E_FORMAT 路径)。 */
     private fun openToken(target: Long, token: String): ByteArray? {
         if (LangPacks.isBase64(token)) {
             return WaxNative.openText(target, token)    /* null = PARTIAL */
         }
+        val deadline = System.nanoTime() + LangPacks.ROUTE_WALL_NANOS
         for (p in LangPacks.route(ctx(), token)) {
             val wire = runCatching {
                 WaxNative.disguiseFrame(p.handle, token)
-            }.getOrNull() ?: continue    /* E_FORMAT: 试下一候选包 */
+            }.getOrNull()
+            if (wire == null) {
+                if (System.nanoTime() > deadline) {
+                    /* 超时:停止试剩余候选,与穷尽同走 E_FORMAT 路径 */
+                    break
+                }
+                continue    /* E_FORMAT: 试下一候选包 */
+            }
             return WaxNative.openFrame(target, wire)    /* null = PARTIAL */
         }
         throw IllegalStateException("SWX_E_FORMAT")    /* 普通输入,静默 */

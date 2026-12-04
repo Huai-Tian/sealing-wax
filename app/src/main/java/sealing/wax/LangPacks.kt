@@ -47,6 +47,14 @@ object LangPacks {
      *  48MiB 总预算(3 满包)封顶常驻成本,导入前与启动枚举双处执行。 */
     const val TOTAL_PACK_BUDGET: Long = 48L * 1024 * 1024
 
+    /** 候选路由共享 wall 时限(批GG 二十五轮 NEW-01):native 4M 计算
+     *  预算护单次调用,但重叠认领包逐个试解各获一份——审计 8 包对
+     *  1003 字符输入累计 9.9s(sessionDispatcher 串行独占);此闸在
+     *  **整条路由**上共享计时(非每包重置),超时即停试剩余候选。
+     *  尺寸权衡:合法大消息(100k 字符≈1.8M units≈0.55s)允许 3-4
+     *  候选;攻击 8 包被压到 ~2-3s 上限,UI 可感知但调度器不被钉死。 */
+    const val ROUTE_WALL_NANOS: Long = 2_000_000_000L
+
     /** 一个已加载的语言包。id = manifest 的 pack= 值(如 "zh-simplified"),
      *  是偏好文件与流头包标识引用的名字。densityH = 包头毫位密度
      *  bit/字(批A' v3,ptCap 字数预算用;0 = 读取失败视为不可用,收录期
@@ -69,8 +77,10 @@ object LangPacks {
     @Volatile
     private var blocked: List<String> = emptyList()
 
-    /** 进程内首次需要时加载(assets + 导入目录);失败包静默跳过,注册表
-     *  永远只含可用包。 */
+    /** 进程内首次需要时加载(assets + 导入目录)。收录三分(批GG-4 二十
+     *  五轮 NEW-03):格式拒/超限/配额门 = 确定性跳过(注册表只含可用
+     *  包);瞬态 IO/OOM 异常传播 = packs 保持 null,下次调用重试——
+     *  静默丢有效包(审计场景:重载期暂时性故障令原有包消失)不再发生。 */
     fun ensure(context: Context): List<Pack> =
         packs ?: synchronized(this) {
             packs ?: load(context).also { packs = it }
@@ -78,6 +88,11 @@ object LangPacks {
 
     private fun load(context: Context): List<Pack> {
         val out = mutableListOf<Pack>()
+        /* 部分句柄回收(批GG-4 NEW-03):收录循环中途瞬态故障传播前,
+         * 已建 out 句柄统一回收,不泄漏 native 内存 */
+        fun recyclePartial() {
+            out.forEach { runCatching { WaxNative.packFree(it.handle) } }
+        }
         val sources = mutableListOf<String>()
         runCatching {
             context.assets.list("packs")?.forEach { sources.add("assets:packs/$it") }
@@ -101,7 +116,11 @@ object LangPacks {
             }
         }
         for (src in sources) {
-            val bytes = runCatching {
+            /* 批GG-4(二十五轮 NEW-03)收录三分:读取/native 异常传播
+             * (瞬态 IO/OOM 不再静默跳过——旧 runCatching 吞并会让
+             * reload() 用"缺包列表"替换有效列表,重载期暂时性故障
+             * 令原有包静默消失);确定性跳过仅剩格式拒/超限/配额门 */
+            val bytes = try {
                 if (src.startsWith("assets:")) {
                     context.assets.open(src.removePrefix("assets:")).use { it.readBytes() }
                 } else {
@@ -110,8 +129,16 @@ object LangPacks {
                      *  纪律),防 filesDir 残留大文件启动即 JVM 堆 OOM */
                     if (f.length() > MAX_PACK_BYTES) null else f.readBytes()
                 }
-            }.getOrNull() ?: continue
-            val handle = runCatching { WaxNative.packLoad(bytes) }.getOrDefault(0)
+            } catch (t: Throwable) {
+                recyclePartial()
+                throw t
+            } ?: continue
+            val handle = try {
+                WaxNative.packLoad(bytes)
+            } catch (t: Throwable) {
+                recyclePartial()
+                throw t
+            }
             if (handle == 0L) continue
             /* 拒收即释放(三方审计发现):取包名失败/同名让位/撞位让位
              *  的包不释放会常驻 native 内存(当前仅内置包+导入通道未开
@@ -326,6 +353,11 @@ object LangPacks {
      *  load 自身部分建立句柄的异常清理属 load 函数内务。 */
     private fun reload(context: Context) {
         synchronized(this) {
+            /* 批FF-3(二十四轮):先 load 成功再释放旧句柄,load 抛异常
+             * 时旧列表原样保留(fail-safe);批GG-4 语义补全(二十五
+             * 轮 NEW-03):瞬态 IO/OOM 现在从 load() 传播至此,packs
+             * 不会被"缺包列表"替换——缺包只在包数据确定性格式拒时
+             * 发生,暂时性故障走保旧列表路径 */
             val fresh = load(context)
             packs?.forEach { runCatching { WaxNative.packFree(it.handle) } }
             packs = fresh
@@ -426,7 +458,10 @@ object LangPacks {
      *  候选包逐个试(全串校验即硬判据),全部失败返回 null = E_FORMAT。
      *  输入长度守卫(三方审计三十三轮):合法码上界远低于此(base64
      *  邀请 44 字符/回复 88,伪装外衣含盐与充盈亦仅百余字符),超长
-     *  输入先于解码拒收,防恶意超长粘贴进入解码流程。 */
+     *  输入先于解码拒收,防恶意超长粘贴进入解码流程。
+     *  路由 wall 时限(批GG 二十五轮 NEW-01):重叠认领包各获一份
+     *  native 预算(审计 8 包×1003 字符累计 9.9s)——deadline 在
+     *  循环外共享,试后即查,超时不再试剩余候选返回 null。 */
     fun undressPair(context: Context, text: String, expectLen: Int): ByteArray? {
         if (text.length > 1024) return null
         if (isBase64(text)) {
@@ -434,11 +469,13 @@ object LangPacks {
                 Base64.decode(text, Base64.NO_WRAP)
             }.getOrNull()?.takeIf { it.size == expectLen }
         }
+        val deadline = System.nanoTime() + ROUTE_WALL_NANOS
         for (p in route(context, text)) {
             val r = runCatching {
                 WaxNative.disguiseOpenPair(p.handle, text, expectLen)
             }.getOrNull()
             if (r != null) return r
+            if (System.nanoTime() > deadline) return null
         }
         return null
     }
