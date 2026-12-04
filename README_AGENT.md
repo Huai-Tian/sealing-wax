@@ -2238,6 +2238,55 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批X 二版:十六轮审计修复·取消显式关流+交付事务身份化
+  (2026-12-04,十六轮=批W 的 SWX-11 正式关闭("最值得肯定的改动"),
+  剩 SWX-14/15(P2)+SWX-16(P3),无密码学回归;**一版教训入册**:
+  依赖 Job 完成钩子自动关流的方案实测死锁撤回——invokeOnCompletion
+  默认只在 job 最终完成时回调,协程卡阻塞 read 时永不到完成态=
+  循环死锁(取消等退出/退出等关流/关流等取消回调);onCancelling
+  参数是 kotlinx internal API 不可用;guard 子协程版单跑过全量
+  挂死,子协程取消恢复时序在多用例环境不可靠——**裁决:关流必须
+  由调用方显式发起,任何"取消自动关流"机制都有时序深坑**)**:
+  **X-1 SWX-14 页面销毁显式关流**:copyIn 本体零改动(批W 版
+  Mutex+开流回调+ensureActive 循环已验证稳定);只补接线——
+  ChatScreen DisposableEffect(Unit) onDispose 显式 supersede(),
+  旋转/离开组合时终结活跃导入:阻塞 read 由 close 解除,导入
+  协程以异常退出、半成品由 copyIn 内部 catch 删除、锁释放,全部
+  走批W 既有机制;supersede 全局单槽语义=同时刻至多一个导入,
+  无误关对象;正常交付完成后 onDispose 时无活动流 no-op;
+  ACTION_VIEW 路径 cancel+supersede 已有(批W),此接线只补 SAF
+  页面销毁路径;附带修取消场景误报:pickSwx 的 catch 加
+  scope.isActive 检查,页面已死时静默清理不弹"读取失败";
+  open 阻塞窗口(binder 未返回无流可关)诚实入册:open 返回后
+  第一轮取消检查即生效;接线属 Compose 生命周期 JVM 不可直测
+  (协调器语义由 ImportCoordTest 覆盖),归真机清单。
+  **X-2 SWX-15 交付事务身份化(纯同步 API)**:takePendingPick()
+  原子取走(回调消费即清槽,双回调双消费不可能)+closeDeliver(s)/
+  cancelDeliver(s) 身份匹配才动作(旧交付协程清新事务的槽被结构
+  挡死)+openDeliver 覆盖即终结前任(审计方案二原文"前一请求
+  尚未返回时终结它,再允许新请求接管");覆盖瞬间旧回调取走新槽
+  (用户多步操作配合才可达,后果=合法密文写进用户手选目标)入册,
+  真机清单;ChatScreen 回调改读 takePendingPick,收尾三路统一
+  身份化。**X-3 SWX-16 测试修正**:scope 全部 SupervisorJob+
+  Default(A 的预期关闭异常不再取消作用域连带 C,十六轮审计实测
+  批W 版 7/8 失败于此)+A 协程体显式 catch 预期 IOException+
+  onLockAttempt 协调器钩子(B 到达锁等待的确定性信号,审计点名
+  批W 版 B 无此证明;生产恒 null 零开销)+deliver 用例修正
+  (cancel 场景身份须取自槽中现役——takePendingPick 取走即消费,
+  槽已空身份必不匹配);新增两 SWX-14 用例均走显式序列:
+  supersedeClosesBlockedStreamWithoutNewIntent(read 阻塞中
+  cancel+supersede=页面销毁实际序列,流必关/协程必退/锁必释放
+  /零残留)+openBlockedTaskReleasesOnCancel(open 阻塞放行后
+  取消,use 兜底关流+锁释放,批W 机制零新依赖);10 用例
+  45→47。**X-4 gradlew 权限位注记**:审计反馈 ZIP 内 gradlew
+  丢失 Unix 执行位(Windows zip 工具不保留,zip 格式本身支持),
+  审计侧 sh gradlew 可绕过(十六轮已实测),非代码问题入册。
+  **旧项保持**:批W 三项+批T/U/V 全链+计数器 17B/JNI/公共门
+  复查无回归。**审计环境口径**:十六轮 ZIP 完整/Native 8/8(fuzz
+  未计,本地 9/9 含 26.51s)/ASan 选定 7 项/JNI smoke 双模式/
+  vectors 一致/XML 12/12;45 JVM 审计环境阻塞(镜像 DNS),本地
+  47/47+assembleDebug 绿。验证:gradle 全链绿(assembleDebug+
+  testDebugUnitTest 47/47)+host ctest 9/9(fuzz 26.51s 含)。
 * **1.1.1 批W:十五轮审计修复·导入状态机结构性收敛(2026-12-04,
   所有者裁决"不头痛医头,结构性根治";十五轮=批V 三设计获肯定+
   SWX-10 正式关闭,新 SWX-11(P1)+SWX-12/13(P2)+测试批评,无

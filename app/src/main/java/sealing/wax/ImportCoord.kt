@@ -84,13 +84,19 @@ object ImportCoord {
     @Volatile
     private var lastSnap: File? = null
 
-    /** 交付会话槽(批W SWX-13):唯一所有者=协调器,跨重建存续;
-     *  生命周期:openDeliver(原子开槽,后到覆盖)→ pickTarget 回调
-     *  读取 → closeDeliver(交付收尾)或 cancelDeliver(取消,连快照
-     *  一并删除) */
+    /** 交付会话槽(批W SWX-13;批X 二版 SWX-15 身份化):唯一所有者
+     *  =协调器,跨重建存续;回调侧原子取走消费(takePendingPick,
+     *  双回调双消费不可能),收尾身份化(closeDeliver/cancelDeliver
+     *  带 session,槽仍属该事务才动作,旧协程清新事务槽被结构
+     *  挡死);后到导入 openDeliver 覆盖即终结前任事务 */
     @Volatile
     var deliver: DeliverSession? = null
         private set
+
+    /** 测试钩子(批X 二版 SWX-16):copyIn 锁请求发起处回调,JVM
+     *  用例"任务到达锁等待"的确定性信号;生产恒 null 零开销 */
+    @Volatile
+    var onLockAttempt: (() -> Unit)? = null
 
     /** 新请求接管(调用方在取消旧任务后调用):close 当前活动流,
      *  令旧任务的阻塞 read 立即解除,随后旧任务走异常清理退出。
@@ -100,24 +106,32 @@ object ImportCoord {
         activeStream = null
     }
 
-    /** 交付会话原子开槽(hash/peek 全部完成后调用):后到覆盖——
-     *  槽被上一轮占用时先删旧快照再写(单槽语义) */
+    /** 交付会话开槽(hash/peek 全部完成后调用):后到覆盖=前任
+     *  事务终结(批X 二版 SWX-15,审计方案二"前一请求尚未返回时
+     *  终结它,再允许新请求接管")——删旧快照装新槽;前任的 pending
+     *  回调返回时槽属新事务,其防御分支只清理自己的用户目标 */
     fun openDeliver(file: File, hash: ByteArray, size: Long, name: String) {
         deliver?.let { it.file.delete() }
         deliver = DeliverSession(file, hash, size, name)
     }
 
-    /** 交付收尾(成功/失败/取消三路统一):清槽;快照文件删除归
-     *  交付协程 finally(槽不做删除,避免双删竞争) */
-    fun closeDeliver() {
-        deliver = null
+    /** 回调侧原子取走(批X 二版 SWX-15):消费即清槽,同一事务不可
+     *  能被两个回调双消费;回调与 openDeliver 同在主线程,无并发交错 */
+    fun takePendingPick(): DeliverSession? = deliver.also { deliver = null }
+
+    /** 交付收尾(身份化,批X 二版):槽仍属该事务才清——旧交付协程
+     *  清新事务的槽被结构挡死;快照文件删除归交付协程 finally */
+    fun closeDeliver(s: DeliverSession) {
+        if (deliver === s) deliver = null
     }
 
-    /** 取消交付(pickTarget 用户取消选择):清槽并删快照,
-     *  旋转重建后同样可达(批W SWX-13 修复点) */
-    fun cancelDeliver() {
-        deliver?.let { it.file.delete() }
-        deliver = null
+    /** 取消交付(身份化,批X 二版):槽属该事务才删快照清槽;槽已被
+     *  覆盖时前任快照已由 openDeliver 删除,无操作 */
+    fun cancelDeliver(s: DeliverSession) {
+        if (deliver === s) {
+            s.file.delete()
+            deliver = null
+        }
     }
 
     /** 锁内单槽串行复制(十五轮批W:全链 IO+开流回调化):交接孤儿
@@ -130,6 +144,9 @@ object ImportCoord {
         tmpDir: File,
         maxBytes: Long = IMPORT_MAX_BYTES,
     ): File = withContext(Dispatchers.IO) {
+        /* 测试钩子(批X 二版 SWX-16):锁请求发起处回调,任务到达
+         *  锁等待的确定性信号 */
+        onLockAttempt?.invoke()
         mutex.withLock {
             /* 上次任务的交接窗口孤儿(返回后赋值前被取消):串行
              *  保证此刻无并发持有者,直接回收 */

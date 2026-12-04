@@ -62,6 +62,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -84,6 +85,7 @@ import androidx.core.content.FileProvider
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sealing.wax.FileMeta
@@ -135,6 +137,20 @@ fun ChatScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+
+    /* 页面销毁显式关流(批X 二版 SWX-14):旋转/离开组合时终结活跃
+     *  导入——阻塞 read 由 close 解除,导入协程以异常退出、半成品
+     *  由 copyIn 内部 catch 删除、锁释放,全部走批W 既有机制;SAF
+     *  协程取消本身不打断同步 read(教训入册:Job 完成钩子只在最终
+     *  完成时回调,卡阻塞 read 的协程永不到完成态即循环死锁,取消
+     *  关流必须由调用方显式发起);supersede 全局单槽语义=同时刻至
+     *  多一个导入,无误关对象;正常交付完成后 onDispose 时无活动流
+     *  no-op;ACTION_VIEW 路径 cancel+supersede 已有(批W),此接线
+     *  只补 SAF 页面销毁路径。接线属 Compose 生命周期,JVM 不可直测,
+     *  协调器语义由 ImportCoordTest 覆盖,归真机清单 */
+    DisposableEffect(Unit) {
+        onDispose { ImportCoord.supersede() }
+    }
 
     var renameOpen by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
@@ -290,10 +306,12 @@ fun ChatScreen(
     val pickTarget = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
-        /* 交付会话读槽(批W SWX-13):状态由协调器进程级持有,系统
-         *  选择器打开期间旋转不再丢——旧 remember 三元组在此读
-         *  null 导致快照滞留/空目标不清理的路径结构性消除 */
-        val session = ImportCoord.deliver
+        /* 交付会话原子取走(批X 二版 SWX-15):消费即清槽,同一事务不
+         *  可能被两个回调双消费;收尾身份化挡旧交付协程清新事务的
+         *  槽;后到导入 openDeliver 覆盖即终结前任(审计方案二)。
+         *  批W SWX-13 的跨旋转语义保留:槽进程级,选择器期间旋转
+         *  不丢状态 */
+        val session = ImportCoord.takePendingPick()
         if (uri != null && session != null) scope.launch {
             val src = session.file
             val hash = session.hash
@@ -384,18 +402,20 @@ fun ChatScreen(
                     Toast.LENGTH_LONG,
                 ).show()
             } finally {
-                /* 交付收尾三路统一(批W):快照删除+槽清空 */
+                /* 交付收尾三路统一(批W);批X 二版:身份化清槽,槽仍属
+                 *  本事务才动作,旧协程清新事务被结构挡死 */
                 src.delete()
-                ImportCoord.closeDeliver()
+                ImportCoord.closeDeliver(session)
             }
         } else {
-            /* 取消目标选择(SWX-REC-03):清槽删快照,旋转重建后同样
-             *  可达;槽缺失而 uri 非空=防御分支——清理已创建的空
-             *  目标,不给用户留半成品(批W SWX-13) */
+            /* 取消目标选择(SWX-REC-03):删快照终结事务(身份化,旋转
+             *  重建后同样可达);槽缺失(已消费/被覆盖终结)而 uri 非空
+             *  =防御分支,清理已创建的空目标不给用户留半成品(批W
+             *  SWX-13) */
             if (uri != null) {
                 runCatching { context.contentResolver.delete(uri, null, null) }
             }
-            ImportCoord.cancelDeliver()
+            if (session != null) ImportCoord.cancelDeliver(session)
         }
     }
 
@@ -444,11 +464,16 @@ fun ChatScreen(
             } catch (e: Exception) {
                 busy = null
                 snap?.delete()
-                Toast.makeText(
-                    context,
-                    SessionManager.stableError(context.getString(R.string.err_read_failed), e),
-                    Toast.LENGTH_LONG,
-                ).show()
+                /* 页面已销毁(旋转/离开组合)的取消联动场景:supersede
+                 *  令 read 以异常解除,此时 scope 已死,弹"读取失败"
+                 *  属取消误报(批X 二版 SWX-14 附带);页面活着才提示 */
+                if (scope.isActive) {
+                    Toast.makeText(
+                        context,
+                        SessionManager.stableError(context.getString(R.string.err_read_failed), e),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
             }
         }
     }
