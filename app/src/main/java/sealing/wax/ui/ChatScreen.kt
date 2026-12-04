@@ -69,6 +69,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -149,7 +150,7 @@ fun ChatScreen(
      *  只补 SAF 页面销毁路径。接线属 Compose 生命周期,JVM 不可直测,
      *  协调器语义由 ImportCoordTest 覆盖,归真机清单 */
     DisposableEffect(Unit) {
-        onDispose { ImportCoord.supersede() }
+        onDispose { ImportCoord.supersedeTag(ImportCoord.CHAIN_SAF) }
     }
 
     var renameOpen by remember { mutableStateOf(false) }
@@ -161,6 +162,11 @@ fun ChatScreen(
     var saveNowOpen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf<String?>(null) }
     var limitNotified by remember { mutableStateOf(false) }
+    /* 本屏启动选择器时的交付代际(批Y SWX-15):openDeliver 返回的
+     *  session.gen 记录于此(saveable 抗旋转),pickTarget 回调取走
+     *  会话后校验匹配——旧选择器回调在后到导入覆盖后返回时识别出
+     *  事务已终结,防御清理不交付,输出 URI 与内容错配不可能 */
+    var myPickGen by rememberSaveable { mutableStateOf(0L) }
 
     val sas = SessionManager.sas
 
@@ -306,13 +312,13 @@ fun ChatScreen(
     val pickTarget = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
-        /* 交付会话原子取走(批X 二版 SWX-15):消费即清槽,同一事务不
-         *  可能被两个回调双消费;收尾身份化挡旧交付协程清新事务的
-         *  槽;后到导入 openDeliver 覆盖即终结前任(审计方案二)。
-         *  批W SWX-13 的跨旋转语义保留:槽进程级,选择器期间旋转
-         *  不丢状态 */
+        /* 交付会话原子取走+代际校验(批X 二版取走语义+批Y SWX-15):
+         *  取走即清槽(双回调双消费不可能);取走的会话必须与启动本
+         *  选择器时记录的代际匹配——不匹配=事务已被后到导入终结,
+         *  防御清理用户目标不交付(错配写入不可能);收尾身份化挡旧
+         *  协程清新事务的槽 */
         val session = ImportCoord.takePendingPick()
-        if (uri != null && session != null) scope.launch {
+        if (uri != null && session != null && session.gen == myPickGen) scope.launch {
             val src = session.file
             val hash = session.hash
             val size = session.size
@@ -415,7 +421,14 @@ fun ChatScreen(
             if (uri != null) {
                 runCatching { context.contentResolver.delete(uri, null, null) }
             }
-            if (session != null) ImportCoord.cancelDeliver(session)
+            /* 用户取消选择且事务仍属我(gen 匹配):删快照终结
+             *  (cancelDeliver 无条件删文件,批Y SWX-17——取走后
+             *  槽已空,靠槽匹配删是泄漏路径);gen 不匹配=事务已
+             *  被后到导入终结,槽内会话属新事务,不动其文件(批Y
+             *  SWX-15) */
+            if (uri == null && session != null && session.gen == myPickGen) {
+                ImportCoord.cancelDeliver(session)
+            }
         }
     }
 
@@ -438,6 +451,8 @@ fun ChatScreen(
                 val s = ImportCoord.copyIn(
                     open = { context.contentResolver.openInputStream(uri)!! },
                     tmpDir = context.cacheDir,
+                    /* 链身份(批Y SWX-19):SAF 链,页面销毁只终结本链 */
+                    tag = ImportCoord.CHAIN_SAF,
                 )
                 ImportCoord.claim(s)
                 snap = s
@@ -450,9 +465,11 @@ fun ChatScreen(
                 val meta = withContext(SessionManager.sessionDispatcher) {
                     s.inputStream().use { SessionManager.peekSwxMeta(it) }
                 }
-                /* 交付会话原子开槽(批W SWX-13):hash/peek 全部
-                 *  完成后一次写槽,跨旋转存续;SAF 与注入两链共用 */
-                ImportCoord.openDeliver(s, hash, meta.size, meta.name)
+                /* 交付会话开槽+代际记录(批W SWX-13;批Y SWX-15):
+                 *  hash/peek 全部完成后一次写槽,跨旋转存续;SAF 与
+                 *  注入两链共用;gen 记入 myPickGen 供回调校验 */
+                val dSession = ImportCoord.openDeliver(s, hash, meta.size, meta.name)
+                myPickGen = dSession.gen
                 busy = null
                 pickTarget.launch(meta.name)
             } catch (e: CancellationException) {
@@ -519,8 +536,10 @@ fun ChatScreen(
             val meta = withContext(SessionManager.sessionDispatcher) {
                 f.inputStream().use { SessionManager.peekSwxMeta(it) }
             }
-            /* 交付会话原子开槽(批W SWX-13):hash/peek 完成后一次写槽 */
-            ImportCoord.openDeliver(f, hash, meta.size, meta.name)
+            /* 交付会话开槽+代际记录(批W SWX-13;批Y SWX-15):SAF 与
+             *  注入两链共用,hash/peek 完成后一次写槽,旋转无损 */
+            val dSession = ImportCoord.openDeliver(f, hash, meta.size, meta.name)
+            myPickGen = dSession.gen
             busy = null
             pickTarget.launch(meta.name)
         } catch (e: CancellationException) {

@@ -237,6 +237,9 @@ class MainActivity : ComponentActivity() {
                             ?: error("SWX_E_META")
                     },
                     tmpDir = app.cacheDir,
+                    /* 链身份(批Y SWX-19):ACTION_VIEW 链,SAF 页面
+                     *  销毁的 supersedeTag 不误伤本链导入 */
+                    tag = ImportCoord.CHAIN_ACTION_VIEW,
                 )
                 /* 所有权移交本任务局部(SWX-09):copyIn 返回即赋值,
                  *  同步代码无挂起点,取消只可能发生在 copyIn 内部

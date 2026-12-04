@@ -20,6 +20,7 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,16 +35,15 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 进程级导入状态机(批X 二版 十六轮)的确定性测试。SWX-16 修正:
- *  scope 全部 SupervisorJob+Default(A 的预期关闭异常不再取消
- *  作用域连带 C,十六轮审计实测批W 版 7/8 失败于此)+onLockAttempt
- *  协调器钩子(B 到达锁等待的确定性信号,审计点名批W 版 B 无此
- *  证明)。SWX-14 两个新用例均走显式序列(页面销毁=cancel+
- *  supersede/open 放行后取消),不依赖协程完成钩子——批X 一版
- *  依赖 Job 钩子自动关流在阻塞 read 场景死锁(教训入册)。SWX-15:
- *  交付槽身份化生命周期。ImportCoord 是 object 单例,跨用例共享
- *  登记态:被取消用例滞留的在途快照由后续用例锁内 sweep 回收
- *  (自身即回收语义的行为验证)。 */
+/** 进程级导入状态机(批Y 十七轮)的确定性测试:任务身份三重贯穿的
+ *  行为验证——①锁内接管(SWX-18,审计独立复现的 claim 竞态:前任
+ *  返回未及认领、新任务拿锁删文件而前任任务活着,修复=新任务终结
+ *  前任整个后续任务);②交付代际(SWX-15,旧选择器回调错配);③
+ *  链 tag(SWX-19,页面销毁不误伤他链);④取消清理(SWX-17,取走
+ *  后取消快照必删)。批W/X 用例随新协议保留(A 的预期 IOException
+ *  显式 catch,十七轮审计测试质量项)。ImportCoord 是 object 单例,
+ *  跨用例共享登记态:被取消用例滞留的在途快照由后续用例锁内
+ *  sweep 回收(自身即回收语义的行为验证)。 */
 class ImportCoordTest {
 
     /** 每个用例独立临时目录。 */
@@ -88,19 +88,15 @@ class ImportCoordTest {
         }
     }
 
-    /** 真 A/B/C 三连发(批W 起;批X 二版补 B 到达锁等待的确定性信号):
-     *  A 阻塞持锁→B 发起锁请求后被取消→C 在 A 未退出时启动,断言
-     *  C 的复制段在 A 释放锁之前不可进入;supersede 令 A 退出后 C
-     *  放行完成。A 的协程体显式 catch 预期 IOException(SupervisorJob
-     *  双保险,十六轮审计建议) */
+    /** 真 A/B/C 三连发(批W 起;批X 二版确定性信号):A 阻塞持锁→
+     *  B 发起锁请求后被取消→C 在 A 未退出时启动,断言 C 的复制段
+     *  在 A 释放锁之前不可进入;supersede 令 A 退出后 C 放行完成 */
     @Test
     fun abcThirdWaitsForLockHolder() = runBlocking {
         val d = dir()
         val violated = AtomicBoolean(false)
         val aEntered = CountDownLatch(1)
         val cEntered = CountDownLatch(1)
-        /* 锁请求信号:A(拿锁)+B(等待)各一次=2,确定性证明 B 已
-         *  到达 Mutex 等待(批X 二版,审计点名批W 版缺此证明) */
         val lockAttempts = CountDownLatch(2)
         ImportCoord.onLockAttempt = { lockAttempts.countDown() }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -113,7 +109,6 @@ class ImportCoordTest {
             }
         }
         assertTrue("A 未进入复制段", aEntered.await(5, TimeUnit.SECONDS))
-        /* B:发起锁请求(第二个 hook)后确认到达等待,再取消 */
         var resB: File? = null
         val jobB = scope.launch {
             resB = ImportCoord.copyIn(
@@ -134,7 +129,8 @@ class ImportCoordTest {
             "A 持锁阻塞中,C 不得进入复制段",
             cEntered.await(400, TimeUnit.MILLISECONDS),
         )
-        /* supersede 解除 A:A 退出释放锁,C 才进入并完成 */
+        /* supersede 解除 A:A 退出释放锁;C 拿锁时接管协议 cancel+join
+         *  已死的 A(no-op)后正常复制 */
         ImportCoord.supersede()
         jobA.join()
         assertTrue("A 退出后 C 正常放行", cEntered.await(5, TimeUnit.SECONDS))
@@ -144,16 +140,58 @@ class ImportCoordTest {
         ImportCoord.claim(f!!)
         assertTrue("C 复制内容正确", f.readBytes().contentEquals(cBytes))
         assertFalse("任意时刻至多一个复制任务", violated.get())
-        assertEquals("A 半成品由内部 catch 删、B 零残留,目录只剩 C 的文件", 1, d.listFiles()!!.size)
+        assertEquals("A 半成品由内部 catch 删、B 零残留", 1, d.listFiles()!!.size)
         f.delete()
         ImportCoord.onLockAttempt = null
         Unit
     }
 
-    /** 页面销毁完整序列(批X 二版 SWX-14):read 阻塞中 cancel+
-     *  supersede(ChatScreen onDispose 的实际序列,不依赖协程完成
-     *  钩子——批X 一版钩子自动关流在阻塞 read 场景循环死锁,教训
-     *  入册)——流必关、协程必退、锁必释放、零残留 */
+    /** claim 竞态由锁内接管协议终结(批Y SWX-18,审计独立复现场景):
+     *  A 的 copyIn 已返回、claim 前续体被延迟(挂起)——B 到达拿锁,
+     *  批W 语义=文件被 sweep 删而 A 的任务还活着继续用;批Y 修复=
+     *  B 锁内终结 A(cancel→join,A 的取消 catch 自删快照)后独占 */
+    @Test
+    fun claimRaceResolvedByTakeover() = runBlocking {
+        val d = dir()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val aReturned = CountDownLatch(1)
+        var aCancelled = false
+        var resA: File? = null
+        val jobA = scope.launch {
+            try {
+                resA = ImportCoord.copyIn(
+                    open = { TrackedStream("aaaa".toByteArray()) }, tmpDir = d,
+                )
+                aReturned.countDown()
+                /* 模拟审计复现:续体被延迟,claim 未执行 */
+                kotlinx.coroutines.delay(10_000L)
+                ImportCoord.claim(resA!!)
+            } catch (e: CancellationException) {
+                /* A 的取消路径:自删快照(真实代码=调用方 catch) */
+                aCancelled = true
+                resA?.delete()
+            }
+        }
+        assertTrue(aReturned.await(5, TimeUnit.SECONDS))
+        /* B 到达:锁内接管 cancel A(delay 挂起点解除→catch 自删)→
+         *  join 等 A 收尾 → sweep 兜底 → B 独占复制 */
+        val bBytes = "bbbb".toByteArray()
+        val fB = ImportCoord.copyIn(open = { TrackedStream(bBytes) }, tmpDir = d)
+        ImportCoord.claim(fB)
+        jobA.join()
+        assertTrue("A 被接管协议终结(claim 竞态闭合)", aCancelled)
+        assertNotNull(resA)
+        assertFalse("A 的快照已被其取消路径删除", resA!!.exists())
+        assertTrue(fB.readBytes().contentEquals(bBytes))
+        fB.delete()
+        assertEquals("零残留", 0, d.listFiles()!!.size)
+        Unit
+    }
+
+    /** 页面销毁完整序列(批X 二版起;批Y 改链限定语义验证在
+     *  taggedSupersedeSparesOtherChain):read 阻塞中 cancel+
+     *  supersede(全局,接管路径)——流必关、协程必退、锁必释放、
+     *  零残留 */
     @Test
     fun supersedeClosesBlockedStreamWithoutNewIntent() = runBlocking {
         val d = dir()
@@ -181,13 +219,11 @@ class ImportCoordTest {
             }
         }
         assertTrue(aEntered.await(5, TimeUnit.SECONDS))
-        /* 页面销毁序列:取消协程+显式关流(旋转/离开组合) */
         jobA.cancel()
         ImportCoord.supersede()
         jobA.join()
         assertTrue("取消+supersede 必须关流(SWX-14)", closed.get())
         assertEquals("取消不得产出文件", null, resA)
-        /* 锁必须已释放:后续导入立即能进(否则 withTimeout 失败) */
         val f2 = withTimeout(2000) {
             ImportCoord.copyIn(
                 open = { TrackedStream("ok".toByteArray()) }, tmpDir = d,
@@ -200,10 +236,55 @@ class ImportCoordTest {
         Unit
     }
 
-    /** open 阻塞返回后取消必释放(批X 二版 SWX-14 第二用例,审计点名
-     *  "open 阻塞时发起新导入,旧任务不永久占用协调器"):open 回调
-     *  阻塞模拟 binder 慢;取消后放行 open——流打开后 read 循环第一
-     *  轮取消检查即退出,use 关流+锁释放(批W 机制,零新依赖) */
+    /** 链限定关流(批Y SWX-19):SAF 页面销毁只关 SAF 链——av 链
+     *  阻塞导入不被 saf 的 supersedeTag 误伤;匹配链才被终结 */
+    @Test
+    fun taggedSupersedeSparesOtherChain() = runBlocking {
+        val d = dir()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val aEntered = CountDownLatch(1)
+        val closed = AtomicBoolean(false)
+        val gate = Semaphore(0)
+        val av = object : InputStream() {
+            override fun read(): Int {
+                aEntered.countDown()
+                gate.acquire()    /* 阻塞:仅由 close 释放 */
+                /* close 后的解除必须抛异常走取消清理路径(EOF 会
+                 * 令空文件正常完成=测试陷阱) */
+                if (closed.get()) throw IOException("closed")
+                return -1
+            }
+            override fun close() {
+                closed.set(true)
+                gate.release()
+            }
+        }
+        var resA: File? = null
+        val jobA = scope.launch {
+            try {
+                resA = ImportCoord.copyIn(
+                    open = { av }, tmpDir = d, tag = ImportCoord.CHAIN_ACTION_VIEW,
+                )
+            } catch (e: IOException) {
+                /* 预期:本链 supersede 关流解除 */
+            }
+        }
+        assertTrue(aEntered.await(5, TimeUnit.SECONDS))
+        /* SAF 页面销毁:只关 SAF 链——av 的阻塞 read 不受影响 */
+        ImportCoord.supersedeTag(ImportCoord.CHAIN_SAF)
+        assertFalse("链不匹配不关流", closed.get())
+        /* av 链自己接管/销毁时才关 */
+        ImportCoord.supersedeTag(ImportCoord.CHAIN_ACTION_VIEW)
+        assertTrue("链匹配关流", closed.get())
+        jobA.cancelAndJoin()
+        assertEquals(null, resA)
+        assertEquals(0, d.listFiles()!!.size)
+        Unit
+    }
+
+    /** open 阻塞返回后取消必释放(批X 二版起):open 回调阻塞模拟
+     *  binder 慢;取消后放行 open——流打开后 read 循环第一轮取消
+     *  检查即退出,use 兜底关流+锁释放(批W 机制零新依赖) */
     @Test
     fun openBlockedTaskReleasesOnCancel() = runBlocking {
         val d = dir()
@@ -242,8 +323,7 @@ class ImportCoordTest {
         Unit
     }
 
-    /** 复制必须离开调用线程(批W SWX-11 行为证据保留):copyIn 全链
-     *  IO——read 发生线程不等于调用线程 */
+    /** 复制必须离开调用线程(批W SWX-11 行为证据) */
     @Test
     fun copyRunsOffCallerThread() = runBlocking {
         val d = dir()
@@ -260,15 +340,22 @@ class ImportCoordTest {
         Unit
     }
 
-    /** 等锁取消零开流(批W SWX-12 D 缺口结构证明保留):B 在锁上等待
-     *  时被取消——开流回调零执行,根本无流可泄 */
+    /** 等锁取消零开流(批W SWX-12 D 缺口结构证明):B 在锁上等待时
+     *  被取消——开流回调零执行,根本无流可泄;A 的预期关闭异常
+     *  显式 catch(十七轮审计测试质量项:未捕获堆栈噪音) */
     @Test
     fun cancelledWaiterNeverOpensStream() = runBlocking {
         val d = dir()
         val aEntered = CountDownLatch(1)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val a = TrackedStream(ByteArray(4), entered = aEntered, block = true)
-        val jobA = scope.launch { ImportCoord.copyIn(open = { a }, tmpDir = d) }
+        val jobA = scope.launch {
+            try {
+                ImportCoord.copyIn(open = { a }, tmpDir = d)
+            } catch (e: IOException) {
+                /* 预期:supersede 关流解除 */
+            }
+        }
         assertTrue(aEntered.await(5, TimeUnit.SECONDS))
         var opened = false
         val jobB = scope.launch {
@@ -285,7 +372,8 @@ class ImportCoordTest {
         Unit
     }
 
-    /** 交接窗口孤儿回收(批V SWX-09 语义保留) */
+    /** 交接窗口孤儿回收(批V SWX-09 语义保留):copyIn 返回但调用方
+     *  未及 claim 即消失,文件留登记表,下次锁内开头回收 */
     @Test
     fun orphanSweepedOnNextCopyIn() = runBlocking {
         val d = dir()
@@ -377,30 +465,30 @@ class ImportCoordTest {
         jobA.cancelAndJoin()
     }
 
-    /** 交付会话槽身份化生命周期(批X 二版 SWX-15):原子取走(双取
-     *  null)+身份化收尾(旧 session 不清新槽)+覆盖终结前任(删旧
-     *  快照)+cancelDeliver 身份匹配删快照/取走后无操作 */
+    /** 交付会话槽生命周期(批X 二版+批Y 更新):代际自增+原子取走+
+     *  身份化收尾+覆盖终结前任+取消无条件删快照(SWX-17) */
     @Test
     fun deliverSessionLifecycle() {
         val f1 = File.createTempFile("dlv1", ".tmp")
         val f2 = File.createTempFile("dlv2", ".tmp")
-        /* 开槽+原子取走 */
-        ImportCoord.openDeliver(f1, ByteArray(32), 1L, "n1")
-        val s1 = ImportCoord.takePendingPick()
-        assertNotNull(s1)
-        assertEquals(f1, s1!!.file)
+        /* 开槽返回带代际的会话,gen 严格自增 */
+        val s1 = ImportCoord.openDeliver(f1, ByteArray(32), 1L, "n1")
+        val g1 = s1.gen
+        assertTrue(g1 >= 1L)
+        assertEquals(f1, s1.file)
         assertEquals("n1", s1.name)
-        /* 取走即消费:第二次取 null,双回调双消费不可能 */
+        /* 原子取走:第二次取 null,双回调双消费不可能 */
+        assertEquals(s1, ImportCoord.takePendingPick())
         assertNull(ImportCoord.takePendingPick())
         /* closeDeliver 身份化:槽空时旧 session 收尾无操作;
          *  文件归交付协程删,close 不删 */
         ImportCoord.closeDeliver(s1)
         assertTrue(f1.exists())
-        /* 装新槽后,旧 session 的收尾不得清新槽 */
+        /* 旧 session 的收尾不得清新槽 */
         ImportCoord.openDeliver(f2, ByteArray(32), 2L, "n2")
         val s2 = ImportCoord.takePendingPick()
         assertNotNull(s2)
-        assertEquals(f2, s2!!.file)
+        assertTrue("代际自增", s2!!.gen > g1)
         ImportCoord.openDeliver(f2, ByteArray(32), 2L, "n2")
         ImportCoord.closeDeliver(s1)    /* 旧身份 */
         assertNotNull("旧协程清新槽被挡(SWX-15 第二交错)", ImportCoord.takePendingPick())
@@ -408,27 +496,57 @@ class ImportCoordTest {
         ImportCoord.openDeliver(f1, ByteArray(32), 1L, "n1")
         ImportCoord.openDeliver(f2, ByteArray(32), 2L, "n2")
         assertFalse("前任快照被覆盖终结删除", f1.exists())
-        /* cancelDeliver 身份匹配:槽装着该事务时删快照清槽
-         *  (身份须取自槽中现役——takePendingPick 取走即消费,
-         *  槽已空身份必不匹配) */
+        /* cancelDeliver:槽装着该事务时删快照清槽 */
         val s3 = ImportCoord.deliver
         assertNotNull(s3)
         ImportCoord.cancelDeliver(s3!!)
-        assertFalse("cancelDeliver 身份匹配删快照", f2.exists())
+        assertFalse("cancelDeliver 删快照", f2.exists())
         assertNull(ImportCoord.deliver)
-        /* 取走后 cancelDeliver 无操作:消费即终结,槽空身份不
-         *  匹配,不删该 session 的文件 */
-        val f3 = File.createTempFile("dlv3", ".tmp")
-        ImportCoord.openDeliver(f3, ByteArray(32), 3L, "n3")
-        val s4 = ImportCoord.takePendingPick()
-        assertNotNull(s4)
-        ImportCoord.cancelDeliver(s4!!)
-        assertTrue("取走后 cancel 无操作", f3.exists())
-        /* cancelDeliver 身份不匹配(槽空):不删文件不炸 */
-        ImportCoord.cancelDeliver(s1)
-        assertTrue("身份不匹配 cancel 无操作", s1.file === f1)
         f1.delete()
         f2.delete()
-        f3.delete()
+    }
+
+    /** 取走后取消必删快照(批Y SWX-17,审计确定的泄漏路径):模拟
+     *  CreateDocument 返回 null 的真实 UI 取消——取走(槽空)后
+     *  cancelDeliver 无条件删文件;批X 二版靠槽匹配删在此场景
+     *  必不成立=泄漏至 1GiB 累积,测试曾错误固化该行为 */
+    @Test
+    fun takeawayCancelDeletesSnapshot() {
+        val f = File.createTempFile("dlv", ".tmp")
+        val s = ImportCoord.openDeliver(f, ByteArray(32), 1L, "n")
+        val taken = ImportCoord.takePendingPick()
+        assertEquals(s, taken)
+        assertNull(ImportCoord.deliver)    /* 槽已空 */
+        ImportCoord.cancelDeliver(taken!!)
+        assertFalse("取走后取消快照必删(SWX-17 修复)", f.exists())
+        assertNull(ImportCoord.deliver)
+    }
+
+    /** 交付代际绑定(批Y SWX-15):A 的会话被 B 覆盖后,旧回调取走
+     *  的是 B 的会话——gen 与 A 记录的不匹配=事务已终结,调用方
+     *  防御清理不交付(输出 URI 与内容错配不可能);协调器层的
+     *  gen 语义直接验证,ChatScreen 的 gen 校验同构 */
+    @Test
+    fun stalePickerGenMismatch() {
+        val f1 = File.createTempFile("dlv1", ".tmp")
+        val f2 = File.createTempFile("dlv2", ".tmp")
+        /* A 开槽并记录 gen(模拟 ChatScreen myPickGen) */
+        val sA = ImportCoord.openDeliver(f1, ByteArray(32), 1L, "a")
+        val genA = sA.gen
+        /* B 到达覆盖:槽换 B,删 A 快照 */
+        val sB = ImportCoord.openDeliver(f2, ByteArray(32), 2L, "b")
+        assertFalse("A 快照被 B 覆盖终结删除", f1.exists())
+        assertTrue(sB.gen > genA)
+        /* A 的回调迟归:取走的是 B 的会话,gen 与 A 记录不匹配 */
+        val takenByA = ImportCoord.takePendingPick()
+        assertEquals(sB, takenByA)
+        assertFalse(
+            "旧回调 gen 不匹配=事务已终结,不交付",
+            takenByA!!.gen == genA,
+        )
+        assertTrue("B 的会话仍完好可交付", f2.exists())
+        /* B 自己的回调按 B 记录的 gen 匹配交付 */
+        assertTrue(takenByA.gen == sB.gen)
+        f2.delete()
     }
 }

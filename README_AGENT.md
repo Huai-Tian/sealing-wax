@@ -2238,6 +2238,59 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批Y:十七轮审计修复·任务身份三重贯穿(gen+Job+tag)(2026-12-04,
+  十七轮=批X 二版部分确认(主线程修复/A B C 测试改善)+4 P2(SWX-14
+  open 阶段不可取消/SWX-15 回调错配/SWX-17 取消输出选择快照泄漏
+  /SWX-18 claim 竞态,审计独立复现)+1 P3(SWX-19 全局关流误伤他链),
+  审计核心判词:复制锁/快照认领/输出选择器三概念各自持状态而无
+  一任务身份贯穿)**:**Y-1 锁内接管协议(SWX-18/19)**:copyIn 锁内
+  登记调用方协程 Job(新任务拿锁后 cancel 前任+关其活动流(阻塞
+  read 解除)+join 等其收尾(前任取消 catch 自删快照)→sweep 兜底→
+  才开新流)——claim 竞态(前任 copyIn 返回未及认领、新任务拿锁删
+  文件而前任任务活着继续用,审计单线程调度复现)结构性闭合:后到
+  =终结前任整个后续任务而非只删登记;跨入口(SAF/ACTION_VIEW
+  不同作用域)前任同被终结,单槽语义完整落地;**实施两深坑入册**:
+  ①withContext 内 currentCoroutineContext()[Job] 是它创建的内部
+  DispatchedCoroutine(批X 一版死锁分析的"withContext 不创建 Job"
+  旧假设纠正,实测 activeTask=DispatchedCoroutine{Completed}),登记
+  它=cancel 已完成的内部 job 传播不到调用方外层续体——me 必须在
+  withContext 外捕获=真正的调用方协程;②自我接管死锁:同协程
+  顺序两次 copyIn,prev===me 跳过(自我 cancel+join 是结构死锁)。
+  **Y-2 交付代际(SWX-15)**:DeliverSession 内置自增 gen,ChatScreen
+  记 myPickGen(rememberSaveable 抗旋转),回调取走会话后校验
+  s.gen==myPickGen——旧选择器回调在后到导入覆盖后返回时识别出
+  事务已终结,防御清理用户目标不交付,输出 URI 与内容错配不可能;
+  gen 不匹配时不 cancelDeliver(槽内会话属新事务,不动其文件)。
+  **Y-3 取消清理(SWX-17,审计确定的泄漏路径)**:cancelDeliver 改
+  无条件删快照——事务已死文件必删,不依赖槽位(取走后槽已空,
+  批X 二版靠槽匹配删在此场景必不成立=用户取消输出选择快照至
+  1GiB 滞留累积;批X 的测试曾错误固化该泄漏行为,断言已反转);
+  槽位清理保留身份匹配防误清新事务。**Y-4 链 tag(SWX-19)**:
+  copyIn 带 tag(saf/av),supersedeTag 只关匹配链活动流——
+  ChatScreen onDispose 改 supersedeTag(CHAIN_SAF),页面销毁不再
+  误伤 ACTION_VIEW 正在进行的导入;全局 supersede() 保留(接管路径
+  用,锁内协议的关流步骤同语义)。**Y-5 SWX-14 open 阶段(诚实
+  部分修)**:锁内开流前补快速取消检查(等锁期间被取消拿锁即退
+  不发起 open);接管 join 有界等待保证 open 阻塞旧任务最终释放
+  锁;open 同步 binder 调用不可中断,由 Android binder 固有超时
+  兜底入册;CancellationSignal 集成需 Android 层抽象破坏纯 Kotlin
+  可测性,列后续项入册。**Y-6 测试(审计点名缺口逐项,14 用例
+  47→51)**:claimRaceResolvedByTakeover(审计复现场景:A 返回未及
+  claim+续体延迟,B 锁内接管终结 A,断言 A 取消退出+快照自删+B
+  独占+零残留)+taggedSupersedeSparesOtherChain(链限定关流双向:
+  saf 的销毁不关 av 的阻塞流,匹配链才终结;修正测试流 EOF 陷阱:
+  close 后 read 返 -1 会令空文件正常完成而非走取消清理)+
+  takeawayCancelDeletesSnapshot(SWX-17:取走后取消快照必删)+
+  stalePickerGenMismatch(SWX-15:旧回调拿新会话 gen 不匹配防御)+
+  cancelledWaiterNeverOpensStream 的 A 显式 catch IOException(审计
+  测试质量项:未捕获堆栈噪音)。**旧项保持**:批V/W/X 全链+计数器
+  17B/JNI/公共门复查无回归。**审计环境口径**:十七轮 Native
+  8/8(fuzz 未计,本地 9/9 含 23.99s)/ASan/JNI 双模式/vectors
+  一致/XML 11/11;47 JVM 审计环境阻塞(镜像 DNS),本地 51/51+
+  assembleDebug 绿;gradlew 权限位注记延续(Windows zip 不保留
+  Unix 执行位,审计侧 sh gradlew 可绕过)。验证:gradle 全链绿
+  (assembleDebug+testDebugUnitTest 51/51)+host ctest 9/9(fuzz
+  23.99s 含)。
 * **1.1.1 批X 二版:十六轮审计修复·取消显式关流+交付事务身份化
   (2026-12-04,十六轮=批W 的 SWX-11 正式关闭("最值得肯定的改动"),
   剩 SWX-14/15(P2)+SWX-16(P3),无密码学回归;**一版教训入册**:
