@@ -2238,6 +2238,52 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批Z:十八轮审计修复·身份原子化+单请求纪律+有界接管(2026-12-04,
+  十八轮=批Y 的 SWX-17 确认修复/SWX-18 基本修复(终结旧任务是真修复)/
+  SWX-19 基本修复,剩 SWX-20/21(P2)+SWX-22(P3),无原生回归;审计核心
+  判词"任务 Job 的身份和系统选择器请求的身份不是同一个东西,两个
+  生命周期必须分别管理"+指出批Y 的 stalePickerGenMismatch 测试是
+  "局部常量模拟"而非真实模型)**:**Z-1 SWX-20 单请求纪律(本轮最重要
+  逻辑问题)**:失效链成立——myPickGen 可变共享,B 完成导入更新
+  myPickGen=genB 后,A 的旧回调读到的已是 genB,s.gen==myPickGen
+  必过=校验形同虚设,根因="一个 launcher 两个 pending 请求"共存;
+  修=协调器 awaitDeliverFree(suspend 轮询挂起,可取消)——两条导入
+  链在 openDeliver 之前等待槽空闲:上一事务的选择器未返回时新导入
+  挂起排队而非覆盖接管,单请求纪律成立后槽中会话必然对应唯一
+  pending 回调,myPickGen 校验真正绑定启动事务;新测试为真实状态
+  模型(A pending→B 的导入 awaitDeliverFree 挂起→A 回调消费→B 放
+  行开槽,断言排队期间槽仍是 A+B 的开槽晚于 A 消费)。**Z-2 SWX-21
+  锁前身份+有界接管**:①任务登记提前到拿锁后 open 之前(Active 封
+  装内)——A 卡 provider open 阶段(流未开无物可关)时,supersede/
+  supersedeTag 不等锁即 cancel 其任务,open 返回后第一轮取消检查
+  即退出锁释放(新用例 supersedeCancelsOpenBlockedTask:A 卡 open
+  →supersede 锁外取消→open 放行→A 无需手动 cancel 即退出);②锁
+  等待与前任 join 均有界(默认 30s,可注入):顽固持锁者/顽固前任下
+  新导入响亮失败(SWX_E_TAKEOVER,普通异常不被取消 catch 吞,可
+  重试)——批Y 的"join 无上限"落实(新用例 takeoverTimesOutLoudly
+  注入 300ms 超时断言百毫秒级响亮失败);③锁等待用轮询式(本版
+  kotlinx 的 Mutex.tryLock 无超时重载,withTimeout+lock 有"已获
+  锁仍抛超时"的竞态泄漏窗口,轮询 tryLock+可取消 delay+时限判定
+  无边界竞态,正常路径首次尝试即成功零开销);CancellationSignal
+  (openAssetFileDescriptor 带 signal,API 19+ 满足 minSdk 24)需
+  Android 层抽象破坏纯 Kotlin 可测性,列后续项入册(与审计建议
+  的"真实 Android 专项测试"同期)。**Z-3 SWX-22 Active 原子封装**:
+  activeStream/activeTag/activeTask 三独立 @Volatile 变量合并为
+  不可分割的 Active(stream,tag,job) 单 AtomicReference——审计复现
+  的交错(UI 线程查 tag→前任已清→新任已登记→关到新任的流)由
+  CAS 封死:supersede/supersedeTag 摘下仍持有旧引用的赢家才执行
+  关流+取消;Active 完成后整体保留(含 job)供下一任接管(claim
+  竞态终结对象由此贯穿),已关流的 stale 引用重复关幂等无害入注。
+  **Z-4 gradlew 权限位(本轮落地建议)**:git 内 gradlew 本就
+  100755,Windows zip 工具丢位——打包改用 git archive --format=zip
+  导出(保留 Unix 执行位),替代 Windows 压缩工具;CI 的 chmod +x
+  既有。**旧项保持**:批V/W/X/Y 全链+计数器 17B/JNI/公共门复查无
+  回归。**审计环境口径**:十八轮 Native 8/8(fuzz 未计,本地 9/9
+  含 26.54s)/ASan 选定 7 项/JNI 双模式/vectors 一致/XML 12/12;
+  ImportCoordTest 审计独立跑 14/14;51 JVM 审计环境阻塞(镜像
+  DNS),本地 54/54+assembleDebug 绿。验证:gradle 全链绿
+  (assembleDebug+testDebugUnitTest 54/54)+host ctest 9/9(fuzz
+  26.54s 含)。
 * **1.1.1 批Y:十七轮审计修复·任务身份三重贯穿(gen+Job+tag)(2026-12-04,
   十七轮=批X 二版部分确认(主线程修复/A B C 测试改善)+4 P2(SWX-14
   open 阶段不可取消/SWX-15 回调错配/SWX-17 取消输出选择快照泄漏

@@ -465,6 +465,10 @@ fun ChatScreen(
                 val meta = withContext(SessionManager.sessionDispatcher) {
                     s.inputStream().use { SessionManager.peekSwxMeta(it) }
                 }
+                /* 单请求纪律(批Z SWX-20):上一事务的选择器未返回
+                 *  时挂起排队而非覆盖接管——回调只对应唯一 pending
+                 *  事务,myPickGen 校验由此绑定启动事务 */
+                ImportCoord.awaitDeliverFree()
                 /* 交付会话开槽+代际记录(批W SWX-13;批Y SWX-15):
                  *  hash/peek 全部完成后一次写槽,跨旋转存续;SAF 与
                  *  注入两链共用;gen 记入 myPickGen 供回调校验 */
@@ -536,6 +540,9 @@ fun ChatScreen(
             val meta = withContext(SessionManager.sessionDispatcher) {
                 f.inputStream().use { SessionManager.peekSwxMeta(it) }
             }
+            /* 单请求纪律(批Z SWX-20):上一事务的选择器未返回时
+             *  挂起排队而非覆盖接管——回调只对应唯一 pending 事务 */
+            ImportCoord.awaitDeliverFree()
             /* 交付会话开槽+代际记录(批W SWX-13;批Y SWX-15):SAF 与
              *  注入两链共用,hash/peek 完成后一次写槽,旋转无损 */
             val dSession = ImportCoord.openDeliver(f, hash, meta.size, meta.name)

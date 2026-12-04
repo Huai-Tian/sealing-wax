@@ -530,10 +530,12 @@ class ImportCoordTest {
     fun stalePickerGenMismatch() {
         val f1 = File.createTempFile("dlv1", ".tmp")
         val f2 = File.createTempFile("dlv2", ".tmp")
-        /* A 开槽并记录 gen(模拟 ChatScreen myPickGen) */
+        /* A 开槽并记录 gen(模拟 ChatScreen myPickGen)。注:批Z 单
+         *  请求纪律(awaitDeliverFree)已封死产品路径的覆盖接管,本
+         *  用例保留为协调器 API 层的防御语义验证 */
         val sA = ImportCoord.openDeliver(f1, ByteArray(32), 1L, "a")
         val genA = sA.gen
-        /* B 到达覆盖:槽换 B,删 A 快照 */
+        /* 直接覆盖(防御层):槽换 B,删 A 快照 */
         val sB = ImportCoord.openDeliver(f2, ByteArray(32), 2L, "b")
         assertFalse("A 快照被 B 覆盖终结删除", f1.exists())
         assertTrue(sB.gen > genA)
@@ -548,5 +550,138 @@ class ImportCoordTest {
         /* B 自己的回调按 B 记录的 gen 匹配交付 */
         assertTrue(takenByA.gen == sB.gen)
         f2.delete()
+    }
+
+    /** 单请求纪律真实状态模型(批Z SWX-20,十八轮审计点名既有
+     *  stalePickerGenMismatch 是"局部常量模拟"而非真实模型):A 的
+     *  picker pending 期间 B 的导入协程 awaitDeliverFree 挂起排队
+     *  ——不覆盖接管;A 回调消费后 B 才放行开槽,旧回调不可能
+     *  消费新会话(失效链=B 更新 myPickGen 后旧回调读到新值)由
+     *  排队时序封死 */
+    @Test
+    fun pickerSingleRequestDiscipline() = runBlocking {
+        val f1 = File.createTempFile("dlv1", ".tmp")
+        val f2 = File.createTempFile("dlv2", ".tmp")
+        /* A 开槽(picker pending) */
+        val sA = ImportCoord.openDeliver(f1, ByteArray(32), 1L, "a")
+        val genA = sA.gen
+        /* B 的导入协程:开槽前排入 awaitDeliverFree(槽被 A 占) */
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val bThru = CountDownLatch(1)
+        var bSession: ImportCoord.DeliverSession? = null
+        val jobB = scope.launch {
+            ImportCoord.awaitDeliverFree()    /* 排队挂起 */
+            bThru.countDown()                /* 放行信号 */
+            bSession = ImportCoord.openDeliver(f2, ByteArray(32), 2L, "b")
+        }
+        /* 排队未放行:槽仍是 A,单请求纪律成立 */
+        assertFalse("B 必须排队等待(不覆盖接管)", bThru.await(400, TimeUnit.MILLISECONDS))
+        assertEquals("槽仍是 A 的 pending 事务", sA, ImportCoord.deliver)
+        /* A 的回调返回消费自己的事务 */
+        val takenByA = ImportCoord.takePendingPick()
+        assertEquals(sA, takenByA)
+        assertNull(ImportCoord.deliver)
+        /* B 放行:awaitDeliverFree 返回后才开槽 */
+        assertTrue("A 消费后 B 放行", bThru.await(5, TimeUnit.SECONDS))
+        jobB.join()
+        val sb = bSession
+        assertNotNull("B 正常开槽", sb)
+        assertTrue("B 的代际晚于 A", sb!!.gen > genA)
+        assertEquals("B 的会话在槽", sb, ImportCoord.deliver)
+        /* B 的回调消费自己的事务(gen 校验必然匹配) */
+        assertEquals(sb, ImportCoord.takePendingPick())
+        /* A 的回调已消费完毕,不可能再消费 B(单请求纪律时序保证) */
+        f1.delete()
+        f2.delete()
+        Unit
+    }
+
+    /** 接管超时响亮失败(批Z SWX-21 情况 B):顽固 provider(close
+     *  无效)持锁时,B 的锁等待注入小超时——超时抛普通异常(
+     *  SWX_E_TAKEOVER,不被调用方取消 catch 吞)可重试,不再永挂;
+     *  批Y 的"join 无上限"落实为有界 */
+    @Test
+    fun takeoverTimesOutLoudly() = runBlocking {
+        val d = dir()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val aEntered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val stubborn = object : InputStream() {
+            override fun read(): Int {
+                aEntered.countDown()
+                release.await(5, TimeUnit.SECONDS)    /* close 不解除:顽固 provider */
+                return -1
+            }
+            override fun close() { /* 顽固 provider:close 不放行 */ }
+        }
+        val jobA = scope.launch { ImportCoord.copyIn(open = { stubborn }, tmpDir = d) }
+        assertTrue(aEntered.await(5, TimeUnit.SECONDS))
+        /* B:锁等待注入小超时→响亮失败 */
+        var thrown = false
+        val start = System.nanoTime()
+        try {
+            ImportCoord.copyIn(
+                open = { TrackedStream("b".toByteArray()) },
+                tmpDir = d,
+                takeoverTimeoutMs = 300L,
+            )
+        } catch (e: IllegalStateException) {
+            /* error("SWX_E_TAKEOVER") */
+            thrown = true
+        }
+        assertTrue("顽固持锁者下接管超时响亮失败", thrown)
+        assertTrue(
+            "超时失败要快(百毫秒级,非永挂)",
+            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) < 5000,
+        )
+        /* 测试收尾:放行顽固流令 A 退出(防线程泄漏) */
+        release.countDown()
+        jobA.cancelAndJoin()
+        Unit
+    }
+
+    /** 锁前身份的锁外取消(批Z SWX-21 情况 A):A 卡 provider open
+     *  阶段(流未开、无物可关)时,supersede 不等锁即 cancel 其
+     *  任务(锁前登记的 Active.job)——open 返回后第一轮取消检查
+     *  即退出锁释放;A 无需手动 cancel */
+    @Test
+    fun supersedeCancelsOpenBlockedTask() = runBlocking {
+        val d = dir()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val openStarted = CountDownLatch(1)
+        val openGate = Semaphore(0)
+        val closed = AtomicBoolean(false)
+        var resA: File? = null
+        val jobA = scope.launch {
+            resA = ImportCoord.copyIn(
+                open = {
+                    openStarted.countDown()
+                    openGate.acquire()    /* open 阻塞:模拟 binder 慢 */
+                    object : InputStream() {
+                        override fun read(): Int = -1
+                        override fun close() { closed.set(true) }
+                    }
+                },
+                tmpDir = d,
+            )
+        }
+        assertTrue(openStarted.await(5, TimeUnit.SECONDS))
+        /* supersede(锁外,不等 A 释放锁):cancel 已登记的任务 */
+        ImportCoord.supersede()
+        openGate.release()    /* open 返回→read 第一轮取消检查退出 */
+        jobA.join()    /* A 以取消结束,无需测试侧 cancel */
+        assertEquals("取消不得产出文件", null, resA)
+        assertTrue("open 返回后流必关(use 兜底)", closed.get())
+        /* 锁已释放:后续导入立即能进 */
+        val f2 = withTimeout(2000) {
+            ImportCoord.copyIn(
+                open = { TrackedStream("ok".toByteArray()) }, tmpDir = d,
+            )
+        }
+        ImportCoord.claim(f2)
+        assertTrue(f2.readBytes().contentEquals("ok".toByteArray()))
+        f2.delete()
+        assertEquals("A 半成品零残留", 0, d.listFiles()!!.size)
+        Unit
     }
 }
