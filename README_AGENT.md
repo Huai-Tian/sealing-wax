@@ -2238,6 +2238,51 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批BB:二十轮审计修复·取消注册原子化(2026-12-04,二十轮=
+  批AA 全部确认(SWX-23/24 关闭+gradlew 755 确认),仅剩 1 项 P2
+  (SWX-25)——审计独立复现的注册竞态:取消与注册非原子,无新原生
+  改动;审计判词"非常接近导入生命周期的收敛状态,只需集中解决
+  一个核心问题")**:**BB-1 SWX-25 CancelRegistry 原子注册器(审计
+  参考代码采纳)**:竞态=A 发布 Active 后、register 前被 supersede
+  摘除——句柄注册进已死列表无人调用,Provider 拿未取消 signal 的
+  open 阻塞不可解除,取消链断裂(实测复现:Job 取消=true/句柄调用
+  =false/Provider 仍阻塞=true/新任务超时失败=true);修复=注册器
+  内部记忆取消状态(synchronized 内判态,锁外调句柄):cancelAll
+  先置 cancelled 再取消全部,此后任何 register 立即调用新句柄——
+  不变量"已取消的任务永远不能再注册一个没有被取消的句柄"结构
+  成立;Active.handles(List)→Active.registry(CancelRegistry),
+  supersede/supersedeTag/接管段统一 cancelAll。**BB-2 旧任务重新
+  发布封死(审计关联问题)**:open 返回后不再无条件 active.set——
+  preActive 引用保存,CAS(preActive→含流 Active) 发布检查:成功=
+  正常补流引用;失败(已被 supersede/接管摘除)=已取消任务,立即
+  关闭刚返回的流+SWX_E_TAKEOVER 响亮退出(普通异常,调用方既有
+  gen 门/scope.isActive 检查静默)——"已被移除的 Active 不能被
+  旧任务重新发布"不变量成立,状态所有权不破坏。**BB-3 测试
+  (审计点名时序+自造坑入册)**:onBeforeOpen 测试钩子(ensureActive
+  之后 open 之前,生产 null 零开销)制造"A 发布后暂停"的精确
+  交错;新用例①cancelBeforeRegisterStillCancelsHandle:A 发布后
+  停钩子→supersede→放行 register→断言句柄立即被调+open 阻塞被
+  解除+A 退出锁释放(审计点名的"取消发生在 register 之前"确定性
+  测试);②staleTaskCannotRepublishActive:A 被摘除后 Provider 无视
+  取消返回流→CAS 必败→断言流被关/active 保持 null/新任务正常;
+  ③supersedeCancelsOpenBlockedTask 补 catch(IllegalStateException)
+  (批BB 起该路径从取消检查退出变为 CAS 失败退出,防未捕获堆栈
+  噪音)。**实施坑入册(测试基建)**:第一版门控用 Semaphore 许可
+  对偶(release/acquire)+钩子在 f2 之后才清理——f2 的 copyIn 再次
+  走钩子卡在许可 0 的 acquire(Semaphore.acquire 不响应协程取消,
+  withTimeout 的 event loop 计时器在主线程阻塞时也死)→ 全量挂死;
+  重构=门控全用 CountDownLatch(await 带超时上限,无许可计数陷阱)
+  +钩子在 jobA.join() 后立即置 null——测试纪律入册:全局钩子必须
+  在依赖它的断言完成后立刻清理,f2 前清理。20→22 用例。**旧项
+  保持**:批V~AA 全链+计数器 17B/JNI/公共门复查无回归。**审计
+  环境口径**:二十轮 Native 8/8(fuzz 未计,本地 9/9 含 26.60s)/
+  ASan 选定/JNI 双模式/vectors 一致/XML 12/12;ImportCoordTest
+  审计独立跑 20/20;57 JVM 审计环境阻塞(镜像 DNS),本地 59/59+
+  assembleDebug 绿。验证:gradle 全链绿(assembleDebug+
+  testDebugUnitTest 59/59)+host ctest 9/9(fuzz 26.60s 含)。
+  **下一轮定位(审计建议)**:注册竞态复测通过即"值得进入更接近
+  发布候选版本的审计阶段";真实 ContentProvider 打开阶段取消/关闭
+  的设备级实测。
 * **1.1.1 批AA:十九轮审计修复·异常终态+Provider 真取消(2026-12-04,
   十九轮=批Z 被评为"明显成功的结构性修复"(SWX-18/20/22 确认,17/17
   专项过),剩 SWX-23/21(P2)+SWX-24(P3),无原生回归;审计判词"把最后

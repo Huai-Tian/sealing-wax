@@ -653,20 +653,28 @@ class ImportCoordTest {
         val closed = AtomicBoolean(false)
         var resA: File? = null
         val jobA = scope.launch {
-            resA = ImportCoord.copyIn(
-                open = {
-                    openStarted.countDown()
-                    openGate.acquire()    /* open 阻塞:模拟 binder 慢 */
-                    object : InputStream() {
-                        override fun read(): Int = -1
-                        override fun close() { closed.set(true) }
-                    }
-                },
-                tmpDir = d,
-            )
+            try {
+                resA = ImportCoord.copyIn(
+                    open = {
+                        openStarted.countDown()
+                        openGate.acquire()    /* open 阻塞:模拟 binder 慢 */
+                        object : InputStream() {
+                            override fun read(): Int = -1
+                            override fun close() { closed.set(true) }
+                        }
+                    },
+                    tmpDir = d,
+                )
+            } catch (e: IOException) {
+                /* 预期路径之一 */
+            } catch (e: IllegalStateException) {
+                /* 批BB 起的另一预期路径:supersede 已摘 Active,
+                 *  open 返回后 CAS 发布必败→关流+SWX_E_TAKEOVER
+                 *  (非法态响亮退出,防未捕获堆栈噪音) */
+            }
         }
         assertTrue(openStarted.await(5, TimeUnit.SECONDS))
-        /* supersede(锁外,不等 A 释放锁):cancel 已登记的任务 */
+        /* supersede(锁外,不等 A 释放锁):摘下 Active+cancel 任务 */
         ImportCoord.supersede()
         openGate.release()    /* open 返回→read 第一轮取消检查退出 */
         jobA.join()    /* A 以取消结束,无需测试侧 cancel */
@@ -785,5 +793,120 @@ class ImportCoordTest {
         assertEquals(sB, ImportCoord.takePendingPick())
         assertTrue("B 的快照完好可交付", f2.exists())
         f2.delete()
+    }
+
+    /** 注册竞态(批BB SWX-25,二十轮审计独立复现的精确交错):A 发布
+     *  Active 后、register 前被 supersede 摘除——修复前句柄注册进
+     *  已死列表无人调用(Provider 拿未取消 signal 的 open 阻塞不可
+     *  解除,取消链断裂);修复后 CancelRegistry 记忆取消状态,此后
+     *  register 的句柄立即被调,open 阻塞仍可解除,A 退出锁释放。
+     *  门控全用 CountDownLatch(带超时上限,无 Semaphore 许可计数
+     *  陷阱);钩子在 join 后立即置 null,后续 f2 不再走钩子 */
+    @Test
+    fun cancelBeforeRegisterStillCancelsHandle() = runBlocking {
+        val d = dir()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val aAtHook = CountDownLatch(1)
+        val resumeA = CountDownLatch(1)
+        ImportCoord.onBeforeOpen = {
+            aAtHook.countDown()
+            resumeA.await(5, TimeUnit.SECONDS)    /* 等 supersede 完成后才放行 */
+        }
+        val handleCancelled = AtomicBoolean(false)
+        val handleFired = CountDownLatch(1)
+        var resA: File? = null
+        val jobA = scope.launch {
+            try {
+                resA = ImportCoord.copyIn(
+                    open = { register ->
+                        register {
+                            handleCancelled.set(true)
+                            handleFired.countDown()    /* 句柄取消解除 open 阻塞 */
+                        }
+                        handleFired.await(5, TimeUnit.SECONDS)    /* open 阻塞:仅由句柄解除 */
+                        throw IOException("OperationCanceled")
+                    },
+                    tmpDir = d,
+                )
+            } catch (e: IOException) {
+                /* 预期:取消信号触发的 provider 异常 */
+            }
+        }
+        /* A 到达钩子(Active 已发布,register 未执行) */
+        assertTrue(aAtHook.await(5, TimeUnit.SECONDS))
+        /* 精确交错:此刻 supersede——句柄尚未注册,registry 记忆
+         *  取消状态后 A 的 register 必须立即触发取消 */
+        ImportCoord.supersede()
+        resumeA.countDown()    /* 放行 A 进入 register */
+        jobA.join()
+        ImportCoord.onBeforeOpen = null    /* 立即清钩子:f2 不走钩子 */
+        assertTrue(
+            "取消先于注册:句柄必须立即被调(注册器记忆取消状态)",
+            handleCancelled.get(),
+        )
+        assertEquals("取消不得产出文件", null, resA)
+        /* A 退出锁释放:后续导入立即能进 */
+        val f2 = withTimeout(2000) {
+            ImportCoord.copyIn(
+                open = { TrackedStream("ok".toByteArray()) }, tmpDir = d,
+            )
+        }
+        ImportCoord.claim(f2)
+        assertTrue(f2.readBytes().contentEquals("ok".toByteArray()))
+        f2.delete()
+        assertEquals("A 半成品零残留", 0, d.listFiles()!!.size)
+        Unit
+    }
+
+    /** 旧任务不得重新发布 Active(批BB SWX-25 关联问题):A 被
+     *  supersede 摘除后,Provider 无视取消仍返回了流——CAS 发布
+     *  必败:立即关闭刚返回的流+响亮退出,active 保持 null(状态
+     *  所有权不破坏),新任务正常登记。门控同款 latch 纪律 */
+    @Test
+    fun staleTaskCannotRepublishActive() = runBlocking {
+        val d = dir()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val aAtHook = CountDownLatch(1)
+        val resumeA = CountDownLatch(1)
+        ImportCoord.onBeforeOpen = {
+            aAtHook.countDown()
+            resumeA.await(5, TimeUnit.SECONDS)
+        }
+        val closed = AtomicBoolean(false)
+        var resA: File? = null
+        val jobA = scope.launch {
+            try {
+                resA = ImportCoord.copyIn(
+                    open = {
+                        /* 顽固 provider:无视取消,直接返回流 */
+                        object : InputStream() {
+                            override fun read(): Int = -1
+                            override fun close() { closed.set(true) }
+                        }
+                    },
+                    tmpDir = d,
+                )
+            } catch (e: IllegalStateException) {
+                /* 预期:旧任务 CAS 发布必败→SWX_E_TAKEOVER */
+            }
+        }
+        assertTrue(aAtHook.await(5, TimeUnit.SECONDS))
+        ImportCoord.supersede()    /* 先摘除再放行:open 返回时已无所有权 */
+        resumeA.countDown()
+        jobA.join()
+        ImportCoord.onBeforeOpen = null    /* 立即清钩子 */
+        assertEquals("旧任务不得产出", null, resA)
+        assertTrue("CAS 失败必须关掉刚返回的流", closed.get())
+        /* 新任务正常登记接管(锁已释放) */
+        val f2 = withTimeout(2000) {
+            ImportCoord.copyIn(
+                open = { TrackedStream("ok".toByteArray()) }, tmpDir = d,
+            )
+        }
+        ImportCoord.claim(f2)
+        assertTrue(f2.readBytes().contentEquals("ok".toByteArray()))
+        f2.delete()
+        assertEquals("A 半成品零残留", 0, d.listFiles()!!.size)
+        Unit
     }
 }

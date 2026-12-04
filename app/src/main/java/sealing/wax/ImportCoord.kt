@@ -86,16 +86,48 @@ object ImportCoord {
         fun cancel()
     }
 
-    /** 活动导入的不可分割状态(批Z SWX-22;批AA 加取消句柄):
-     *  流+链+任务+信号四元一体;stream 为 null=open 阶段未返(任务
-     *  已登记,handles 里的 signal 可真取消 open 阻塞);完成后整体
-     *  保留(含 job)供下一任接管——claim 竞态的终结对象由此贯穿,
-     *  清理仅三个写者:supersede 系 CAS/接管段/下任登记覆盖 */
+    /** 取消句柄注册器(批BB 二十轮 SWX-25):取消状态在注册器内部
+     *  记忆——cancelAll 先置 cancelled 再取消全部;此后任何 register
+     *  立即调用新句柄。消除"A 发布 Active 后、register 前被
+     *  supersede 摘除"的竞态窗口(修复前句柄注册进已死列表无人
+     *  调用,Provider 拿未取消 signal 的 open 阻塞不可解除,取消链
+     *  断裂);不变量:已取消的任务永远不能再注册一个没有被取消
+     *  的句柄;持锁仅做状态判断,句柄调用在锁外(外部代码不持锁) */
+    private class CancelRegistry {
+        private val lock = Any()
+        private var cancelled = false
+        private val handles = mutableListOf<CancelHandle>()
+
+        fun register(h: CancelHandle) {
+            val cancelNow = synchronized(lock) {
+                if (cancelled) true else {
+                    handles.add(h)
+                    false
+                }
+            }
+            if (cancelNow) h.cancel()
+        }
+
+        fun cancelAll() {
+            val pending = synchronized(lock) {
+                cancelled = true
+                handles.toList()
+            }
+            pending.forEach { h -> runCatching { h.cancel() } }
+        }
+    }
+
+    /** 活动导入的不可分割状态(批Z SWX-22;批AA 加取消句柄;批BB
+     *  registry 换 List):流+链+任务+注册器四元一体;stream 为
+     *  null=open 阶段未返(任务已登记,注册器可真取消 open 阻塞);
+     *  完成后整体保留(含 job)供下一任接管——claim 竞态的终结
+     *  对象由此贯穿,清理仅三个写者:supersede 系 CAS/接管段/
+     *  下任登记覆盖 */
     private class Active(
         val stream: InputStream?,
         val tag: String?,
         val job: Job?,
-        val handles: List<CancelHandle>,
+        val registry: CancelRegistry,
     )
 
     /** 单任务串行互斥(十四轮 SWX-08):同一时刻至多一个任务在
@@ -124,6 +156,12 @@ object ImportCoord {
     @Volatile
     var onLockAttempt: (() -> Unit)? = null
 
+    /** 测试钩子(批BB SWX-25):copyIn 的 ensureActive 之后、open
+     *  之前回调——制造"A 发布 Active 后、register 前被 supersede"
+     *  的精确交错;生产恒 null 零开销 */
+    @Volatile
+    var onBeforeOpen: (() -> Unit)? = null
+
     /** 全局接管(ACTION_VIEW 新请求/测试):CAS 摘下当前活动导入,
      *  关其流(阻塞 read 以异常解除)+取消其任务(卡 open 阶段者
      *  由 open 返回后的取消检查退出);协程取消不打断同步 IO,
@@ -133,8 +171,9 @@ object ImportCoord {
             val cur = active.get() ?: return
             if (active.compareAndSet(cur, null)) {
                 /* signal 先于关流:open 阻塞由取消信号解除(真取消,
-                 *  批AA SWX-21),流阻塞由 close 解除 */
-                cur.handles.forEach { h -> runCatching { h.cancel() } }
+                 *  批AA SWX-21;批BB registry 记忆取消状态,此后
+                 *  register 的句柄立即被调),流阻塞由 close 解除 */
+                cur.registry.cancelAll()
                 cur.stream?.let { s -> runCatching { s.close() } }
                 cur.job?.cancel()
                 return
@@ -149,7 +188,7 @@ object ImportCoord {
             val cur = active.get() ?: return
             if (cur.tag != tag) return
             if (active.compareAndSet(cur, null)) {
-                cur.handles.forEach { h -> runCatching { h.cancel() } }
+                cur.registry.cancelAll()
                 cur.stream?.let { s -> runCatching { s.close() } }
                 cur.job?.cancel()
                 return
@@ -258,8 +297,8 @@ object ImportCoord {
                 active.get()?.let { prev ->
                     if (prev.job !== me) {
                         /* signal 先于关流(批AA SWX-21):持锁阻塞的
-                         *  open 由取消信号真解除 */
-                        prev.handles.forEach { h -> runCatching { h.cancel() } }
+                         *  open 由取消信号真解除(批BB registry) */
+                        prev.registry.cancelAll()
                         prev.job?.cancel()
                         prev.stream?.let { s -> runCatching { s.close() } }
                         active.set(null)
@@ -270,12 +309,14 @@ object ImportCoord {
                         }
                     }
                 }
-                /* 锁前身份(批Z SWX-21 情况 A;批AA 带取消句柄容器):
-                 *  拿锁后立即登记任务身份(open 之前,流未开)——A 卡
-                 *  provider open 阶段时 supersede 系不等锁即可
-                 *  cancel,注册的取消信号真解除 open 阻塞 */
-                val handles = java.util.concurrent.CopyOnWriteArrayList<CancelHandle>()
-                active.set(Active(null, tag, me, handles))
+                /* 锁前身份(批Z SWX-21 情况 A;批AA registry;批BB
+                 *  preActive 引用):拿锁后立即登记任务身份(open
+                 *  之前,流未开)——A 卡 provider open 阶段时 supersede
+                 *  系不等锁即可 cancel;preActive 供 open 返回后的
+                 *  CAS 发布检查(已被摘除的旧任务不得重新发布) */
+                val registry = CancelRegistry()
+                val preActive = Active(null, tag, me, registry)
+                active.set(preActive)
                 /* 上次任务的交接窗口孤儿(返回后赋值前被取消):
                  *  串行保证此刻无并发持有者,直接回收 */
                 lastSnap?.let { it.delete() }
@@ -283,11 +324,23 @@ object ImportCoord {
                 /* 开流前快速取消检查(批Y):等锁期间被取消的任务
                  *  拿锁后立即退出,不发起 open */
                 currentCoroutineContext().ensureActive()
-                open { h -> handles.add(h) }.use { i ->
-                    /* 流打开后补全 Active(流引用供接管/销毁关流;
-                     *  handles 同容器延续——open 期注册的信号仍可
-                     *  被 read 阶段的接管取消) */
-                    active.set(Active(i, tag, me, handles))
+                /* 测试钩子(批BB SWX-25):制造"发布后、register 前
+                 *  被 supersede"的精确交错 */
+                onBeforeOpen?.invoke()
+                open { h -> registry.register(h) }.use { i ->
+                    /* CAS 发布检查(批BB SWX-25):open 返回后仅当
+                     *  Active 仍指向本任务的 preActive 才补流引用
+                     *  ——已被 supersede/接管摘除的旧任务不得重新
+                     *  发布(违反状态所有权);CAS 失败=已取消任务,
+                     *  立即关闭刚返回的流+响亮退出(普通异常,调用方
+                     *  既有 gen 门/scope.isActive 检查静默) */
+                    if (!active.compareAndSet(
+                            preActive, Active(i, tag, me, registry),
+                        )
+                    ) {
+                        runCatching { i.close() }
+                        error("SWX_E_TAKEOVER")
+                    }
                     val f = File.createTempFile("swxin", ".tmp", tmpDir)
                     lastSnap = f
                     try {
