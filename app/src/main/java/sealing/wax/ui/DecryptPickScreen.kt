@@ -5,12 +5,13 @@
  * This program is free software: you can redistribute it and/or modify it
  * under the terms of the GNU Affero General Public License as published by
  * the Free Software Foundation, version 3 of the License only. See the GNU
- * Affero General Public License for more details. You should have received
- * a copy of the license along with this program; if not, see
+ * Affero General Public License for more details. You should have received a
+ * copy of the license along with this program; if not, see
  * <https://www.gnu.org/licenses/>.
  */
 package sealing.wax.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -25,9 +27,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -42,17 +50,54 @@ import sealing.wax.store.SessionSummary
  *  同 id 项,选中置顶即直接用活会话密钥解密,不重新打开;
  *  ②其余为全部已保存普通会话(公共门不列:门对象只有种子与暗号,
  *  没有会话密钥,无法解密,所有者裁决 2026-12-04);
- *  ③两者皆无时空态提示。 */
+ *  ③两者皆无时空态提示。
+ *  未保存切换保护(十二轮批T NEW-03):当前为未保存活会话时,点列表
+ *  项先弹三键确认——openSaved 首步 freeConversation,静默丢弃未保存
+ *  会话违反既有"退出必经保存/放弃"法;确认后宿主按裁决执行(保存并
+ *  切换 = 默认名落盘活会话再开目标;不保存切换 = 直接开目标)。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DecryptPickScreen(
     sessions: List<SessionSummary>,
     hasCurrent: Boolean,
     currentTitle: String,
+    /* 未保存活会话为 true:列表点击先经三键确认(NEW-03) */
+    confirmSwitch: Boolean,
     onPickCurrent: () -> Unit,
     onPick: (SessionSummary) -> Unit,
+    /* 确认裁决:saveFirst=true 先保存活会话再切换,false 不保存切换 */
+    onSwitchConfirmed: (SessionSummary, saveFirst: Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
+    /* 挂起确认的目标项:remember 足够——旋转丢弹窗只是重新点一次,
+     *  无数据损失;弹窗期间系统返回先关弹窗(后组合的 BackHandler
+     *  优先拦截),不触发外层弃单 */
+    var pendingPick by remember { mutableStateOf<SessionSummary?>(null) }
+    pendingPick?.let { target ->
+        BackHandler { pendingPick = null }
+        AlertDialog(
+            onDismissRequest = { pendingPick = null },
+            title = { Text(stringResource(R.string.switch_confirm_title)) },
+            text = { Text(stringResource(R.string.switch_confirm_text)) },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = {
+                        pendingPick = null
+                        onSwitchConfirmed(target, true)
+                    }) { Text(stringResource(R.string.save_and_switch)) }
+                    TextButton(onClick = {
+                        pendingPick = null
+                        onSwitchConfirmed(target, false)
+                    }) { Text(stringResource(R.string.discard_and_switch)) }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPick = null }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
@@ -85,7 +130,8 @@ fun DecryptPickScreen(
             ) {
                 if (hasCurrent) {
                     item {
-                        /* 置顶当前会话:正在进行的对话直接用它解密 */
+                        /* 置顶当前会话:正在进行的对话直接用它解密,
+                         *  不触碰 handle,无切换无丢失,不经确认 */
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -113,7 +159,10 @@ fun DecryptPickScreen(
                             s.name,
                             modifier = Modifier
                                 .weight(1f)
-                                .clickable { onPick(s) }
+                                .clickable {
+                                    /* 未保存活会话:先经三键确认(NEW-03) */
+                                    if (confirmSwitch) pendingPick = s else onPick(s)
+                                }
                                 .padding(vertical = 12.dp),
                         )
                     }

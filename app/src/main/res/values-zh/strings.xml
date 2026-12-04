@@ -122,10 +122,16 @@
     <string name="pick_current_session">当前会话:%1$s</string>
     <string name="pick_empty">还没有可用的会话,请先配对或打开一个会话。</string>
     <string name="err_not_swx">这不是火漆加密文件</string>
+    <!-- 十二轮批T NEW-03:DecryptPick 未保存活会话切换三键确认 -->
+    <string name="switch_confirm_title">会话未保存</string>
+    <string name="switch_confirm_text">当前会话尚未保存,现在切换会丢弃它的历史。\n可先保存再切换,或不保存直接切换。</string>
+    <string name="save_and_switch">保存并切换</string>
+    <string name="discard_and_switch">不保存,切换</string>
 
     <!-- errors (stable-code display, §9: localized prefix + SWX_E_* code;
          internal exception details go to logs, never on screen) -->
     <string name="err_open_failed">打开失败</string>
+    <string name="err_save_failed">保存失败</string>
     <string name="err_delete_failed">删除失败</string>
     <string name="err_rename_failed">重命名失败</string>
     <string name="err_seal_failed">加密失败</string>

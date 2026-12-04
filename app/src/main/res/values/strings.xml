@@ -126,10 +126,16 @@
     <string name="pick_current_session">Current session: %1$s</string>
     <string name="pick_empty">No sessions available. Pair or open a session first.</string>
     <string name="err_not_swx">This is not a Sealing Wax encrypted file</string>
+    <!-- 十二轮批T NEW-03:DecryptPick 未保存活会话切换三键确认 -->
+    <string name="switch_confirm_title">Unsaved session</string>
+    <string name="switch_confirm_text">The current session isn\'t saved. Switching now discards its history.\nSave it first, or switch without saving.</string>
+    <string name="save_and_switch">Save and switch</string>
+    <string name="discard_and_switch">Discard and switch</string>
 
     <!-- errors (stable-code display, §9: localized prefix + SWX_E_* code;
          internal exception details go to logs, never on screen) -->
     <string name="err_open_failed">Open failed</string>
+    <string name="err_save_failed">Save failed</string>
     <string name="err_delete_failed">Delete failed</string>
     <string name="err_rename_failed">Rename failed</string>
     <string name="err_seal_failed">Encryption failed</string>

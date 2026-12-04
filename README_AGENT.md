@@ -2238,6 +2238,50 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批T:十二轮审计修复·ACTION_VIEW 生命周期收口(2026-12-04,
+  十二轮=旧修复全部确认保持(计数器 17B/JNI pending/公共门重放)+
+  新入口 3 P2+1 P3,无一新增密码学漏洞)**:批S 引入的跨应用文件入口
+  把"一次一个导入任务/Activity 操作期间不被重建替换/当前聊天不被
+  外部入口切换/快照只有当前页面持有"四条旧假设全部打破,本轮按
+  审计建议逐项收口。**T-1 SWX-NEW-01+04 单任务导入状态机**:viewJob
+  单槽(新 intent cancel 旧任务+删登记的所有权快照+作废待选信号)+
+  viewGen 代际号(所有写状态点带代检查,晚完成的旧任务不得覆盖新
+  任务的导航)+finally 结构化清理(预检/读异常/被取代路径中未移交
+  的快照一律删除,不依赖下次启动清扫=NEW-04);快照总容量由单槽
+  串行结构性保证(稳态至多 1 个 ≤1GiB 快照,旧任务取消即删),不
+  另加总量计数。**T-2 SWX-NEW-02 生命周期三门**:①进程级一次清扫
+  门(companion stagedCleanedOnce):解密暂存清扫只在进程真启动执行,
+  旋转/配置重建跳过——否则重建即删 DecryptPick/ChatScreen 正引用
+  的 swxin*.tmp,恢复的 Dest 指向悬空路径;进程死亡重启标志归零,
+  残留回收语义不变;②重建门控:onCreate 的 handleViewIntent 仅
+  savedInstanceState==null 时执行,防重建重复消费旧 VIEW intent
+  重复复制覆盖用户流程;③onNewIntent 补 setIntent(intent):
+  singleTask 已运行实例收单后 getIntent() 不同步,重建会重放错误
+  URI。**T-3 SWX-NEW-03 切换保护**:路径A=DecryptPick 弃单直接
+  goHome,未保存会话失去 UI 入口(首页不展示未保存会话,下次开新
+  会话即被释放)——来源记录 decryptFromChat(导航切走前捕获,
+  saveable 抗旋转)+弃单按来源归位(回原 Chat/回首页)+所有权登记
+  收口 clearActiveSnap;路径B=onPick 走 openSaved(首步
+  freeConversation)静默丢未保存活会话,绕过既有"退出必经保存/放弃"
+  法——confirmSwitch 门(活会话存在且未保存)+DecryptPick 屏内
+  三键确认(保存并切换=saveLiveAs 默认名落盘活会话再开目标,保存
+  失败停留本页如实提示不切;不保存切换=放弃切换;取消),弹窗期
+  系统返回先关弹窗再谈弃单;当前会话已保存时切换无丢失不弹;
+  置顶"当前会话"项不经确认(不触碰 handle 无切换)。新增 strings
+  五条双语(switch_confirm_title/switch_confirm_text/save_and_
+  switch/discard_and_switch/err_save_failed)。**旧修复保持确认**:
+  计数器 17B 有界读取/JNI pending 守卫/公共门重放防护(fail-closed
+  台账全链)本轮复查无回归。**审计环境口径**:十二轮 host 8/8
+  (fuzz 300s 时限内未完不计,本地 9/9 含 fuzz 27.03s)+ASan/UBSan
+  7/7+JNI smoke 普通/CheckJNI 双模式 PASSED+协议 vectors 逐字节
+  一致;37 JVM/APK 构建在审计环境阻塞(镜像 DNS+无 SDK),本地
+  testDebugUnitTest 37/37+assembleDebug 绿。**9 项发布前回归清单
+  (审计建议)归真机挂账**:并发 ACTION_VIEW 单槽/旧请求晚完成不
+  覆盖/快照总量受控/DecryptPick 旋转快照存活/onNewIntent 后重建
+  不重放旧 URI/选定后重建不丢不重/预检异常即时清理/未保存切换
+  必经确认/取消回原会话——皆跨应用与生命周期场景,须真机专项
+  覆盖,CI 层不追。验证:gradle 全链绿(assembleDebug+
+  testDebugUnitTest 37/37)+host ctest 9/9(fuzz 27.03s 含)。
 * **1.1.1 批S:ACTION_VIEW 文件解密入口+选会话页+码框统一(2026-12-04,
   所有者四项裁决:全类型匹配/落点正式打开会话/当前会话置顶语义/公共门
   不列,AskUserQuestion 逐点确认后开工)**:微信收密文件→"其他应用打开"
