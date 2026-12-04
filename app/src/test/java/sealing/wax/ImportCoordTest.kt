@@ -684,4 +684,106 @@ class ImportCoordTest {
         assertEquals("A 半成品零残留", 0, d.listFiles()!!.size)
         Unit
     }
+
+    /** 失效会话自愈(批AA SWX-23,十九轮审计独立复现):开槽后
+     *  调用方删快照但漏清槽(launch 失败漏清的等价模型)——槽指向
+     *  已删文件的失效会话,下一导入的 awaitDeliverFree 轮询发现
+     *  快照已亡即主动清槽放行,导入功能不被失败事务永久锁死 */
+    @Test
+    fun launchFailureSelfHeals() = runBlocking {
+        val f = File.createTempFile("dlv", ".tmp")
+        /* 模拟批AA 前的失败路径:开槽后 catch 删快照但漏清槽 */
+        ImportCoord.openDeliver(f, ByteArray(32), 1L, "a")
+        f.delete()
+        assertNotNull("失效会话占槽", ImportCoord.deliver)
+        /* 下一导入的等待:自愈清槽→放行 */
+        val freed = CountDownLatch(1)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val jobB = scope.launch {
+            ImportCoord.awaitDeliverFree()
+            freed.countDown()
+        }
+        assertTrue(
+            "失效事务被自愈清理,等待者放行(不永久锁死)",
+            freed.await(2, TimeUnit.SECONDS),
+        )
+        assertNull(ImportCoord.deliver)
+        jobB.join()
+        Unit
+    }
+
+    /** Provider 打开真取消(批AA SWX-21,十九轮审计三轮点名的
+     *  CancellationSignal 集成):A 卡在 provider open(测试用可控
+     *  gate 模拟 binder 阻塞)且注册了取消句柄——supersede 摘下
+     *  Active 时句柄被调用(=CancellationSignal.cancel),模拟
+     *  provider 对信号响应解除 open 阻塞并抛 OperationCanceled
+     *  等价异常——A 退出锁释放,新导入立即可进;不依赖测试放行 */
+    @Test
+    fun cancelSignalInterruptsOpen() = runBlocking {
+        val d = dir()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val openStarted = CountDownLatch(1)
+        val gate = Semaphore(0)
+        val signalCancelled = AtomicBoolean(false)
+        var resA: File? = null
+        val jobA = scope.launch {
+            try {
+                resA = ImportCoord.copyIn(
+                    open = { register ->
+                        /* 模拟 provider:open 阻塞在 gate,取消信号
+                         *  到达时解除并抛 OperationCanceledException
+                         *  等价异常 */
+                        register {
+                            signalCancelled.set(true)
+                            gate.release()
+                        }
+                        openStarted.countDown()
+                        gate.acquire()    /* open 阻塞:仅由取消信号解除 */
+                        throw IOException("OperationCanceled")
+                    },
+                    tmpDir = d,
+                )
+            } catch (e: IOException) {
+                /* 预期:取消信号触发的 provider 异常 */
+            }
+        }
+        assertTrue(openStarted.await(5, TimeUnit.SECONDS))
+        /* supersede:CAS 摘 Active→cancel 句柄→信号解除 open 阻塞 */
+        ImportCoord.supersede()
+        jobA.join()    /* A 退出(open 抛→use 未进→锁释放) */
+        assertTrue("取消句柄被调用(真取消,非测试放行)", signalCancelled.get())
+        assertEquals(null, resA)
+        val f2 = withTimeout(2000) {
+            ImportCoord.copyIn(
+                open = { TrackedStream("ok".toByteArray()) }, tmpDir = d,
+            )
+        }
+        ImportCoord.claim(f2)
+        assertTrue(f2.readBytes().contentEquals("ok".toByteArray()))
+        f2.delete()
+        assertEquals("A 半成品零残留", 0, d.listFiles()!!.size)
+        Unit
+    }
+
+    /** 取错会话放回槽(批AA SWX-24):gen 不匹配的回调取到的是新
+     *  事务的会话(旧的已被覆盖终结)——放回槽令新事务的回调照常
+     *  消费交付;取出会话必进终态(交付/取消/放回) */
+    @Test
+    fun stalePickerRestoredToSlot() {
+        val f1 = File.createTempFile("dlv1", ".tmp")
+        val f2 = File.createTempFile("dlv2", ".tmp")
+        val sA = ImportCoord.openDeliver(f1, ByteArray(32), 1L, "a")
+        val sB = ImportCoord.openDeliver(f2, ByteArray(32), 2L, "b")    /* 覆盖(防御场景) */
+        assertFalse("A 快照已被覆盖终结", f1.exists())
+        assertTrue(sB.gen > sA.gen)
+        /* A 的回调迟归:取到 B 的会话,gen 不匹配→放回槽 */
+        val takenByA = ImportCoord.takePendingPick()
+        assertEquals(sB, takenByA)
+        ImportCoord.restorePick(takenByA!!)
+        assertEquals("取错会话已放回槽", sB, ImportCoord.deliver)
+        /* B 的回调照常消费交付 */
+        assertEquals(sB, ImportCoord.takePendingPick())
+        assertTrue("B 的快照完好可交付", f2.exists())
+        f2.delete()
+    }
 }

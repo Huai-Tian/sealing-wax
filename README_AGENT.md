@@ -2238,6 +2238,51 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批AA:十九轮审计修复·异常终态+Provider 真取消(2026-12-04,
+  十九轮=批Z 被评为"明显成功的结构性修复"(SWX-18/20/22 确认,17/17
+  专项过),剩 SWX-23/21(P2)+SWX-24(P3),无原生回归;审计判词"把最后
+  两个边界补齐:任何打开失败/选择器启动失败/回调异常都必须令
+  DeliverSession 进明确终态;取消任务必须有能力影响实际的
+  ContentProvider 打开操作")**:**AA-1 SWX-23 launch 失败终态+失效
+  槽自愈(本轮最明确缺陷,审计独立复现)**:开槽后 pickTarget.launch()
+  抛异常(选择器启动失败)时 catch 只删快照不清槽——槽指向已删文件
+  的失效会话,后续导入 awaitDeliverFree 永久等待=导入功能被失败
+  事务锁死;修=①两条导入链的 catch(Cancellation/Exception 双路)
+  补 cancelDeliver(pending 持有于 try 外);②awaitDeliverFree 失效
+  自愈:轮询发现槽内会话快照已亡(任何路径漏清)即主动清槽放行——
+  不引入超时(超时误伤慢慢选文件的正常用户),自愈根治永久锁死;
+  新用例 launchFailureSelfHeals 复现审计场景。**AA-2 SWX-21
+  Provider 打开真取消(三轮点名,本轮落地)**:协调器定义纯 Kotlin
+  CancelHandle 接口,copyIn 的 open 回调签名扩展为 (register:
+  (CancelHandle) -> Unit) -> InputStream——调用方在 open 内创建
+  android.os.CancellationSignal 并 register 桥接,openAssetFile
+  Descriptor(uri,"r",signal).createInputStream()(openInputStream 的
+  源码实现本就是 openAssetFileDescriptor 的包装,等价替换零行为
+  差异,API 19+ 满足 minSdk 24);supersede 系/接管段摘下 Active 时
+  同步 cancel 全部句柄——持锁 A 卡 provider open 阶段时,接管/销毁
+  真解除 open 阻塞(OperationCanceledException),锁即时释放,不再
+  只让等待者超时;MainActivity/ChatScreen 两处 open 回调已切换;
+  新用例 cancelSignalInterruptsOpen:A 卡 open+注册句柄→supersede
+  →句柄被调且 open 阻塞被信号解除(模拟 provider 对 signal 响应,
+  不依赖测试放行)——审计要求的"真正不主动释放的 open 取消测试";
+  30s 锁等待超时保留为最后失败保护。**AA-3 SWX-24 取错会话放回**:
+  裁决——gen 不匹配的回调取到的必是新事务会话(旧的已被覆盖终结),
+  正确终态不是删除而是 restorePick 放回槽:新事务回调照常消费交付,
+  取错方只防御清理自己的输出目标;取出会话必进终态(交付/取消/放
+  回);新用例 stalePickerRestoredToSlot。**AA-4 测试与收尾**:20
+  用例 54→57;**gradlew 权限位根治(审计三轮点名的分发问题真正
+  根因)**:各轮 ZIP 内 gradlew 权限 000/644 的根因不是打包工具,
+  而是 git 索引本无执行位(Windows 上 core.filemode=false,入库
+  时全 644;此前"git 内本就 100755"的判断是错的,勘误入册)——
+  update-index --chmod=+x 修正索引后 git archive --format=zip 导出
+  即保留 Unix 执行位,分发链根治;本轮起打包改由 git archive 完成。**旧项保持**:批V~Z 全链+计数器 17B/JNI/公共门
+  复查无回归。**审计环境口径**:十九轮 Native 8/8(fuzz 未计,本地
+  9/9 含 26.86s)/ASan 选定/JNI 双模式/vectors 一致/XML 12/12;
+  ImportCoordTest 审计独立跑 17/17;54 JVM 审计环境阻塞(镜像
+  DNS),本地 57/57+assembleDebug 绿。验证:gradle 全链绿
+  (assembleDebug+testDebugUnitTest 57/57)+host ctest 9/9(fuzz
+  26.86s 含)。**下一轮定位(审计建议)**:真实 ActivityResult
+  Launcher 失败/取消/旋转测试+ContentProvider 阻塞的设备级验证。
 * **1.1.1 批Z:十八轮审计修复·身份原子化+单请求纪律+有界接管(2026-12-04,
   十八轮=批Y 的 SWX-17 确认修复/SWX-18 基本修复(终结旧任务是真修复)/
   SWX-19 基本修复,剩 SWX-20/21(P2)+SWX-22(P3),无原生回归;审计核心

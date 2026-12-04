@@ -423,11 +423,14 @@ fun ChatScreen(
             }
             /* 用户取消选择且事务仍属我(gen 匹配):删快照终结
              *  (cancelDeliver 无条件删文件,批Y SWX-17——取走后
-             *  槽已空,靠槽匹配删是泄漏路径);gen 不匹配=事务已
-             *  被后到导入终结,槽内会话属新事务,不动其文件(批Y
-             *  SWX-15) */
+             *  槽已空,靠槽匹配删是泄漏路径);gen 不匹配=取错的
+             *  是新事务会话(旧的已被覆盖终结)——放回槽令新事务
+             *  回调照常消费交付(批AA SWX-24 终态:取出的会话必
+             *  进终态,交付/取消/放回) */
             if (uri == null && session != null && session.gen == myPickGen) {
                 ImportCoord.cancelDeliver(session)
+            } else if (session != null && session.gen != myPickGen) {
+                ImportCoord.restorePick(session)
             }
         }
     }
@@ -442,6 +445,9 @@ fun ChatScreen(
     ) { uri ->
         if (uri != null) scope.launch {
             var snap: File? = null
+            /* 已登记交付会话的持有(批AA SWX-23):launch 失败的
+             *  catch 必须清槽,槽不被失败事务永久锁死 */
+            var pending: ImportCoord.DeliverSession? = null
             try {
                 busy = context.getString(R.string.busy_reading_name)
                 /* SAF 收件与 ACTION_VIEW 同一套导入状态机(批V
@@ -449,7 +455,17 @@ fun ChatScreen(
                  *  IO,开流回调锁内执行,流生命周期由协调器 use
                  *  收口 */
                 val s = ImportCoord.copyIn(
-                    open = { context.contentResolver.openInputStream(uri)!! },
+                    /* Provider 打开真取消(批AA SWX-21):Cancellation
+                     *  Signal 注册给协调器,接管/销毁路径取消信号
+                     *  解除 open 阻塞;openAssetFileDescriptor 是
+                     *  openInputStream 的底层实现,等价替换带信号 */
+                    open = { register ->
+                        val signal = android.os.CancellationSignal()
+                        register { signal.cancel() }
+                        context.contentResolver.openAssetFileDescriptor(
+                            uri, "r", signal,
+                        )?.createInputStream() ?: error("SWX_E_META")
+                    },
                     tmpDir = context.cacheDir,
                     /* 链身份(批Y SWX-19):SAF 链,页面销毁只终结本链 */
                     tag = ImportCoord.CHAIN_SAF,
@@ -473,18 +489,24 @@ fun ChatScreen(
                  *  hash/peek 全部完成后一次写槽,跨旋转存续;SAF 与
                  *  注入两链共用;gen 记入 myPickGen 供回调校验 */
                 val dSession = ImportCoord.openDeliver(s, hash, meta.size, meta.name)
+                pending = dSession
                 myPickGen = dSession.gen
                 busy = null
                 pickTarget.launch(meta.name)
             } catch (e: CancellationException) {
                 /* 取消不是错误(批U SWX-07):清理半成品,静默重抛;
-                 *  开槽失败路径槽未写,无槽可清 */
+                 *  已开槽则连槽终结(批AA SWX-23) */
                 busy = null
                 snap?.delete()
+                pending?.let { ImportCoord.cancelDeliver(it) }
                 throw e
             } catch (e: Exception) {
                 busy = null
                 snap?.delete()
+                /* launch 失败(选择器启动异常等)清槽(批AA SWX-23):
+                 *  槽不被失败事务永久锁死;快照已亡的失效会话由
+                 *  awaitDeliverFree 自愈兜底 */
+                pending?.let { ImportCoord.cancelDeliver(it) }
                 /* 页面已销毁(旋转/离开组合)的取消联动场景:supersede
                  *  令 read 以异常解除,此时 scope 已死,弹"读取失败"
                  *  属取消误报(批X 二版 SWX-14 附带);页面活着才提示 */
@@ -530,6 +552,9 @@ fun ChatScreen(
             ).show()
             return@LaunchedEffect
         }
+        /* 已登记交付会话的持有(批AA SWX-23):launch 失败的
+         *  catch 必须清槽 */
+        var pending: ImportCoord.DeliverSession? = null
         try {
             busy = context.getString(R.string.busy_reading_name)
             val hash = withContext(Dispatchers.IO) {
@@ -546,18 +571,22 @@ fun ChatScreen(
             /* 交付会话开槽+代际记录(批W SWX-13;批Y SWX-15):SAF 与
              *  注入两链共用,hash/peek 完成后一次写槽,旋转无损 */
             val dSession = ImportCoord.openDeliver(f, hash, meta.size, meta.name)
+            pending = dSession
             myPickGen = dSession.gen
             busy = null
             pickTarget.launch(meta.name)
         } catch (e: CancellationException) {
-            /* 取消不是错误(十三轮批U SWX-07):清理半成品,静默重抛,
-             *  不弹"读取失败" */
+            /* 取消不是错误(批U SWX-07):清理半成品,静默重抛,
+             *  不弹"读取失败";已开槽则连槽终结(批AA SWX-23) */
             busy = null
             f.delete()
+            pending?.let { ImportCoord.cancelDeliver(it) }
             throw e
         } catch (e: Exception) {
             busy = null
             f.delete()
+            /* launch 失败清槽(批AA SWX-23) */
+            pending?.let { ImportCoord.cancelDeliver(it) }
             Toast.makeText(
                 context,
                 SessionManager.stableError(context.getString(R.string.err_read_failed), e),

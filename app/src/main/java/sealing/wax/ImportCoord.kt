@@ -77,15 +77,25 @@ object ImportCoord {
         val name: String,
     )
 
-    /** 活动导入的不可分割状态(批Z SWX-22):流+链+任务三元一体;
-     *  stream 为 null=open 阶段未返(任务已登记,可被锁外取消);
-     *  完成后整体保留(含 job)供下一任接管——claim 竞态的终结
-     *  对象由此贯穿,清理仅三个写者:supersede 系 CAS/接管段/
-     *  下任登记覆盖 */
+    /** Provider 打开的取消句柄(批AA 十九轮 SWX-21):open 回调内
+     *  创建并经 register 注册——接管/销毁路径取消任务时同步调用,
+     *  Android 侧由调用方桥接 android.os.CancellationSignal,令
+     *  openAssetFileDescriptor 抛 OperationCanceledException 解除
+     *  持锁阻塞(真取消,不只让等待者超时);纯 Kotlin 接口可测 */
+    fun interface CancelHandle {
+        fun cancel()
+    }
+
+    /** 活动导入的不可分割状态(批Z SWX-22;批AA 加取消句柄):
+     *  流+链+任务+信号四元一体;stream 为 null=open 阶段未返(任务
+     *  已登记,handles 里的 signal 可真取消 open 阻塞);完成后整体
+     *  保留(含 job)供下一任接管——claim 竞态的终结对象由此贯穿,
+     *  清理仅三个写者:supersede 系 CAS/接管段/下任登记覆盖 */
     private class Active(
         val stream: InputStream?,
         val tag: String?,
         val job: Job?,
+        val handles: List<CancelHandle>,
     )
 
     /** 单任务串行互斥(十四轮 SWX-08):同一时刻至多一个任务在
@@ -122,6 +132,9 @@ object ImportCoord {
         while (true) {
             val cur = active.get() ?: return
             if (active.compareAndSet(cur, null)) {
+                /* signal 先于关流:open 阻塞由取消信号解除(真取消,
+                 *  批AA SWX-21),流阻塞由 close 解除 */
+                cur.handles.forEach { h -> runCatching { h.cancel() } }
                 cur.stream?.let { s -> runCatching { s.close() } }
                 cur.job?.cancel()
                 return
@@ -136,6 +149,7 @@ object ImportCoord {
             val cur = active.get() ?: return
             if (cur.tag != tag) return
             if (active.compareAndSet(cur, null)) {
+                cur.handles.forEach { h -> runCatching { h.cancel() } }
                 cur.stream?.let { s -> runCatching { s.close() } }
                 cur.job?.cancel()
                 return
@@ -143,14 +157,22 @@ object ImportCoord {
         }
     }
 
-    /** 交付槽空闲等待(批Z SWX-20 单请求纪律):上一事务的选择器
-     *  未返回(槽占用)时新导入挂起排队而非覆盖接管——回调只对应
-     *  唯一 pending 事务,可变共享代际的失效链(B 更新 myPickGen
-     *  后旧回调读到新值校验必过)由排队时序封死;轮询间隙粗粒度
-     *  (选择器交互以秒计),挂起可取消 */
+    /** 交付槽空闲等待(批Z SWX-20 单请求纪律;批AA 失效自愈):
+     *  上一事务的选择器未返回(槽占用)时新导入挂起排队而非覆盖
+     *  接管——回调只对应唯一 pending 事务,可变共享代际的失效链
+     *  (B 更新 myPickGen 后旧回调读到新值校验必过)由排队时序封
+     *  死;**失效事务自愈(批AA SWX-23)**:槽内会话的快照已亡
+     *  (launch 失败漏清等任何路径)时主动清槽放行——导入功能不被
+     *  失败事务永久锁死;不引入超时(超时误伤慢慢选文件的正常
+     *  用户);轮询间隙粗粒度(选择器交互以秒计),挂起可取消 */
     suspend fun awaitDeliverFree() {
         while (deliver != null) {
-            delay(100L)
+            val s = deliver
+            if (s != null && !s.file.exists()) {
+                cancelDeliver(s)
+            } else {
+                delay(100L)
+            }
         }
     }
 
@@ -181,6 +203,13 @@ object ImportCoord {
         if (deliver === s) deliver = null
     }
 
+    /** 放回取错的会话(批AA SWX-24):gen 不匹配的回调取到的是新
+     *  事务的会话(旧会话已被覆盖终结)——放回槽令新事务的回调
+     *  照常消费交付,取错方只防御清理自己的输出目标 */
+    fun restorePick(s: DeliverSession) {
+        if (deliver == null) deliver = s
+    }
+
     /** 锁内单槽串行复制(批Z:锁等待+join 双超时,Active 原子化):
      *  锁请求钩子→有界锁等待→锁内接管前任(cancel+关流+有界
      *  join)→登记本任务身份(open 前,卡 open 者可被锁外取消)
@@ -189,7 +218,10 @@ object ImportCoord {
      *  顽固持锁/顽固前任下本函数超时响亮失败(SWX_E_TAKEOVER,
      *  普通异常,不被调用方的取消 catch 吞),可重试 */
     suspend fun copyIn(
-        open: () -> InputStream,
+        /* open 回调批AA 扩展:register 注册 provider 打开的取消句柄
+         *  (Android 侧桥接 CancellationSignal),接管/销毁路径真
+         *  取消持锁阻塞的 open;不注册=无信号可用,退回超时保护 */
+        open: (register: (CancelHandle) -> Unit) -> InputStream,
         tmpDir: File,
         maxBytes: Long = IMPORT_MAX_BYTES,
         tag: String? = null,
@@ -225,6 +257,9 @@ object ImportCoord {
                  *  顺序两次导入)跳过——自我 cancel+join 是死锁 */
                 active.get()?.let { prev ->
                     if (prev.job !== me) {
+                        /* signal 先于关流(批AA SWX-21):持锁阻塞的
+                         *  open 由取消信号真解除 */
+                        prev.handles.forEach { h -> runCatching { h.cancel() } }
                         prev.job?.cancel()
                         prev.stream?.let { s -> runCatching { s.close() } }
                         active.set(null)
@@ -235,11 +270,12 @@ object ImportCoord {
                         }
                     }
                 }
-                /* 锁前身份(批Z SWX-21 情况 A):拿锁后立即登记任务
-                 *  身份(open 之前,流未开)——A 卡 provider open
-                 *  阶段时 supersede 系不等锁即可 cancel,open 返回
-                 *  后第一轮取消检查即退出锁释放 */
-                active.set(Active(null, tag, me))
+                /* 锁前身份(批Z SWX-21 情况 A;批AA 带取消句柄容器):
+                 *  拿锁后立即登记任务身份(open 之前,流未开)——A 卡
+                 *  provider open 阶段时 supersede 系不等锁即可
+                 *  cancel,注册的取消信号真解除 open 阻塞 */
+                val handles = java.util.concurrent.CopyOnWriteArrayList<CancelHandle>()
+                active.set(Active(null, tag, me, handles))
                 /* 上次任务的交接窗口孤儿(返回后赋值前被取消):
                  *  串行保证此刻无并发持有者,直接回收 */
                 lastSnap?.let { it.delete() }
@@ -247,9 +283,11 @@ object ImportCoord {
                 /* 开流前快速取消检查(批Y):等锁期间被取消的任务
                  *  拿锁后立即退出,不发起 open */
                 currentCoroutineContext().ensureActive()
-                open().use { i ->
-                    /* 流打开后补全 Active(流引用供接管/销毁关流) */
-                    active.set(Active(i, tag, me))
+                open { h -> handles.add(h) }.use { i ->
+                    /* 流打开后补全 Active(流引用供接管/销毁关流;
+                     *  handles 同容器延续——open 期注册的信号仍可
+                     *  被 read 阶段的接管取消) */
+                    active.set(Active(i, tag, me, handles))
                     val f = File.createTempFile("swxin", ".tmp", tmpDir)
                     lastSnap = f
                     try {

@@ -230,11 +230,16 @@ class MainActivity : ComponentActivity() {
             var transferred = false
             try {
                 val s = ImportCoord.copyIn(
-                    /* 开流回调(批W SWX-12):锁内 IO 内执行,等锁被
-                     *  取消时零调用;流生命周期由协调器 use 收口 */
-                    open = {
-                        app.contentResolver.openInputStream(uri)
-                            ?: error("SWX_E_META")
+                    /* 开流回调(批W SWX-12;批AA SWX-21 真取消):
+                     *  CancellationSignal 注册给协调器,接管/销毁路径
+                     *  取消信号解除 provider open 阻塞;
+                     *  openAssetFileDescriptor 是 openInputStream 的
+                     *  底层实现,等价替换带信号 */
+                    open = { register ->
+                        val signal = android.os.CancellationSignal()
+                        register { signal.cancel() }
+                        app.contentResolver.openAssetFileDescriptor(uri, "r", signal)
+                            ?.createInputStream() ?: error("SWX_E_META")
                     },
                     tmpDir = app.cacheDir,
                     /* 链身份(批Y SWX-19):ACTION_VIEW 链,SAF 页面
