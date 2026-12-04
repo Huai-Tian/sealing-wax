@@ -87,6 +87,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sealing.wax.FileMeta
+import sealing.wax.ImportCoord
 import sealing.wax.OpenResult
 import sealing.wax.R
 import sealing.wax.SessionManager
@@ -409,21 +410,25 @@ fun ChatScreen(
             var snap: File? = null
             try {
                 busy = context.getString(R.string.busy_reading_name)
-                snap = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)!!.use { i ->
-                        SessionManager.snapshotSwx(context, i)
-                    }
+                /* SAF 收件与 ACTION_VIEW 同一套导入协调(批V SWX-09):
+                 *  同锁串行+活动流登记(阻塞 read 可被 close 解除)
+                 *  +在途快照登记(交接窗口孤儿必被下次回收) */
+                val input = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)!!
                 }
+                val s = ImportCoord.copyIn(input, context.cacheDir)
+                ImportCoord.claim(s)
+                snap = s
                 val hash = withContext(Dispatchers.IO) {
-                    snap.inputStream().use { SessionManager.inspectSwx(it) }
+                    s.inputStream().use { SessionManager.inspectSwx(it) }
                 }
                 swxHash = hash
                 pendingSwx = snap
                 /* peekSwxMeta 触碰 handle 的 throwaway 导入,走会话串行
-                 * 调度器(AUDIT-37);snapshot/inspect 不碰 handle,
+                 * 调度器(AUDIT-37);copyIn/inspect 不碰 handle,
                  * 留通用 IO */
                 val meta = withContext(SessionManager.sessionDispatcher) {
-                    snap.inputStream().use { SessionManager.peekSwxMeta(it) }
+                    s.inputStream().use { SessionManager.peekSwxMeta(it) }
                 }
                 swxSize = meta.size
                 busy = null

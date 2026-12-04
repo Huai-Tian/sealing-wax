@@ -2238,6 +2238,46 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批V:十四轮审计修复·ImportCoord 进程级导入协调器(2026-12-04,
+  十四轮=批U 七项中五项正式关闭(scheme/来源/dirty/魔数/取消异常),
+  剩 SWX-08/09(P2)+SWX-10(P3) 全在导入生命周期并发交接边界,无
+  密码学漏洞)**:审计对批U 的核心批评成立——join 链可被中间取消
+  断开(B 等 A 时被 C 取消即退出,C 只等 B 而 A 未退即开复制,
+  三连发突破单任务串行)+finally 无条件清全局流引用(旧任务误清
+  新任务登记)+withContext 交接窗口(复制已成功返回值未及赋值,
+  协程被取消,文件无主)。**V-1/V-2 新建 ImportCoord(进程级
+  协调器,纯 Kotlin object 不依赖 Android,审计建议的互斥锁+
+  所有权容器落地)**:Mutex 结构封死三连发竞态——锁等待是可取消
+  挂起点,被取代任务立即退出不复制;持锁任务不退出谁都进不了
+  复制段,"任意时刻至多一个复制任务"由结构保证(取代批U 的
+  join 链);活动流登记(supersede 主动 close 令阻塞 read 以异常
+  解除,SWX-01 语义迁入)+finally 所有权检查(===input 比对,
+  旧任务退出不误清);在途快照登记 inFlightSnap:createTempFile
+  瞬间登记,成功返回不清(等调用方赋值完成后 claim 移交),交接
+  窗口孤儿由下次 copyIn 锁内开头回收(串行保证回收时无并发
+  持有者);复制上限随迁(maxBytes 参数可注入,测试触发超限);
+  ACTION_VIEW 与 SAF 收件(pickSwx)同走 copyIn/claim——审计
+  要求的双路径统一;snapshotSwx+IMPORT_MAX_BYTES 从 SessionManager
+  删除(零死码)。**V-3 SWX-10 原子替换**:新请求不再先删旧快照
+  ——新文件复制+魔数预检全部通过后才替换 activeSnapPath/
+  pendingViewFile(替换点顺带删旧文件);坏文件只被自己的 finally
+  删,用户正在处理的有效导入不受损,DecryptPick/待选信号全程指
+  有效文件。**V-4 ImportCoordTest(审计点名的确定性测试,JVM 直测
+  5 用例,37→42)**:①三连发 A/B/C(审计复现场景原样):A 阻塞流
+  持锁→B 锁等待被取消即退(零文件)→supersede 解除 A 半成品
+  即删→C 拿锁复制正确,全程占用检测断言零并行复制;②交接孤儿
+  回收:不 claim 即走,下次 copyIn 必扫;③claim 移交后不被误删;
+  ④超限中止半成品零残留;⑤顽固流(close 无效)挂账验证:持锁
+  者卡死时锁等待者可立即取消,不死锁应用。**极端挂账入册**:
+  close 无效 provider 流→单任务卡锁,不变量="无并行复制、无文件
+  堆积",滞留半成品由进程重启清扫兜底;SAF 阻塞流+页面销毁无
+  接管者同语义。**旧项保持**:批U 五项+批T 三项+计数器 17B/
+  JNI/公共门全链复查无回归。**审计环境口径**:十四轮 ZIP 完整/
+  Native CTest 8/8(fuzz 300s 未完不计,本地 9/9 含 fuzz
+  28.15s)/ASan 选定过/JNI smoke 双模式/XML 3/3;37 JVM 审计
+  环境阻塞(镜像 DNS),本地 42/42+assembleDebug 绿。验证:gradle
+  全链绿(assembleDebug+testDebugUnitTest 42/42)+host ctest
+  9/9(fuzz 28.15s 含)。
 * **1.1.1 批U:十三轮审计修复·跨应用导入取消可靠化与所有权进程级
   (2026-12-04,十三轮=批T 三项全部确认有效+计数器/JNI/公共门三旧项
   保持关闭,新发现 5 P2+2 P3,仍无密码学漏洞;审计核心结论:协程/

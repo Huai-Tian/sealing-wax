@@ -13,8 +13,6 @@ package sealing.wax
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import sealing.wax.bridge.WaxNative
 import sealing.wax.store.DIR_RECEIVED
 import sealing.wax.store.DIR_SENT
@@ -970,59 +968,10 @@ object SessionManager {
         }?.forEach { it.delete() }
     }
 
-    /** 收件容器尺寸上限(三方审计三十三轮):用户主动选择的提供器
-     *  文件可无限输出(本地资源消耗面,非远程触发);上限取宽松的
-     *  1GiB——不限制正常 IM 文件(8MiB/片,64 片已属大文件),超限
-     *  中止并删快照,防 cacheDir 无界增长耗尽存储。 */
-    private const val IMPORT_MAX_BYTES = 1L shl 30
-
-    /** 收件输入快照(三方审计五轮 SWX-AUDIT-09):SAF 提供器对同一 URI
-     *  的多次打开可能返回不同内容(云桥接/同步竞态),hash/元数据/解密
-     *  三次读取必须同源——首次打开即整流复制进应用私有快照,后续
-     *  inspect/peek/decrypt 全部读快照,hash 与实际解密对象恒一致。
-     *  调用方负责在收件流程结束时删除。
-     *  协程取消安全(十三轮批U SWX-01):suspend 化+循环每轮
-     *  ensureActive——取消不打断阻塞 read,但读取返回后立即生效;
-     *  被取消走 catch 删半成品再重抛,不留"复制完成却无人接收"的
-     *  孤儿(withContext 恢复点抛 CancellationException 时调用方
-     *  拿不到返回值,删除责任必须落在函数内部);配合调用方 close
-     *  活动流,阻塞解除立即清理 */
-    suspend fun snapshotSwx(context: Context, input: InputStream): File {
-        val f = File.createTempFile("swxin", ".tmp", context.cacheDir)
-        try {
-            f.outputStream().use { o ->
-                input.use { i ->
-                    var total = 0L
-                    val buf = ByteArray(1 shl 16)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val n = i.read(buf)
-                        if (n < 0) break
-                        /* 零返回防御(三方审计四十二轮):契约外 provider
-                         *  反复返 0 令循环空转;退回单字节读取消歧义 */
-                        if (n == 0) {
-                            val one = i.read()
-                            if (one < 0) break
-                            o.write(one)
-                            if (++total > IMPORT_MAX_BYTES) {
-                                error("SWX_E_LEN")    /* 超限中止(三十三轮) */
-                            }
-                            continue
-                        }
-                        total += n
-                        if (total > IMPORT_MAX_BYTES) {
-                            error("SWX_E_LEN")    /* 超限中止(三十三轮) */
-                        }
-                        o.write(buf, 0, n)
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            f.delete()
-            throw e
-        }
-        return f
-    }
+    /** 收件容器尺寸上限与快照复制(五轮 SWX-AUDIT-09 起)已迁入
+     *  进程级导入协调器(十四轮批V SWX-08/09/10):ACTION_VIEW 与
+     *  SAF 收件同锁串行,快照创建即登记在途表,交接窗口孤儿由
+     *  下次回收——见 ImportCoord */
 
     /**
      * Streams [input] into a sealed .swx at [out], hashing the container as

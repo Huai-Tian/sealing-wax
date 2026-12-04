@@ -176,16 +176,11 @@ class MainActivity : ComponentActivity() {
 
         /** 单任务导入状态机(十二轮批T SWX-NEW-01):同一时刻至多一个
          *  接收任务——新 intent 取消旧 Job+删旧快照;代际号防旧任务
-         *  完成晚于新任务时覆盖新导航(所有写状态点带代检查) */
+         *  完成晚于新任务时覆盖新导航(所有写状态点带代检查)。
+         *  批V(十四轮):串行与流登记移交 ImportCoord(Mutex 结构
+         *  封死三连发竞态),Job 字段只管导航代际 */
         private var viewJob: kotlinx.coroutines.Job? = null
         private var viewGen = 0
-
-        /** 活动输入流引用(十三轮批U SWX-01):协程取消不打断阻塞中
-         *  的 read()——新请求取消旧任务后主动 close,令阻塞读取以
-         *  异常立即解除,旧任务随 catch 删半成品退出(半成品删除
-         *  责任在 snapshotSwx 内部 catch,批U) */
-        @Volatile
-        private var activeImportStream: java.io.InputStream? = null
 
         /** App 侧消费导航信号(批S):触发态清零,路径权威移交 Dest */
         fun consumePendingView() {
@@ -202,17 +197,16 @@ class MainActivity : ComponentActivity() {
     }
 
     /** ACTION_VIEW 接收(批S,所有者裁决全类型匹配):content URI 复制
-     *  进私有快照(snapshotSwx 随机名防路径逃逸既有语义)+ 魔数预检
-     *  (SWX1,零句柄)——非火漆文件响亮提示并删暂存;成功置位待选
-     *  会话状态。密钥不经 intent,产物只写用户手选 SAF 目标。
+     *  进私有快照(随机名防路径逃逸既有语义)+ 魔数预检(SWX1,零句柄)
+     *  ——非火漆文件响亮提示并删暂存;成功置位待选会话状态。密钥不
+     *  经 intent,产物只写用户手选 SAF 目标。
      *  批T(十二轮):单槽后到覆盖+代际防覆盖+finally 结构清理。
-     *  批U(十三轮):①scheme 双层拦截(SWX-03):Manifest 已限
-     *  content,显式组件 Intent 绕过 Manifest,运行时同查——file://
-     *  本 UID 可读路径不得被复制进 cache;②取消可靠化(SWX-01):
-     *  close 旧流解除阻塞 read+join 等旧任务清理完成才开始复制,
-     *  半成品由 snapshotSwx 循环内取消检查+内部 catch 删除;
-     *  ③进程级作用域(SWX-02):协程只持 application 引用,旋转
-     *  不取消在途导入,完成后新实例照常观察导航 */
+     *  批U(十三轮):scheme 双层拦截;所有权/导入升进程级。
+     *  批V(十四轮):①Mutex 互斥(SWX-08)——join 链可被中间取消
+     *  断开,三连发竞态结构封死:协调器锁等待可取消,持锁任务
+     *  不退出谁都进不了复制段;②copyIn/claim(SWX-09)——快照
+     *  创建即登记在途表,交接窗口孤儿必被下次回收;③预检通过
+     *  才替换旧快照(SWX-10)——坏文件只删自己,有效导入不受损 */
     private fun handleViewIntent(intent: Intent?) {
         val uri = intent?.data ?: return
         if (intent.action != Intent.ACTION_VIEW) return
@@ -220,41 +214,33 @@ class MainActivity : ComponentActivity() {
          *  Intent,导出组件可被显式调用,两道墙都要有 */
         if (uri.scheme != ContentResolver.SCHEME_CONTENT) return
         val app = applicationContext
-        /* 新请求接管:取消在途任务+close 活动流(SWX-01,阻塞 read
-         *  以异常解除),登记的所有权快照删除(含已移交 DecryptPick
-         *  的),pendingViewFile 待选信号一并作废(批T 单槽语义) */
         val gen = ++viewGen
-        val prevJob = viewJob
-        prevJob?.cancel()
-        activeImportStream?.let { s -> runCatching { s.close() } }
-        activeImportStream = null
-        activeSnapPath?.let { File(it).delete() }
-        activeSnapPath = null
-        pendingViewFile?.let { File(it).delete() }
-        pendingViewFile = null
+        viewJob?.cancel()
+        /* close 当前活动流(SWX-01 语义,批V 移交协调器):阻塞 read
+         *  以异常解除,旧任务走异常清理退出后释放协调器锁;
+         *  SWX-10:不再先删旧快照——新文件预检通过才替换 */
+        ImportCoord.supersede()
         viewJob = importScope.launch {
-            /* 串行交接(SWX-01):join 等旧任务彻底退出(含半成品
-             *  删除)才开始复制——快照总量结构上限=单槽,交接瞬间
-             *  只剩删除中的文件 */
-            prevJob?.join()
             if (gen != viewGen) return@launch
             var snap: File? = null
             var transferred = false
             try {
-                snap = withContext(Dispatchers.IO) {
-                    app.contentResolver.openInputStream(uri)?.also {
-                        activeImportStream = it
-                    }?.use { i ->
-                        SessionManager.snapshotSwx(app, i)
-                    } ?: error("SWX_E_META")
+                val input = withContext(Dispatchers.IO) {
+                    app.contentResolver.openInputStream(uri) ?: error("SWX_E_META")
                 }
+                val s = ImportCoord.copyIn(input, app.cacheDir)
+                /* 所有权移交本任务局部(SWX-09):copyIn 返回即赋值,
+                 *  同步代码无挂起点,取消只可能发生在 copyIn 内部
+                 *  ——那里的孤儿由下次 copyIn 锁内回收 */
+                ImportCoord.claim(s)
+                snap = s
                 /* 魔数预检:循环读满 4B(InputStream.read 单次调用
                  *  不保证填满,批U SWX-06);首 4B 非 SWX1 = 不是
                  *  火漆容器,响亮拒绝零残留 */
                 val magic = ByteArray(4)
                 var got = 0
                 withContext(Dispatchers.IO) {
-                    snap.inputStream().use { ins ->
+                    s.inputStream().use { ins ->
                         while (got < 4) {
                             val n = ins.read(magic, got, 4 - got)
                             if (n < 0) break
@@ -271,8 +257,12 @@ class MainActivity : ComponentActivity() {
                 }
                 /* 代检查:晚完成的旧任务不得覆盖新任务的导航(批T) */
                 if (gen != viewGen) return@launch
-                activeSnapPath = snap.absolutePath
-                pendingViewFile = snap.absolutePath
+                /* 原子替换(SWX-10):预检通过才接管——替换点顺带删
+                 *  旧快照,替换前 DecryptPick/待选信号仍指有效旧文
+                 *  件;坏文件只被自己的 finally 删除,旧状态无损 */
+                activeSnapPath?.takeIf { it != s.absolutePath }?.let { File(it).delete() }
+                activeSnapPath = s.absolutePath
+                pendingViewFile = s.absolutePath
                 transferred = true
             } catch (e: CancellationException) {
                 /* 取消不是错误(批U SWX-07):静默重抛,finally 兜底 */
@@ -288,7 +278,6 @@ class MainActivity : ComponentActivity() {
                     ).show()
                 }
             } finally {
-                activeImportStream = null
                 /* NEW-04(批T):预检/读异常/被取代路径,未移交的快照
                  *  一律删除,不依赖下次启动清扫 */
                 if (!transferred) snap?.delete()
