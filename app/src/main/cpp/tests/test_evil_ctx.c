@@ -200,18 +200,68 @@ int main(void)
                "avg=%llu\n", zp->V, samples,
                (unsigned long long) maxu,
                samples ? (unsigned long long) (units / samples) : 0ull);
-        /* 真实语种护栏:采样最大扫描量 < 4000 词(实测分布数十词级;
-         * 恶意包 9998)——若未来构表工序引入病态前缀,此处响亮失败 */
+        /* 真实语种护栏(批HH 口径更新):采样最大工作量 < 4000 units
+         * (实测数十 units 级;恶意包 ~630k/构建)——若未来构表工序
+         * 引入病态前缀,此处响亮失败 */
         if (maxu >= 4000) {
             fprintf(stderr, "FAIL: zh probe max=%llu >= 4000\n",
                     (unsigned long long) maxu);
             failures++;
         }
         work_free(&wb);
+        /* 释放后清零(批HH):zh probe 释放的指针不留悬挂——白盒 ⑤
+         * evilholes 用例的 wb_reset 会再次 work_free,未清零=double
+         * free 堆损坏(实施实测教训入册) */
+        memset(&wb, 0, sizeof wb);
         swx_pack_free(zp);
         free(zb);
     }
 #endif
+
+    /* ⑤ 点洞风暴白盒(批HH 二十六轮,审计 mhole 复刻):审计建议
+     * "内部计算操作计数器,避免性能测试只能依靠某一台 CI 主机的
+     * 绝对时间"——ctx_units 正是该计数器。单次构建终值断言区间
+     * [500k,800k](预期 ~640k:预扣 9989+词字节 330k+查询 300k+
+     * 点洞 56,位图消重后 28 点洞而非 279k),防计量模型漂移 */
+    {
+        size_t eh_len;
+        uint8_t *eh = make_evil_holes(&eh_len);
+        swx_pack *zhp = NULL;
+        if (eh == NULL) {
+            fprintf(stderr, "FAIL: evilholes alloc\n");
+            return 1;
+        }
+        if ((ret = swx_pack_load(eh, eh_len, &zhp)) != SWX_OK || zhp == NULL) {
+            fprintf(stderr, "FAIL: evilholes load ret=%d\n", ret);
+            free(eh);
+            return 1;
+        }
+        wb_reset();
+        wb.p = zhp;   /* wb_reset 归位 evil2 包,此处改指 evilholes */
+        if ((ret = ctx_build(&wb, (int32_t) 28)) != SWX_OK) {
+            fprintf(stderr, "FAIL: evilholes build ret=%d\n", ret);
+            failures++;
+        } else {
+            printf("test_evil_ctx: evilholes units=%llu dis.n=%u\n",
+                   (unsigned long long) wb.ctx_units, wb.dis.n);
+            if (wb.ctx_units < 500000 || wb.ctx_units > 800000) {
+                fprintf(stderr, "FAIL: evilholes units=%llu out of "
+                       "[500k,800k]\n",
+                       (unsigned long long) wb.ctx_units);
+                failures++;
+            }
+        }
+        /* 位图消重跨构建自愈:第二构建(prev='y',位图应清零重建) */
+        wb_reset();
+        wb.p = zhp;
+        if ((ret = ctx_build(&wb, (int32_t) 10018)) != SWX_OK) {
+            fprintf(stderr, "FAIL: evilholes build2 ret=%d\n", ret);
+            failures++;
+        }
+        work_free(&wb);
+        swx_pack_free(zhp);
+        free(eh);
+    }
 
     if (failures != 0) {
         return 1;

@@ -2238,6 +2238,49 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批HH:二十六轮审计修复·工作量计量+点洞消重+目录枚举三分
+  (2026-12-04,二十六轮=批GG 全部确认(双槽/预算/三分复测通过)+新
+  3 项:NEW-01 上下文预算计量缺口 P2 审计 mhole 实测 12.006s/NEW-02
+  目录枚举失败吞并为空目录 P3P4/测试覆盖缺口;审计核心判言"安全计
+  算预算必须覆盖真正发生的计算,而不能只统计一个方便测量的代理指
+  标"——4M 预算只计扩展词数,漏计词内码点遍历(词长上限 32B)/
+  find_exact 二分(每码点一次)/点洞插入(审计实测 279,692 次/构建
+  +O(n log n) 归并))**:
+  **HH-1 工作量计量模型(NEW-01 主修)**:ctx_units 口径从"词数"升
+  级为"工作量单位"三层:词扫描 1+词字节(码点遍历)、find_exact
+  查询 1(命中与否都计)、点洞插入 2(含排序摊销);词循环内逐词拦
+  截(审计实测 12s 正是每次 build 各自不超、累计超的形态,逐词拦
+  保证单次调用亚秒——Kotlin 2s deadline 是同步 JNI 调用,返回前无
+  从检查,单次耗时责任必须落在 Native 内部);上限重校准 4M→12M
+  units——非"简单提上限"而是计量单位语义变化后的必然重定:1
+  unit 最坏 ≈15 CPU 步(一次二分)⇒ 12M units=180M 步,Release
+  亚秒;合法 100k 字符大消息(1.8M 词扫描)新口径 ≈5.4M units,
+  12M 留 2.2x 余量。**HH-2 点洞位图消重(配套)**:dsg_work 增
+  hole_bm(V bits≈4KB 懒分配,每 build 清零,work_free 释放)——
+  mhole 类"公共真前缀"词典每扩展词重插同一批点洞(279,692 次/
+  构建→28),归并排序本消重叠语义等价纯性能优化。**压降实测**:
+  evilholes 黑盒 1500 字符 xyz 轮换 **0.191s 触顶 SWX_E_LEN**
+  (审计 12.006s→0.191s,63 倍);evil3 新口径 0.134s(12M 触顶
+  提前至 ~200 build);evilalt 双槽不变 0.005s;zh probe 新口径
+  **max=193 avg=7 units**(正常模型数十 units 级,恒不触顶)。
+  **HH-3 目录枚举三分(NEW-02)**:FileDirPacks 区分目录不存在=
+  正常空/目录存在但 listFiles()==null=瞬态 IO 故障**抛 IOException
+  传播**(旧 ?: emptyList() 把枚举失败当空目录,reload() 用缺导入
+  包列表替换有效注册表);importLocked 的 existing 同款三分;load()
+  的 assets.list+数量门外层 runCatching 去掉(枚举异常走批GG-4
+  传播链:ensure 保 null 重试/reload 保旧列表)。**HH-4 evilholes
+  测试(NEW-03 覆盖缺口)**:make_evil_holes(evil_pack2.h,审计
+  mhole 复刻:三前缀各 9989 个 32B 扩展词=p+28×'A'+3B 后缀,词典
+  预置 28 个 'A'×k 真前缀词,余段每码点前缀命中词典→每词 28 点
+  洞)黑盒用例(加载 OK+xyz 轮换 SWX_E_LEN+<1s)+白盒用例
+  (ctx_units 终值区间断言 [500k,800k],实测 639,353——正是审计
+  建议"内部计算操作计数器,避免性能测试只能靠某一台 CI 主机的绝
+  对时间";zh 护栏断言口径同步更新);实施教训入册:zh probe 释放
+  wb 后未 memset,白盒新用例 wb_reset 再 work_free=double free 堆
+  损坏,释放后清零防悬挂。**验证与交付**:host ctest 10/10
+  (test_disguise 含 evilholes 0.191s;test_evil_ctx 结构+双注入+
+  zh 探针+evilholes 白盒;fuzz 26.1s)+gradle 全链绿(assemble-
+  Debug 3 ABI+JVM 66/66);patch 0131+git archive zip。
 * **1.1.1 批GG:二十五轮审计修复·双槽 LRU+路由共享时限+加载三分
   (2026-12-04,二十五轮=批FF 三项全部确认(double free 注入/交替预算/
   reload 失败安全复测通过)+新 3 项:NEW-01 多包叠加预算绕过 P2 审计

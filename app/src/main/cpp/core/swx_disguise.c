@@ -48,14 +48,18 @@
 #define SWX_RC_TOP         (1u << 24)
 #define SWX_DSG_SU_MAX     ((1u << 24) - (1u << 16))  /* 保证 r = range/tot >= 1 */
 #define SWX_DSG_SB_MAX     (1u << 23)  /* SB 上限; SB+SU ≤ 12.6M < 2^24 保 rc 不变式 */
-/* 上下文构建计算预算(批FF 二十四轮 SWX-AUDIT-NEW-02,交替前缀击穿
- * 单槽缓存的硬防线;批GG 二十五轮再分两层):批GG-1 双槽 LRU
- * (live+save 各存一份完整上下文,x/z 两前缀交替恒命中)先消化 k=2 交
- * 替攻击;本预算兜底 k>=3 多前缀轮换穿透——每次 open/undress 调用
- * 累计扫描扩展词数,批GG-2 改为预扣式(ctx_units+本次扫描量先判后
- * 扫,不再执行最后一次越限构建),超限响亮 SWX_E_LEN。正常语种模型
- * 每构建扫描数十词,真实粘贴消息恒不触顶 */
-#define SWX_DSG_CTX_BUDGET 4000000ULL
+/* 上下文构建计算预算(批FF/批GG/批HH 三轮演化):双槽 LRU(批GG)消化
+ * k=2 前缀交替,本预算兜底 k>=3 轮换穿透;批HH 二十六轮 NEW-01 审计
+ * 判言"预算必须覆盖真正发生的计算,而不能只统计一个方便测量的代理
+ * 指标"——旧口径只计扩展词数,mhole 类词典(32B 长词+28 个真前缀)每
+ * 词内部还有码点遍历/find_exact 二分/点洞插入(审计实测 279,692 次
+ * 点洞/构建,单次 Native 调用 12.006s);新口径=工作量单位:词扫描
+ * 1+词字节、find_exact 查询 1、点洞插入 2(含排序摊销),词循环内
+ * 逐词拦截。上限 12M units 的尺寸依据:1 unit 最坏 ≈15 CPU 步(一次
+ * 二分)⇒ 单次调用实际 ≤180M 步,Release 亚秒;合法 100k 字符大消息
+ * (1.8M 词扫描)新口径 ≈5.4M units,12M 留 2.2x 余量(zh 探针实测
+ * 正常模型每构建 max 22 词/数十 units,恒不触顶) */
+#define SWX_DSG_CTX_BUDGET 12000000ULL
 struct swx_pack {
     uint8_t *buf;            /* 整包副本(自有) */
     size_t len;
@@ -1136,16 +1140,21 @@ typedef struct {
      * 时 ctx_build 直接复用;dsg_work 由 memset 归零,跨 stream
      * 不残留 */
     int cached;
-    /* 计算预算累计(批FF 二十四轮 SWX-AUDIT-NEW-02):每次 ctx_build
-     * 累计扫描的扩展词数(hi-lo),超 SWX_DSG_CTX_BUDGET 即拒——交替
-     * 前缀输入击穿缓存时每 token 全量重建,预算是独立于缓存的
-     * 硬防线;memset 归零=每次 open/undress 调用独立预算 */
+    /* 计算预算累计(批FF 二十四轮 SWX-AUDIT-NEW-02):每次 open/
+     * undress 调用累计的构建工作量——批HH 二十六轮 NEW-01 口径升级
+     * (词扫描 1+词字节、find_exact 查询 1、点洞插入 2,计量细节见
+     * ctx_build 词循环);memset 归零=每次调用独立预算 */
     uint64_t ctx_units;
     /* LRU 备槽(批GG 二十五轮 NEW-02):live 字段之外的第二份完整
      * 上下文(指针所有权随槽移动,O(1) 换入换出)——双槽 LRU 令
      * x,z,x,z 交替完全命中(单槽被交替击穿是审计实测 22s 的根);
      * 更多前缀(k≥3)穿透双槽,由预算兜底(审计建议缓存+预算并设) */
     dsg_ctx_snap save;
+    /* 点洞位图(批HH-2 二十六轮 NEW-01 配套):本 build 内已插入点洞
+     * 的词 id 标记——mhole 类"公共真前缀"词典每扩展词重插同一批点洞
+     * (审计实测 279,692 次插入/构建),位图消重后仅 28 次;归并排序
+     * 本消重叠,语义等价,纯性能优化;懒分配,每次重建清零 */
+    uint8_t *hole_bm;
     /* open 侧: 贪心切分出的词 id 序列 */
     uint32_t *ids;
     size_t n_ids, cap_ids;
@@ -1201,6 +1210,7 @@ static void work_free(dsg_work *w)
     free(w->save.all.hi);
     free(w->save.all.cum);
     free(w->save.seg_cum);
+    free(w->hole_bm);
     free(w->ids);
 }
 
@@ -1355,12 +1365,23 @@ static int ctx_build(dsg_work *w, int32_t prev)
         uint32_t hi = ub_prefix(p, lo, pw, pw_n);
         /* 预算预扣(批GG 二十五轮 NEW-02):本次扫描量先判后扫——
          * 超出即拒,不执行最后一次越限构建(审计点名的时序:旧序
-         * 允许最后一次使累计越限,下一次调用才拒绝);本 prev 扫描
-         * 的扩展词数即重建成本量,交替穿透缓存时由此触顶 */
+         * 允许最后一次使累计越限,下一次调用才拒绝);本预扣拦"词数
+         * 风暴"(evil3 类),批HH 词循环内的字节/查询/点洞计量拦
+         * "长词风暴"(mhole 类 32B 词,审计实测单次调用 12s) */
         if (w->ctx_units + (uint64_t) (hi - lo) > SWX_DSG_CTX_BUDGET) {
             return SWX_E_LEN;
         }
         w->ctx_units += (uint64_t) (hi - lo);
+        /* 点洞位图(批HH-2):懒分配+每 build 清零——归并排序本消重叠,
+         * 预消重语义等价,纯性能优化(mhole 279k 重复点洞→28) */
+        if (w->hole_bm == NULL) {
+            w->hole_bm = (uint8_t *) calloc((p->V + 7) / 8, 1);
+            if (w->hole_bm == NULL) {
+                return SWX_E_LEN;
+            }
+        } else {
+            memset(w->hole_bm, 0, (p->V + 7) / 8);
+        }
         /* 连续重复跳过(批DD):不同延伸词的相同余段 s 产生重复
          * 区间/点洞,提前跳过减排序负担(合并段本消重叠,此处
          * 只省搬移量) */
@@ -1375,6 +1396,10 @@ static int ctx_build(dsg_work *w, int32_t prev)
             uw = word_b(p, i, &uw_n);
             s = uw + pw_n;
             s_n = uw_n - pw_n;
+            /* 工作量计量(批HH-1 二十六轮 NEW-01):词扫描+码点遍历
+             * 字节——审计判言"预算必须覆盖真正发生的计算",旧口径只
+             * 计词数,32B 长词的内部遍历全在预算外 */
+            w->ctx_units += 1 + (uint64_t) uw_n;
             slo = lb_word(p, s, s_n);
             shi = ub_prefix(p, slo, s, s_n);
             if (slo != last_slo || shi != last_shi) {
@@ -1393,11 +1418,26 @@ static int ctx_build(dsg_work *w, int32_t prev)
                 }
                 if (j < s_n) {                  /* 真前缀边界 */
                     uint32_t q;
-                    if (find_exact(p, s, j, &q) &&
-                        (ret = hset_add(&w->dis, q, q + 1)) != SWX_OK) {
-                        return ret;
+                    /* find_exact 计量(批HH-1):查询本身即二分成本,
+                     * 无论命中与否 */
+                    w->ctx_units++;
+                    if (find_exact(p, s, j, &q)) {
+                        /* 位图消重(批HH-2):同 build 重复点洞跳过 */
+                        uint8_t bm = (uint8_t) (1u << (q & 7));
+                        if (!(w->hole_bm[q >> 3] & bm)) {
+                            w->hole_bm[q >> 3] |= bm;
+                            w->ctx_units += 2;   /* 点洞+排序摊销 */
+                            if ((ret = hset_add(&w->dis, q, q + 1)) != SWX_OK) {
+                                return ret;
+                            }
+                        }
                     }
                 }
+            }
+            /* 扫描内拦截(批HH-1):逐词检查——审计实测 12s 正是每次
+             * build 各自不超、累计超的形态,逐词拦保证单次调用亚秒 */
+            if (w->ctx_units > SWX_DSG_CTX_BUDGET) {
+                return SWX_E_LEN;
             }
         }
     }

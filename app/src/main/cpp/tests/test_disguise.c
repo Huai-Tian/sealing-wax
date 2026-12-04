@@ -859,10 +859,58 @@ int main(void)
         free(xyz);
         printf("test_disguise: evil3 decode %.3fs ret=%d\n", secs, rret);
         CHECK2(rret == SWX_E_LEN);
-        /* 预算触顶于 ~400 次重建(~0.3s 实测),阈值 1s=3x 余量 */
+        /* 预算触顶于 ~200 次重建(~0.13s 实测),阈值 1s 充分余量 */
         CHECK2(secs < 1.0);
         swx_pack_free(ep3);
         free(e3);
+    }
+
+    /* 点洞风暴(批HH 二十六轮,审计 mhole 复刻):三前缀各 9989 个
+     * 32B 长词+28 个 'A'×k 真前缀词——旧词数口径预算只计 9989/
+     * 构建,漏计每词内部 30 次 find_exact+28 次点洞(审计实测单次
+     * Native 调用 12.006s);批HH 工作量计量(词字节+查询+点洞,
+     * 12M units)在 ~19 次构建触顶响亮拒绝;位图消重令每 build
+     * 点洞 279k→28。xyz 轮换穿透双槽与 evil3 同源 */
+    {
+        size_t eh_len, fl = 0;
+        uint8_t *eh = make_evil_holes(&eh_len);
+        swx_pack *eph = NULL;
+        uint8_t *holes;
+        double secs;
+        int rret;
+        if (eh == NULL) {
+            fprintf(stderr, "test_disguise: evilholes alloc failed\n");
+            return 1;
+        }
+        {
+            int lr = swx_pack_load(eh, eh_len, &eph);
+            CHECK(lr == SWX_OK && eph != NULL);
+        }
+        holes = (uint8_t *) malloc(1501);
+        if (holes == NULL) {
+            swx_pack_free(eph);
+            free(eh);
+            return 1;
+        }
+        for (int q = 0; q < 500; q++) {
+            holes[3 * q] = 'x';
+            holes[3 * q + 1] = 'y';
+            holes[3 * q + 2] = 'z';
+        }
+        {
+            clock_t t0 = clock();
+            rret = swx_disguise_open(eph, (const char *) holes, 1500,
+                                      frame, sizeof frame, &fl);
+            secs = (double) (clock() - t0) / CLOCKS_PER_SEC;
+        }
+        free(holes);
+        printf("test_disguise: evilholes decode %.3fs ret=%d\n", secs, rret);
+        CHECK2(rret == SWX_E_LEN);
+        /* 计量触顶于 ~19 次构建(~627k units/构建);审计 12s 场景
+         * 的活体压降证据,阈值 1s 防慢机误报 */
+        CHECK2(secs < 1.0);
+        swx_pack_free(eph);
+        free(eh);
     }
 
     if (failures != 0) {

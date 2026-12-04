@@ -94,11 +94,14 @@ object LangPacks {
             out.forEach { runCatching { WaxNative.packFree(it.handle) } }
         }
         val sources = mutableListOf<String>()
-        runCatching {
-            context.assets.list("packs")?.forEach { sources.add("assets:packs/$it") }
-        }
-        runCatching {
-            /* 批H-2 启动路径数量门(审计二轮):超 8 个导入包不再逐个
+        /* 批HH-3(二十六轮 NEW-02):assets 枚举异常传播——APK 内置
+         * 资源读取失败=瞬态故障,吞并会让 reload() 用"缺内置包列表"
+         * 替换有效列表;null(目录不存在)走安全调用空处理 */
+        context.assets.list("packs")?.forEach { sources.add("assets:packs/$it") }
+        /* 批HH-3:外层 runCatching 去掉——FileDirPacks 枚举失败现在
+         * 传播(ensure 保 null 重试/reload 保旧列表),数量门逻辑本身
+         * 无抛点;批H-2/J-1/I-2 各门语义不变 */
+        /* 批H-2 启动路径数量门(审计二轮):超 8 个导入包不再逐个
              *  加载(防 filesDir 残留超量文件启动即内存压力),截断枚举 */
             /* 批J-1(审计四轮 P2):计数独立——sources.size 含内置 3 包,
              *  旧门只容 5 个导入包(导入侧 Full 按 8 过),落盘 8 个重启
@@ -114,7 +117,6 @@ object LangPacks {
                 importedCount++
                 if (importedCount >= MAX_IMPORTED_PACKS) break
             }
-        }
         for (src in sources) {
             /* 批GG-4(二十五轮 NEW-03)收录三分:读取/native 异常传播
              * (瞬态 IO/OOM 不再静默跳过——旧 runCatching 吞并会让
@@ -180,12 +182,21 @@ object LangPacks {
 
     /* filesDir/packs 枚举(批I-3,审计三轮 P3:只认 .bin 普通文件+
      * 名字排序稳定化——旧枚举任意文件/顺序不定,损坏残留与无关文件
-     * 挤占配额令有效包被跳过;排序另令 Full/预算判定确定可复现)。 */
-    private fun FileDirPacks(context: Context): List<String> =
-        java.io.File(context.filesDir, "packs")
-            .listFiles { f -> f.isFile && f.name.endsWith(".bin") }
-            ?.map { it.name }
-            ?.sorted() ?: emptyList()
+     * 挤占配额令有效包被跳过;排序另令 Full/预算判定确定可复现)。
+     * 批HH-3(二十六轮 NEW-02)三分:目录不存在=从未导入,正常空;
+     * 目录存在但 listFiles()==null = 瞬态 IO/权限故障,**传播**——
+     * 旧 ?: emptyList() 把枚举失败当空目录,load() 仍"成功"返回缺
+     * 导入包列表,reload() 用它替换有效注册表(审计场景:重载期暂时
+     * 性存储故障令原有导入包静默消失)。 */
+    private fun FileDirPacks(context: Context): List<String> {
+        val dir = java.io.File(context.filesDir, "packs")
+        if (!dir.isDirectory) {
+            return emptyList()   /* 未导入过=目录不存在,正常态 */
+        }
+        val names = dir.listFiles { f -> f.isFile && f.name.endsWith(".bin") }
+            ?: throw java.io.IOException("packs 目录存在但不可枚举")
+        return names.map { it.name }.sorted()
+    }
 
     /** 当前选中包;off 或选中包缺失(被删)时为 null = base64 出站。 */
     fun current(context: Context): Pack? {
@@ -245,10 +256,16 @@ object LangPacks {
          *  只数有效 .bin(旧 dir.list() 全条目计数,子目录/残留垃圾
          *  挤占配额);总字节预算封顶常驻成本(解析临时+索引+副本的
          *  峰值远超文件字节数,预算按保守 3 满包计)——均在 native
-         *  解析之前,第 9 个包/超预算包不再进解析器 */
+         *  解析之前,第 9 个包/超预算包不再进解析器。
+         *  批HH-3(二十六轮 NEW-02):枚举失败传播(同 FileDirPacks
+         *  三分)——旧 ?: emptyList() 把 IO 故障当"无历史文件",
+         *  数量/预算门在故障下误放行 */
         val dir = java.io.File(context.filesDir, "packs")
-        val existing = dir.listFiles { f -> f.isFile && f.name.endsWith(".bin") }
-            ?.sortedBy { it.name } ?: emptyList()
+        val existing =
+            if (!dir.isDirectory) emptyList()   /* 未导入过=正常空 */
+            else dir.listFiles { f -> f.isFile && f.name.endsWith(".bin") }
+                ?.sortedBy { it.name }
+                ?: throw java.io.IOException("packs 目录存在但不可枚举")
         if (existing.size >= MAX_IMPORTED_PACKS) {
             return ImportResult.Full
         }
