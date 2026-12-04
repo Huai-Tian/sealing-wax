@@ -2238,6 +2238,41 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批CC:二十一轮审计修复·close 失败清理+候选阶段里程碑
+  (2026-12-04,二十一轮=SWX-25 确认修复("把取消状态本身设计成了
+  可记忆、可并发注册的机制,这个修复是正确的"),**无新 P1/P2**,仅
+  SWX-26 一项 P3;审计里程碑判词:"可以进入发布候选阶段"——十二轮
+  起的 ACTION_VIEW 导入生命周期修复链至此收口,SWX-01~26 全序列
+  关闭)**:**CC-1 SWX-26 清理责任六路全覆盖**:缺陷=内层 try/catch
+  只围输出写入,外层 use 的输入流 close 在内层清理之后、返回之前
+  抛异常——调用方拿不到 File,lastSnap 残留(审计实测复现:close 抛
+  异常后文件遗留;近 1GiB 快照滞留缓存到下次导入,P3 定级理由=
+  单槽下次回收+启动清扫兜底);修复=copyIn 复制段 use 改手动管理:
+  open 成功→CAS 发布→createTempFile→**单层 try/catch/finally**:
+  输出写入/输出流关闭/输入流主关闭(i.close 移入 try 内,close 抛
+  落入同一 catch=文件必删+登记必清)+finally 兜底关流(幂等);六路
+  (open 失败/读失败/输出失败/输出关闭失败/**输入关闭失败**/协程
+  取消)全部有清理责任。**CC-1 附带发现(新用例实测,比 SWX-26 更
+  深一层)**:copyIn 异常退出时 active 残留(job=可能仍活着的调用
+  者协程)——同链后续导入的接管段 prev.job.cancel 会误杀上游
+  调用者(实测:同 runBlocking 内第二次 copyIn 的接管段 cancel 了
+  活着的主协程,JobCancellationException);修复=失败任务清自己的
+  接管登记(外层 catch:CAS 仅当 job===me,已被摘除/新任务已发布
+  时不误清;正常完成保留——延迟 claim 竞态的接管对象,批Y 语义
+  不动)。**CC-2 审计点名测试**:closeFailureStillCleansSnapshot
+  ——read 正常供数+close 主动抛 IOException→断言异常传播+临时
+  目录空+锁释放(后续导入正常);22→23 用例。**CC-3 发布前剩余
+  清单(审计判词口径)**:Android 正式 Gradle 测试(审计环境镜像
+  DNS 阻塞,本地 60/60 绿)+真机可控 ContentProvider 验证
+  CancellationSignal 确实中断 open/read(设备级实测,归既有真机
+  挂账)——这两项完成后即无理由继续因导入协调问题阻止发布评估。
+  **旧项保持**:批V~BB 全链+计数器 17B/JNI/公共门复查无回归。
+  **审计环境口径**:二十一轮 Native 8/8(fuzz 未计,本地 9/9 含
+  26.13s)/ASan 选定 7 项/JNI 双模式/vectors 一致/XML 12/12/
+  gradlew 755 确认;ImportCoordTest 审计独立跑 22/22;59 JVM
+  审计环境阻塞(镜像 DNS),本地 60/60+assembleDebug 绿。验证:
+  gradle 全链绿(assembleDebug+testDebugUnitTest 60/60)+host
+  ctest 9/9(fuzz 26.13s 含)。
 * **1.1.1 批BB:二十轮审计修复·取消注册原子化(2026-12-04,二十轮=
   批AA 全部确认(SWX-23/24 关闭+gradlew 755 确认),仅剩 1 项 P2
   (SWX-25)——审计独立复现的注册竞态:取消与注册非原子,无新原生

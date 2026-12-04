@@ -909,4 +909,50 @@ class ImportCoordTest {
         assertEquals("A 半成品零残留", 0, d.listFiles()!!.size)
         Unit
     }
+
+    /** 输入流关闭失败清理(批CC SWX-26,二十一轮审计独立复现):read
+     *  正常供数+文件复制成功,close() 主动抛 IOException——修复前
+     *  use 的 close 在内层清理之后、返回之前抛异常,调用方拿不到
+     *  File,lastSnap 残留(近 1GiB 快照滞留缓存到下次导入);修复后
+     *  主关闭在清理责任覆盖内:文件必删+登记必清+锁释放 */
+    @Test
+    fun closeFailureStillCleansSnapshot() = runBlocking {
+        val d = dir()
+        val closeFailed = AtomicBoolean(false)
+        val badClose = object : InputStream() {
+            private val data = "abc".toByteArray()
+            private var pos = 0
+            override fun read(): Int =
+                if (pos < data.size) data[pos++].toInt() and 0xFF else -1
+            override fun close() {
+                closeFailed.set(true)
+                throw IOException("close failed")
+            }
+        }
+        var thrown = false
+        try {
+            val f = ImportCoord.copyIn(open = { badClose }, tmpDir = d)
+            ImportCoord.claim(f)
+        } catch (e: IOException) {
+            /* 预期:输入流 close 抛出的异常如实传播 */
+            thrown = true
+        }
+        assertTrue("close 异常必须传播(响亮失败)", thrown)
+        assertTrue("close 确实抛过异常(用例有效性)", closeFailed.get())
+        assertEquals(
+            "close 失败路径的快照必删(SWX-26 修复)",
+            0, d.listFiles()!!.size,
+        )
+        /* 锁已释放:后续导入正常(黑盒验证 lastSnap 无残留影响) */
+        val f2 = withTimeout(2000) {
+            ImportCoord.copyIn(
+                open = { TrackedStream("ok".toByteArray()) }, tmpDir = d,
+            )
+        }
+        ImportCoord.claim(f2)
+        assertTrue(f2.readBytes().contentEquals("ok".toByteArray()))
+        f2.delete()
+        assertEquals("零残留", 0, d.listFiles()!!.size)
+        Unit
+    }
 }

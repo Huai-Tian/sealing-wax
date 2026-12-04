@@ -317,6 +317,14 @@ object ImportCoord {
                 val registry = CancelRegistry()
                 val preActive = Active(null, tag, me, registry)
                 active.set(preActive)
+                /* 失败任务不留接管登记(批CC SWX-26 附带,close 失败
+                 *  用例实测发现):异常/取消退出的调用方立即走自身
+                 *  catch 清理,无延迟 claim 场景——残留 Active(job=
+                 *  可能仍活着的调用者协程)会令同链后续导入的接管
+                 *  段误杀上游调用者(实测:同 runBlocking 内第二次
+                 *  copyIn 的接管 cancel 了活着的主协程);正常完成
+                 *  不清(延迟 claim 竞态的接管对象由此保留,批Y) */
+                try {
                 /* 上次任务的交接窗口孤儿(返回后赋值前被取消):
                  *  串行保证此刻无并发持有者,直接回收 */
                 lastSnap?.let { it.delete() }
@@ -327,59 +335,86 @@ object ImportCoord {
                 /* 测试钩子(批BB SWX-25):制造"发布后、register 前
                  *  被 supersede"的精确交错 */
                 onBeforeOpen?.invoke()
-                open { h -> registry.register(h) }.use { i ->
-                    /* CAS 发布检查(批BB SWX-25):open 返回后仅当
-                     *  Active 仍指向本任务的 preActive 才补流引用
-                     *  ——已被 supersede/接管摘除的旧任务不得重新
-                     *  发布(违反状态所有权);CAS 失败=已取消任务,
-                     *  立即关闭刚返回的流+响亮退出(普通异常,调用方
-                     *  既有 gen 门/scope.isActive 检查静默) */
-                    if (!active.compareAndSet(
-                            preActive, Active(i, tag, me, registry),
-                        )
-                    ) {
-                        runCatching { i.close() }
-                        error("SWX_E_TAKEOVER")
-                    }
-                    val f = File.createTempFile("swxin", ".tmp", tmpDir)
-                    lastSnap = f
-                    try {
-                        f.outputStream().use { o ->
-                            var total = 0L
-                            val buf = ByteArray(1 shl 16)
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val n = i.read(buf)
-                                if (n < 0) break
-                                /* 零返回防御(三方审计四十二轮):契约外
-                                 *  provider 反复返 0 令循环空转;退回
-                                 *  单字节读取消歧义 */
-                                if (n == 0) {
-                                    val one = i.read()
-                                    if (one < 0) break
-                                    o.write(one)
-                                    if (++total > maxBytes) {
-                                        error("SWX_E_LEN")    /* 超限(三十三轮) */
-                                    }
-                                    continue
-                                }
-                                total += n
-                                if (total > maxBytes) {
+                val i = open { h -> registry.register(h) }
+                /* CAS 发布检查(批BB SWX-25):open 返回后仅当
+                 *  Active 仍指向本任务的 preActive 才补流引用
+                 *  ——已被 supersede/接管摘除的旧任务不得重新
+                 *  发布(违反状态所有权);CAS 失败=已取消任务,
+                 *  立即关闭刚返回的流+响亮退出(普通异常,调用方
+                 *  既有 gen 门/scope.isActive 检查静默) */
+                if (!active.compareAndSet(
+                        preActive, Active(i, tag, me, registry),
+                    )
+                ) {
+                    runCatching { i.close() }
+                    error("SWX_E_TAKEOVER")
+                }
+                val f = File.createTempFile("swxin", ".tmp", tmpDir)
+                lastSnap = f
+                /* 清理责任六路全覆盖(批CC SWX-26):单层 try/catch
+                 *  覆盖输出写入/输出流关闭/输入流主关闭——此前
+                 *  open().use 的输入流 close 在内层清理之后、返回
+                 *  之前抛异常,调用方拿不到 File,lastSnap 残留至
+                 *  下次导入(近 1GiB 快照滞留缓存);finally 兜底关
+                 *  流(正常路径已关,幂等) */
+                try {
+                    f.outputStream().use { o ->
+                        var total = 0L
+                        val buf = ByteArray(1 shl 16)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = i.read(buf)
+                            if (n < 0) break
+                            /* 零返回防御(三方审计四十二轮):契约外
+                             *  provider 反复返 0 令循环空转;退回
+                             *  单字节读取消歧义 */
+                            if (n == 0) {
+                                val one = i.read()
+                                if (one < 0) break
+                                o.write(one)
+                                if (++total > maxBytes) {
                                     error("SWX_E_LEN")    /* 超限(三十三轮) */
                                 }
-                                o.write(buf, 0, n)
+                                continue
                             }
+                            total += n
+                            if (total > maxBytes) {
+                                error("SWX_E_LEN")    /* 超限(三十三轮) */
+                            }
+                            o.write(buf, 0, n)
                         }
-                    } catch (e: Exception) {
-                        f.delete()
-                        if (lastSnap === f) lastSnap = null
-                        throw e
-                    } finally {
-                        /* Active 整体保留(含 job):供下一任接管
-                         *  (claim 竞态的终结对象)与销毁路径取消;
-                         *  已关流的 stale 引用重复关幂等无害 */
                     }
+                    /* 输入流主关闭在 try 内(批CC SWX-26):close
+                     *  抛出的异常落入同一 catch=文件清理责任
+                     *  覆盖"输入流关闭失败" */
+                    i.close()
                     f
+                } catch (e: Exception) {
+                    f.delete()
+                    if (lastSnap === f) lastSnap = null
+                    /* 失败任务清自己的接管登记:仅当 active 仍属
+                     *  本任务(job===me)才 CAS 清——已被 supersede
+                     *  摘除或新任务已发布时不误清;取消同样是
+                     *  失败路径,一并清 */
+                    while (true) {
+                        val cur = active.get() ?: break
+                        if (cur.job !== me) break
+                        if (active.compareAndSet(cur, null)) break
+                    }
+                    throw e
+                } finally {
+                    runCatching { i.close() }
+                    /* 已关流的 stale 引用重复关幂等无害 */
+                }
+                } catch (e: Exception) {
+                    /* 前段失败(取消检查/open/CAS 非法态):f 未
+                     *  创建无文件可删,只清自己的接管登记 */
+                    while (true) {
+                        val cur = active.get() ?: break
+                        if (cur.job !== me) break
+                        if (active.compareAndSet(cur, null)) break
+                    }
+                    throw e
                 }
             } finally {
                 mutex.unlock()
