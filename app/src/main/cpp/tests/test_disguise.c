@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifndef SWX_TEST_PACK
 #define SWX_TEST_PACK "zh-simplified.bin"
@@ -159,6 +160,158 @@ static uint8_t *make_mini_pack(size_t w0, size_t w1, size_t *out_len)
         uint32_t ml = 10;
         memcpy(b + mf_off, &ml, 4);
         memcpy(b + mf_off + 4, "pack=mini ", 10);
+    }
+    crypto_generichash(b + total - 16, 16, b, total - 16, NULL, 0);
+    *out_len = total;
+    return b;
+}
+
+/* 恶意前缀词典构造(批DD 二十二轮 P2 性能回归,审计复现的 30k 词
+ * CPU DoS 场景):V=30000,词0='!'、词1='a'、词2..29999='a'+后缀
+ * (可打印 ASCII 按字节字典序逐长度枚举:单字节 94 / 双 8836 / 三
+ * 21068)。prev='a' 的禁用洞构建扫满 29998 个延伸词,每个延伸词
+ * 余段 s 贡献区间 [lb(s),ub(s))(随词序递增)+ 真前缀 'a'+X 的
+ * 点洞(恒为词 2..95 的小值)——区间/点洞交替乱序,令插入排序最
+ * 坏(审计实测该结构 20 字符解码 13.4s);uni/bo 均匀(SU/V 取整,
+ * 余量归词 0 保总和精确)。 */
+static uint8_t *make_evil_pack(size_t *out_len)
+{
+    const uint32_t V = 30000;
+    const uint32_t SU = 0x400000;
+    const uint32_t PER = SU / V;            /* 139 */
+    const uint32_t W0 = SU - PER * (V - 1); /* 25443,余量归词 0 */
+    const uint32_t NSUF = V - 2;            /* 后缀词数:词 2..V-1 */
+    /* 后缀字典序 DFS 枚举('!' < '!!' < '!!"' < ... < '"' < ... < '~',
+     * 长度≤3;第一遍累计 blob_len,第二遍写入——字典序=字节序+前缀
+     * 在前,与加载器词典有序校验一致(单字节全排后才双字节是逆序,
+     * 曾因此被拒,勘误入注) */
+    uint8_t suf[3];
+    uint32_t n_suf, blen, i;
+    size_t blob_len, total;
+    uint8_t *b;
+    uint32_t wl_off, woff_off, uni_off, cgrp_off, mf_off;
+    uint32_t off_acc;
+    uint8_t *blob;
+    uint32_t *woff;
+    uint32_t *uni;
+
+    blob_len = 2;    /* 词 0='!'、词 1='a' */
+    n_suf = 0;
+    suf[0] = 33; suf[1] = 33; suf[2] = 33;
+    blen = 1;
+    while (n_suf < NSUF) {
+        blob_len += 1 + blen;    /* 'a' + 后缀 */
+        n_suf++;
+        if (blen < 3) {
+            suf[blen] = 33;
+            blen++;
+        } else {
+            while (blen > 0 && suf[blen - 1] == 126) {
+                blen--;
+            }
+            if (blen == 0) {
+                break;    /* 3 字节域耗尽(NSUF 远小于域,不达) */
+            }
+            suf[blen - 1]++;
+        }
+    }
+    if (n_suf != NSUF) {
+        return NULL;    /* 域不足(94+94²+94³≫NSUF,防御) */
+    }
+
+    total = 24 + V + 4u * (V + 1) + blob_len + 8u * V + 17u + 4 + 10 + 16;
+    b = (uint8_t *) calloc(total, 1);
+    if (b == NULL) {
+        return NULL;
+    }
+    memcpy(b, "SWXP", 4);
+    b[4] = 3;      /* ver */
+    b[5] = 0;      /* flags */
+    b[6] = 0x02; b[7] = 0x7a;            /* id 0x7a02(审计 eviltest 同款) */
+    b[8] = (uint8_t) (V & 0xFF); b[9] = (uint8_t) (V >> 8);
+    memcpy(b + 10, &SU, 4);
+    b[14] = 8;    /* K */
+    b[15] = 32;   /* wlen */
+    memcpy(b + 16, &(uint32_t) { 1 }, 4);    /* n_ctx=1(仅 BOS 组) */
+    {   /* 密度毫位对:500/500(值域下限,均匀密度合法) */
+        uint16_t hh = 500, hw = 500;
+        memcpy(b + 20, &hh, 2);
+        memcpy(b + 22, &hw, 2);
+    }
+
+    /* 词表:第二遍写入(词 0/1 固定,后缀按第一遍同序枚举) */
+    wl_off = 24;
+    woff_off = wl_off + V;
+    blob = b + woff_off + 4u * (V + 1);
+    woff = (uint32_t *) (b + woff_off);
+    off_acc = 0;
+    blob[off_acc] = '!';
+    b[wl_off] = 1;
+    woff[0] = 0;
+    off_acc = 1;
+    blob[off_acc] = 'a';
+    b[wl_off + 1] = 1;
+    woff[1] = 1;
+    off_acc = 2;
+    n_suf = 0;
+    suf[0] = 33; suf[1] = 33; suf[2] = 33;
+    blen = 1;
+    while (n_suf < NSUF) {
+        uint32_t wl = 1 + blen;
+        uint8_t *w = blob + off_acc;
+        w[0] = 'a';
+        for (i = 0; i < blen; i++) {
+            w[1 + i] = suf[i];
+        }
+        b[wl_off + 2 + n_suf] = (uint8_t) wl;
+        woff[2 + n_suf] = off_acc;
+        off_acc += wl;
+        n_suf++;
+        if (blen < 3) {
+            suf[blen] = 33;
+            blen++;
+        } else {
+            while (blen > 0 && suf[blen - 1] == 126) {
+                blen--;
+            }
+            if (blen == 0) {
+                break;
+            }
+            suf[blen - 1]++;
+        }
+    }
+    woff[V] = (uint32_t) blob_len;
+    if (off_acc != blob_len) {
+        free(b);
+        return NULL;
+    }
+
+    /* uni/bo:均匀权重(零权重拒,总和精确=SU) */
+    uni_off = woff_off + 4u * (V + 1) + blob_len;
+    uni = (uint32_t *) (b + uni_off);
+    for (i = 0; i < V; i++) {
+        uni[i] = (i == 0) ? W0 : PER;
+    }
+    memcpy(b + uni_off + 4u * V, uni, 4u * V);   /* bo = uni 同款 */
+
+    /* 组 0 BOS: cid=V | n=2 | SB=0x10000 | 2×(succ u16, share u16)
+     * 条目: 词 0('!') 与词 1('a') 各半 */
+    cgrp_off = uni_off + 8u * V;
+    {
+        uint32_t cid = V, sb = 0x10000;
+        uint16_t e[4] = { 0, 0x8000, 1, 0x8000 };
+        memcpy(b + cgrp_off, &cid, 4);
+        b[cgrp_off + 4] = 2;
+        memcpy(b + cgrp_off + 5, &sb, 4);
+        memcpy(b + cgrp_off + 9, e, 8);
+    }
+    mf_off = cgrp_off + 17;
+    {
+        uint32_t ml = 10;
+        memcpy(b + mf_off, &ml, 4);
+        /* 尾空格=包名段终止符(mini 同款;此前 calloc 的 NUL 尾
+         * 过不了包名白名单,诊断定位,勘误入注) */
+        memcpy(b + mf_off + 4, "pack=evil ", 10);
     }
     crypto_generichash(b + total - 16, 16, b, total - 16, NULL, 0);
     *out_len = total;
@@ -536,6 +689,46 @@ int main(void)
 
     swx_pack_free(p);
     free(pack);
+
+    /* 恶意前缀词典性能回归(批DD 二十二轮 P2,审计实测 13.4s 的
+     * 场景):30k 词区间/点洞交错包 + 20 字符输入——插入排序版
+     * (无缓存)在该结构上 O(n²)/词;归并排序+上下文缓存后必须
+     * 亚秒级。返回值不设限(审计原话:即使最终 SWX_E_FORMAT,CPU
+     * 已消耗——用例锁的是耗时不是结果);clock 供 CI 慢机留 5x
+     * 余量(本机实测基准见台账) */
+    {
+        size_t evil_len, fl = 0;
+        uint8_t *evil = make_evil_pack(&evil_len);
+        swx_pack *ep = NULL;
+        uint8_t frame[256];
+        double secs;
+        if (evil == NULL) {
+            fprintf(stderr, "test_disguise: evil pack alloc failed\n");
+            return 1;
+        }
+        {
+            int lret = swx_pack_load(evil, evil_len, &ep);
+            CHECK(lret == SWX_OK && ep != NULL);
+        }
+        {
+            clock_t t0 = clock();
+            (void) swx_disguise_open(ep,
+                "a!a!a!a!a!a!a!a!a!a!a!a!a!a!a!a!a!a!a!a!"
+                "a!a!a!a!a!a!a!a!a!a!a!a!a!a!a!a!a!a!a!a!"
+                "a!a!a!a!a!a!a!a!a!a!", 100,
+                frame, sizeof frame, &fl);
+            secs = (double) (clock() - t0) / CLOCKS_PER_SEC;
+        }
+        printf("test_disguise: evil-pack decode %.3fs\n", secs);
+        /* 阈值 0.5s:正常(归并+缓存)亚 0.1s;单回退(排序或缓存任一
+         * 失效)时 'a' 前缀的重构建实测 1.3s 级(审计 30k 词场景的
+         * 单次构建开销),双回退(审计原状)同输入 13s+——三个数量
+         * 级的边界;输入 100 字符而非审计的 20,双回退放大到分钟级
+         * 令 CI 超时也可见 */
+        CHECK2(secs < 0.5);
+        swx_pack_free(ep);
+        free(evil);
+    }
 
     if (failures != 0) {
         fprintf(stderr, "test_disguise: %d failure(s)\n", failures);

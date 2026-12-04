@@ -2238,6 +2238,55 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批DD:二十二轮审计修复·语言包 CPU DoS+魔数前置+内存兜底
+  上限(2026-12-04,二十二轮=两份合并报告:SWX-25 确认+无新 P1/P2,
+  新发现语言包 CPU 拒绝服务(P2,审计构造 30k 词合法包+20 字符输入
+  实测解码 13.409s,阻塞 sessionDispatcher)+memLedger 无上限(P3,
+  "账本可读但追加失败"场景下不同新码逐条进内存可至 OOM)+
+  SWX-AUDIT-01 先复制后验魔数(P3,1GiB 任意大文件复制面)+
+  SessionManager 注释过时)**:**DD-1 SWX-AUDIT-01 魔数前置**:
+  copyIn 加 expectMagic 参数——复制循环开始前先读满并验证头部
+  (不符即抛 SWX_E_MAGIC,已读头部照写暂存,审计建议原文),两条链
+  (ACTION_VIEW/SAF)同一保护:非火漆文件不再复制整文件后才被拒,
+  导出组件"任意大文件都复制"的资源面收窄为"须构造合法头部";
+  MainActivity 旧预检段(复制完成后再读快照头)删除,失败统一走
+  catch 的 err_not_swx 分支文案区分;1GiB 上限维持(所有者理由:
+  合法收件可有真大文件,呈报项:确认弹窗/降上限另裁);测试
+  magicMismatchAbortsBeforeCopy(断言 1MiB 流零搬运:read≤4 次)+
+  magicMatchWritesHeaderIntoSnapshot。**DD-2 语言包 CPU DoS(P2,
+  本轮最重,C 伪装模块改动仅限排序算法与缓存,零协议触碰)**:
+  三处——①hset_merge 插入排序换**归并排序**(O(n²)→O(n log n),
+  区间 lo/hi 配对搬移,稳定;malloc 临时缓冲失败退回插入排序兜底
+  仅存内存耗尽极端态);②ctx_build **上下文缓存**(dsg_work.cached
+  +prev 比对:dress/undress 两循环每输入词重复构建同 prev 上下文
+  是主放大器,复用后 20 字符 10 词只构建 2 次;失败路径不置位下次
+  重建);③禁用区间连续重复跳过(不同延伸词的相同余段提前去重,
+  减排序负担);性能回归测试 make_evil_pack(30k 词区间/点洞交错
+  包,V=30000 词 0='!' 1='a' 2..='a'+字典序 DFS 后缀枚举,prev='a'
+  扫满 29998 延伸词每词贡献区间+小值点洞=插入排序最坏)+100 字符
+  输入计时断言<0.5s(实测 0.000s;单回退 1.3s 级/双回退分钟级,
+  三数量级边界;**实施两坑入册**:字典序枚举初版"单字节全排完再
+  双字节"是逆序被词典有序门拒,改 DFS 前缀在前枚举;manifest 尾
+  calloc NUL 过不了包名白名单,补空格段终止符);vectors 逐字节
+  一致(归并稳定+缓存不改输出)。**DD-3 memLedger 上限(P3)**:
+  recordReplyAt 内存兜底加容量上限(memCap 默认=磁盘 REPLY_
+  LEDGER_MAX 同款 65536,参数化注入同 copyIn maxBytes 先例)——
+  达上限=防线饱和:返回 FAILED 拒新配对(码不消费可重试),已记
+  指纹全保留(淘汰=旧码重放复活),磁盘恢复自然回落;故障注入
+  测试 memoryFallbackCapsAtLimitWhenLedgerReadableButUnwritable
+  (审计点名场景:setWritable(false) 模拟账本可读不可写,现有
+  占位目录用例读写俱坏未覆盖)。**DD-4 注释修正**:SessionManager
+  L71-79 调度器纪律注释更新("完整互斥列为下轮专项"历史表述→
+  十七轮 AUDIT-44 起收口已完成,历轮复核无漏网,新调用点照纪律
+  接入)。**审计环境口径**:二十二轮(两份)Native 8/8+ASan/
+  UBSSan 选定 7/7/JNI 双模式/vectors 一致/fuzz 13000 变异 198
+  接受无崩溃;63 JVM 审计环境阻塞(镜像 DNS),本地 63/63+
+  assembleDebug 绿。验证:gradle 全链绿(assembleDebug+
+  testDebugUnitTest 63/63:ImportCoord 25+Ledger 38)+host ctest
+  9/9(fuzz 28.89s 含,evil-pack 用例实测 0.000s)。**审计建言
+  入册**:语言包系统是"外部输入改变原生解码器计算复杂度"的
+  攻击面,后续审计应把恶意词典结构/长文本/多包重叠路由/重复
+  上下文构建列为独立专题。
 * **1.1.1 批CC:二十一轮审计修复·close 失败清理+候选阶段里程碑
   (2026-12-04,二十一轮=SWX-25 确认修复("把取消状态本身设计成了
   可记忆、可并发注册的机制,这个修复是正确的"),**无新 P1/P2**,仅

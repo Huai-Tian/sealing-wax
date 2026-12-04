@@ -265,6 +265,12 @@ object ImportCoord {
         maxBytes: Long = IMPORT_MAX_BYTES,
         tag: String? = null,
         takeoverTimeoutMs: Long = TAKEOVER_TIMEOUT_MS,
+        /* 魔数前置(批DD SWX-AUDIT-01):非 null 时复制循环开始前
+         *  先读满该长度比对——不符即抛普通异常(半成品照删),已读
+         *  头部照样写入暂存;非火漆文件不再复制整文件后才被拒,
+         *  导出组件的"任意大文件都复制"资源面收窄为"须构造合法
+         *  头部";两条链(ACTION_VIEW/SAF)同一保护 */
+        expectMagic: ByteArray? = null,
     ): File {
         /* 调用方协程 Job(必须在 withContext 外捕获,批Y 深坑:
          *  withContext 内 currentCoroutineContext()[Job] 是它创建
@@ -361,6 +367,26 @@ object ImportCoord {
                     f.outputStream().use { o ->
                         var total = 0L
                         val buf = ByteArray(1 shl 16)
+                        /* 魔数前置(批DD SWX-AUDIT-01):先读满并验证
+                         *  头部(短于头部=容器缺失,普通异常)——已读
+                         *  字节照常写入暂存,后续数据同循环复制 */
+                        if (expectMagic != null) {
+                            val head = ByteArray(expectMagic.size)
+                            var got = 0
+                            while (got < head.size) {
+                                currentCoroutineContext().ensureActive()
+                                val n = i.read(head, got, head.size - got)
+                                if (n < 0) break
+                                got += n
+                            }
+                            if (got != head.size ||
+                                !head.contentEquals(expectMagic)
+                            ) {
+                                error("SWX_E_MAGIC")
+                            }
+                            o.write(head)
+                            total += head.size
+                        }
                         while (true) {
                             currentCoroutineContext().ensureActive()
                             val n = i.read(buf)

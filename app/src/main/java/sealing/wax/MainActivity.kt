@@ -245,33 +245,18 @@ class MainActivity : ComponentActivity() {
                     /* 链身份(批Y SWX-19):ACTION_VIEW 链,SAF 页面
                      *  销毁的 supersedeTag 不误伤本链导入 */
                     tag = ImportCoord.CHAIN_ACTION_VIEW,
+                    /* 魔数前置(批DD SWX-AUDIT-01):复制开始前即验
+                     *  SWX1——非火漆文件不再复制整文件后才被拒,导出
+                     *  组件的"任意大文件都复制"资源面收窄;此前预检
+                     *  段(复制完成后再读快照头)删除,失败统一走
+                     *  catch 的 err_not_swx 分支 */
+                    expectMagic = "SWX1".toByteArray(),
                 )
                 /* 所有权移交本任务局部(SWX-09):copyIn 返回即赋值,
                  *  同步代码无挂起点,取消只可能发生在 copyIn 内部
                  *  ——那里的孤儿由下次 copyIn 锁内回收 */
                 ImportCoord.claim(s)
                 snap = s
-                /* 魔数预检:循环读满 4B(InputStream.read 单次调用
-                 *  不保证填满,批U SWX-06);首 4B 非 SWX1 = 不是
-                 *  火漆容器,响亮拒绝零残留 */
-                val magic = ByteArray(4)
-                var got = 0
-                withContext(Dispatchers.IO) {
-                    s.inputStream().use { ins ->
-                        while (got < 4) {
-                            val n = ins.read(magic, got, 4 - got)
-                            if (n < 0) break
-                            got += n
-                        }
-                    }
-                }
-                if (got != 4 || !magic.contentEquals("SWX1".toByteArray())) {
-                    Toast.makeText(
-                        app, app.getString(R.string.err_not_swx),
-                        Toast.LENGTH_LONG,
-                    ).show()
-                    return@launch
-                }
                 /* 代检查:晚完成的旧任务不得覆盖新任务的导航(批T) */
                 if (gen != viewGen) return@launch
                 /* 原子替换(SWX-10):预检通过才接管——替换点顺带删
@@ -286,13 +271,16 @@ class MainActivity : ComponentActivity() {
                 throw e
             } catch (e: Exception) {
                 if (gen == viewGen) {
-                    Toast.makeText(
-                        app,
+                    /* 魔数不符=不是火漆文件(批DD),其余按稳定码
+                     *  错误呈现 */
+                    val msg = if (e.message == "SWX_E_MAGIC") {
+                        app.getString(R.string.err_not_swx)
+                    } else {
                         SessionManager.stableError(
                             app.getString(R.string.err_read_failed), e,
-                        ),
-                        Toast.LENGTH_LONG,
-                    ).show()
+                        )
+                    }
+                    Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
                 }
             } finally {
                 /* NEW-04(批T):预检/读异常/被取代路径,未移交的快照

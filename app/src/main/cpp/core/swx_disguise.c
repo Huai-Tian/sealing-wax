@@ -936,18 +936,79 @@ static int hset_add(dsg_hset *h, uint32_t lo, uint32_t hi)
     return SWX_OK;
 }
 
-/* 原地插入排序 + 合并重叠/相邻区间 */
+/* 归并排序递归体(批DD 二十二轮 P2):区间的 lo/hi 配对搬移——插入
+ * 排序对恶意前缀词典最坏 O(n²)(30k 词合法包+20 字符输入实测
+ * 解码 13.4s,阻塞 sessionDispatcher);归并 O(n log n),lo 相等时
+ * 取左半(稳定)——相等 lo 的重叠区间在下方合并段必然归一,次序
+ * 不影响结果 */
+static void hset_sort_rec(dsg_hset *h, uint32_t *tlo, uint32_t *thi,
+                          uint32_t l, uint32_t r)
+{
+    uint32_t i, j, k, m;
+    if (r - l < 2) {
+        return;
+    }
+    m = l + (r - l) / 2;
+    hset_sort_rec(h, tlo, thi, l, m);
+    hset_sort_rec(h, tlo, thi, m, r);
+    i = l;
+    j = m;
+    k = l;
+    while (i < m && j < r) {
+        if (h->lo[j] < h->lo[i]) {
+            tlo[k] = h->lo[j];
+            thi[k] = h->hi[j];
+            j++;
+        } else {
+            tlo[k] = h->lo[i];
+            thi[k] = h->hi[i];
+            i++;
+        }
+        k++;
+    }
+    while (i < m) {
+        tlo[k] = h->lo[i];
+        thi[k] = h->hi[i];
+        i++;
+        k++;
+    }
+    while (j < r) {
+        tlo[k] = h->lo[j];
+        thi[k] = h->hi[j];
+        j++;
+        k++;
+    }
+    for (k = l; k < r; k++) {
+        h->lo[k] = tlo[k];
+        h->hi[k] = thi[k];
+    }
+}
+
+/* 归并排序 + 合并重叠/相邻区间(批DD:插入排序→归并,配对搬移) */
 static void hset_merge(dsg_hset *h)
 {
-    uint32_t i, j, k;
-    for (i = 1; i < h->n; i++) {
-        uint32_t a = h->lo[i], b = h->hi[i];
-        for (j = i; j > 0 && h->lo[j - 1] > a; j--) {
-            h->lo[j] = h->lo[j - 1];
-            h->hi[j] = h->hi[j - 1];
+    uint32_t i, k;
+    if (h->n > 1) {
+        uint32_t *tlo = (uint32_t *) malloc(h->n * sizeof *tlo);
+        uint32_t *thi = (uint32_t *) malloc(h->n * sizeof *thi);
+        if (tlo != NULL && thi != NULL) {
+            hset_sort_rec(h, tlo, thi, 0, h->n);
+        } else {
+            /* 分配失败兜底:退回插入排序(正确性同,慢路径仅存于
+             * 内存耗尽的极端态;正常态 240KB 临时缓冲必成) */
+            uint32_t ii, j;
+            for (ii = 1; ii < h->n; ii++) {
+                uint32_t a = h->lo[ii], b = h->hi[ii];
+                for (j = ii; j > 0 && h->lo[j - 1] > a; j--) {
+                    h->lo[j] = h->lo[j - 1];
+                    h->hi[j] = h->hi[j - 1];
+                }
+                h->lo[j] = a;
+                h->hi[j] = b;
+            }
         }
-        h->lo[j] = a;
-        h->hi[j] = b;
+        free(tlo);
+        free(thi);
     }
     k = 0;
     for (i = 0; i < h->n; i++) {
@@ -1035,6 +1096,10 @@ typedef struct {
     uint32_t last_word;    /* 吸收余量的末符号(最高非洞词) */
     uint64_t tot;
     uint32_t cap_s1;
+    /* 上下文缓存标志(批DD 二十二轮 P2):cached=1 且 prev 相同
+     * 时 ctx_build 直接复用;dsg_work 由 memset 归零,跨 stream
+     * 不残留 */
+    int cached;
     /* open 侧: 贪心切分出的词 id 序列 */
     uint32_t *ids;
     size_t n_ids, cap_ids;
@@ -1108,6 +1173,14 @@ static int ctx_build(dsg_work *w, int32_t prev)
     uint32_t i;
     int ret;
 
+    /* 上下文缓存(批DD 二十二轮 P2):dress/undress 两循环对每个
+     * 输入词都构建 prev 的上下文——同 prev 重复构建是 CPU DoS
+     * 的主放大器(20 字符 10 词交替,每次重排 30k 区间);prev
+     * 相同直接复用,失败路径不置位(下次重建) */
+    if (w->cached && w->prev == prev) {
+        return SWX_OK;
+    }
+    w->cached = 0;
     w->prev = prev;
     w->s1_n = 0;
     w->sb = 0;
@@ -1122,6 +1195,10 @@ static int ctx_build(dsg_work *w, int32_t prev)
         const uint8_t *pw = word_b(p, (uint32_t) prev, &pw_n);
         uint32_t lo = lb_word(p, pw, pw_n);
         uint32_t hi = ub_prefix(p, lo, pw, pw_n);
+        /* 连续重复跳过(批DD):不同延伸词的相同余段 s 产生重复
+         * 区间/点洞,提前跳过减排序负担(合并段本消重叠,此处
+         * 只省搬移量) */
+        uint32_t last_slo = 0xFFFFFFFFu, last_shi = 0;
         for (i = lo; i < hi; i++) {
             size_t uw_n, s_n, j;
             const uint8_t *uw, *s;
@@ -1134,8 +1211,12 @@ static int ctx_build(dsg_work *w, int32_t prev)
             s_n = uw_n - pw_n;
             slo = lb_word(p, s, s_n);
             shi = ub_prefix(p, slo, s, s_n);
-            if ((ret = hset_add(&w->dis, slo, shi)) != SWX_OK) {
-                return ret;
+            if (slo != last_slo || shi != last_shi) {
+                if ((ret = hset_add(&w->dis, slo, shi)) != SWX_OK) {
+                    return ret;
+                }
+                last_slo = slo;
+                last_shi = shi;
             }
             /* s 的真前缀(码点边界)且是词 → 点洞 */
             j = 0;
@@ -1210,6 +1291,7 @@ static int ctx_build(dsg_work *w, int32_t prev)
     if (w->tot == 0 || w->tot >= SWX_RC_TOP) {
         return SWX_E_FORMAT;   /* 病态上下文: 无可编码符号 */
     }
+    w->cached = 1;   /* 缓存置位(批DD):下次同 prev 直接复用 */
     return SWX_OK;
 }
 

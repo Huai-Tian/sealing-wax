@@ -74,8 +74,13 @@ object SessionManager {
      *  Dispatchers.IO 与主线程 syncNow 并发触碰同一 handle(saved.
      *  ledger/dirty 非并发安全,native 计数器为普通结构体字段)。
      *  syncNow 异步化的安全前提由本轮 38/36 修复兜底(每消息先落盘
-     *  高水位+循环预支);聊天主线程操作与文件任务的完整互斥需会话
-     *  操作 suspend 化,列为下轮专项,残余入册。 */
+     *  高水位+循环预支)。
+     *  **纪律修正(二十二轮审计注记)**:所有触碰 native handle/
+     *  会话状态的会话操作(openSaved/exitConversation/renameCurrent/
+     *  配对与武装/语言包重载)必须经 sessionDispatcher 串行——
+     *  十七轮 AUDIT-44 起的调用点收口已全部完成,历轮审计复核确认
+     *  无漏网挂载;此前"完整互斥列为下轮专项"的表述是历史状态,
+     *  新增调用点时照此纪律接入。 */
     internal val sessionDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     /** 进程级会话作用域(三方审计十六轮 onStop 生命周期修正):

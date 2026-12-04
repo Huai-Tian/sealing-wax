@@ -291,6 +291,40 @@ class PersistenceReplyLedgerTest {
     }
 
     @Test
+    fun memoryFallbackCapsAtLimitWhenLedgerReadableButUnwritable() {
+        /* 批DD 二十二轮 P3(审计"账本可读但追加失败"点名场景,现有
+         * 用例的占位目录令读写俱坏,未覆盖此态):台账健康可读、
+         * 文件只读不可追加——不同新码逐条进内存可无限增长至
+         * OOM;修复=内存兜底达上限(memCap 注入 1)拒绝新配对
+         * (FAILED 语义,码不消费),已记指纹全保留(淘汰=旧码
+         * 重放复活),未记的新码不误标(UNSEEN 可重试) */
+        val d = dir()
+        /* 建门事务:初始化台账头(批N 起建门即落头) */
+        assertTrue(Persistence.gateLedgerPreSave(d))
+        val f = java.io.File(d, "replies")
+        assertTrue(f.exists())
+        /* 账本可读,追加失败:文件只读(setWritable(false)) */
+        assertTrue(f.setWritable(false))
+        assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenAt(d, fp(1)))
+        /* 第 1 条:写失败进内存(memCap=1 未满) */
+        assertEquals(Persistence.LedgerWrite.FAILED,
+            Persistence.recordReplyAt(d, fp(1), memCap = 1))
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenAt(d, fp(1)))
+        /* 第 2 条:内存达上限——拒绝新配对同 FAILED,新码不进内存
+         * (不误标,码未消费可重试) */
+        assertEquals(Persistence.LedgerWrite.FAILED,
+            Persistence.recordReplyAt(d, fp(2), memCap = 1))
+        assertEquals(Persistence.LedgerRead.UNSEEN, Persistence.replySeenAt(d, fp(2)))
+        /* 已记的第 1 条仍拦(保留不淘汰) */
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenAt(d, fp(1)))
+        /* 磁盘恢复:追加成功(FULL),不再依赖内存,新码正常 */
+        assertTrue(f.setWritable(true))
+        assertEquals(Persistence.LedgerWrite.FULL,
+            Persistence.recordReplyAt(d, fp(2), memCap = 1))
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenAt(d, fp(2)))
+    }
+
+    @Test
     fun deleteSessionClearsMemoryLedger() {
         /* SWX-AUDIT-15:删门随清内存兜底(deleteSession 的内存半边);
          * 清后盘查落到占位目录 = UNREADABLE(批L fail-closed) */

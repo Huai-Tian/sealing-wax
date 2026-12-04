@@ -635,12 +635,32 @@ object Persistence {
         dir: File,
         fp: ByteArray,
         syncDir: (File) -> Boolean = ::fsyncDir,
+        /* 内存兜底容量(批DD 二十二轮 P3,默认=磁盘同款上限;JVM 测试
+         * 注入小值,同 copyIn maxBytes 先例) */
+        memCap: Int = REPLY_LEDGER_MAX,
     ): LedgerWrite {
         val w = recordReplyLedger(dir, fp, syncDir)
         if (w == LedgerWrite.CONTENT_ONLY || w == LedgerWrite.FAILED) {
-            memLedger.computeIfAbsent(dir.path) {
+            /* 内存兜底容量上限(批DD 二十二轮 P3,审计"可读不可写"场景
+             * 独立确认):账本健康可读但追加持续失败(磁盘满/只读)时,
+             * 不同新码逐条进内存可无限增长至 OOM——磁盘容量上限拦不
+             * 住这条(读仍成功,新指纹恒 UNSEEN,每次都走写失败+内存
+             * 路径)。达上限=防线饱和:拒绝新配对(返回 FAILED 语义,
+             * 调用方 completeInvite 拒配对,码不消费),已记指纹全部
+             * 保留(淘汰=旧码重放复活),磁盘恢复后自然回落(写入成功
+             * 不进内存);CONTENT_ONLY 撞上限同样降级 FAILED——内容
+             * 虽已上盘,内存双保险已无位,fail-closed 方向取严 */
+            val set = memLedger.computeIfAbsent(dir.path) {
                 java.util.Collections.synchronizedSet(mutableSetOf())
-            }.add(java.nio.ByteBuffer.wrap(fp))
+            }
+            val accepted = synchronized(set) {
+                if (set.size < memCap) {
+                    set.add(java.nio.ByteBuffer.wrap(fp))
+                } else {
+                    false
+                }
+            }
+            if (!accepted) return LedgerWrite.FAILED
         }
         return w
     }

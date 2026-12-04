@@ -955,4 +955,59 @@ class ImportCoordTest {
         assertEquals("零残留", 0, d.listFiles()!!.size)
         Unit
     }
+
+    /** 魔数前置不符即拒(批DD SWX-AUDIT-01):头部非 SWX1 → 不复制
+     *  整文件即抛(导出组件"任意大文件都复制"的资源面收窄——
+     *  断言 read 调用只发生头部轮次,1MiB 流零搬运)+文件清理零
+     *  残留 */
+    @Test
+    fun magicMismatchAbortsBeforeCopy() = runBlocking {
+        val d = dir()
+        val reads = java.util.concurrent.atomic.AtomicInteger(0)
+        val stream = object : InputStream() {
+            private val data = ByteArray(1 shl 20)    /* 1MiB 供复制 */
+            private var pos = 0
+            override fun read(): Int {
+                reads.incrementAndGet()
+                return if (pos < data.size) data[pos++].toInt() and 0xFF else -1
+            }
+        }
+        var thrown = false
+        try {
+            val f = ImportCoord.copyIn(
+                open = { stream }, tmpDir = d,
+                expectMagic = "SWX1".toByteArray(),
+            )
+            ImportCoord.claim(f)
+        } catch (e: IllegalStateException) {
+            /* error("SWX_E_MAGIC") */
+            thrown = e.message == "SWX_E_MAGIC"
+        }
+        assertTrue("魔数不符必须以 SWX_E_MAGIC 拒绝", thrown)
+        assertTrue(
+            "只读头部轮次(4 次),1MiB 不被搬运",
+            reads.get() <= 4,
+        )
+        assertEquals("坏文件零残留", 0, d.listFiles()!!.size)
+        Unit
+    }
+
+    /** 魔数相符正常复制(批DD SWX-AUDIT-01):头部照写入暂存,
+     *  快照内容=魔数+数据完整 */
+    @Test
+    fun magicMatchWritesHeaderIntoSnapshot() = runBlocking {
+        val d = dir()
+        val body = "SWX1".toByteArray() + "payload".toByteArray()
+        val f = ImportCoord.copyIn(
+            open = { TrackedStream(body) }, tmpDir = d,
+            expectMagic = "SWX1".toByteArray(),
+        )
+        ImportCoord.claim(f)
+        assertTrue(
+            "头部照写入,快照内容完整",
+            f.readBytes().contentEquals(body),
+        )
+        f.delete()
+        Unit
+    }
 }

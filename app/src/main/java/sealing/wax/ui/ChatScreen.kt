@@ -469,6 +469,9 @@ fun ChatScreen(
                     tmpDir = context.cacheDir,
                     /* 链身份(批Y SWX-19):SAF 链,页面销毁只终结本链 */
                     tag = ImportCoord.CHAIN_SAF,
+                    /* 魔数前置(批DD SWX-AUDIT-01):复制开始前即验
+                     *  SWX1——SAF 链同享"非火漆文件不整文件复制" */
+                    expectMagic = "SWX1".toByteArray(),
                 )
                 ImportCoord.claim(s)
                 snap = s
@@ -509,13 +512,17 @@ fun ChatScreen(
                 pending?.let { ImportCoord.cancelDeliver(it) }
                 /* 页面已销毁(旋转/离开组合)的取消联动场景:supersede
                  *  令 read 以异常解除,此时 scope 已死,弹"读取失败"
-                 *  属取消误报(批X 二版 SWX-14 附带);页面活着才提示 */
+                 *  属取消误报(批X 二版 SWX-14 附带);页面活着才提示;
+                 *  魔数不符=不是火漆文件(批DD),err_not_swx 文案 */
                 if (scope.isActive) {
-                    Toast.makeText(
-                        context,
-                        SessionManager.stableError(context.getString(R.string.err_read_failed), e),
-                        Toast.LENGTH_LONG,
-                    ).show()
+                    val msg = if (e.message == "SWX_E_MAGIC") {
+                        context.getString(R.string.err_not_swx)
+                    } else {
+                        SessionManager.stableError(
+                            context.getString(R.string.err_read_failed), e,
+                        )
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                 }
             }
         }
