@@ -909,6 +909,10 @@ static void rc_dec_update(rc_dec *d, uint64_t cum, uint32_t freq,
 typedef struct {
     uint32_t *lo, *hi;
     uint32_t n, cap;
+    /* 洞质量前缀和(批EE 二十三轮):cum[i]=Σ_{j<i}(bocum[hi[j]]-
+     * bocum[lo[j]]),hset_mass_before 二分用;merge 后由 ctx_build 重算
+     * (n 变化);仅 all 槽使用,dis 恒 NULL */
+    uint64_t *cum;
 } dsg_hset;
 
 static int hset_add(dsg_hset *h, uint32_t lo, uint32_t hi)
@@ -984,29 +988,21 @@ static void hset_sort_rec(dsg_hset *h, uint32_t *tlo, uint32_t *thi,
     }
 }
 
-/* 归并排序 + 合并重叠/相邻区间(批DD:插入排序→归并,配对搬移) */
-static void hset_merge(dsg_hset *h)
+/* 归并排序 + 合并重叠/相邻区间(批DD:插入排序→归并,配对搬移;批EE
+ * 二十三轮 SWX-AUDIT-02:临时缓冲分配失败直接响亮返回资源错误,
+ * 删除插入排序回退——不可信词典不退回 O(n²) 算法,审计原话) */
+static int hset_merge(dsg_hset *h)
 {
     uint32_t i, k;
     if (h->n > 1) {
         uint32_t *tlo = (uint32_t *) malloc(h->n * sizeof *tlo);
         uint32_t *thi = (uint32_t *) malloc(h->n * sizeof *thi);
-        if (tlo != NULL && thi != NULL) {
-            hset_sort_rec(h, tlo, thi, 0, h->n);
-        } else {
-            /* 分配失败兜底:退回插入排序(正确性同,慢路径仅存于
-             * 内存耗尽的极端态;正常态 240KB 临时缓冲必成) */
-            uint32_t ii, j;
-            for (ii = 1; ii < h->n; ii++) {
-                uint32_t a = h->lo[ii], b = h->hi[ii];
-                for (j = ii; j > 0 && h->lo[j - 1] > a; j--) {
-                    h->lo[j] = h->lo[j - 1];
-                    h->hi[j] = h->hi[j - 1];
-                }
-                h->lo[j] = a;
-                h->hi[j] = b;
-            }
+        if (tlo == NULL || thi == NULL) {
+            free(tlo);
+            free(thi);
+            return SWX_E_LEN;
         }
+        hset_sort_rec(h, tlo, thi, 0, h->n);
         free(tlo);
         free(thi);
     }
@@ -1023,6 +1019,7 @@ static void hset_merge(dsg_hset *h)
         }
     }
     h->n = k;
+    return SWX_OK;
 }
 
 static int hset_contains(const dsg_hset *h, uint32_t id)
@@ -1039,15 +1036,23 @@ static int hset_contains(const dsg_hset *h, uint32_t id)
     return lo < h->n && h->lo[lo] <= id;
 }
 
-/* 完全落在 id 之前的洞的 unigram 总质量 */
-static uint64_t hset_mass_before(const swx_pack *p, const dsg_hset *h,
-                                 uint32_t id)
+/* 完全落在 id 之前的洞的 unigram 总质量(批EE 二十三轮 SWX-AUDIT-01:
+ * 原逐 token 从头线性扫——不可信词典可造数千互不相邻区间,每 token
+ * 放大;改洞质量前缀和+二分最后一个 hi<=id 的洞,线性→对数) */
+static uint64_t hset_mass_before(const dsg_hset *h, uint32_t id)
 {
-    uint64_t m = 0;
-    for (uint32_t i = 0; i < h->n && h->hi[i] <= id; i++) {
-        m += p->bocum[h->hi[i]] - p->bocum[h->lo[i]];
+    uint32_t lo = 0, hi = h->n;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (h->hi[mid] <= id) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
     }
-    return m;
+    /* lo = 计入洞数,前缀和即质量(merge 后 ctx_build 必重算 cum,
+     * 本函数只在 ctx_build 成功后调用) */
+    return h->cum[lo];
 }
 
 static int hset_clone(dsg_hset *dst, const dsg_hset *src)
@@ -1090,9 +1095,14 @@ typedef struct {
     uint64_t sb;           /* SB' = Σ B_i */
     /* 禁用洞(仅贪心一致禁用): stage1 剔除判据 */
     dsg_hset dis;
-    /* 合并洞(禁用 ∪ stage1 点洞): backoff 行走判据 */
+    /* 合并洞(禁用 ∪ stage1 点洞): backoff 行走判据;cum 前缀和随
+     * ctx_build 重算(批EE) */
     dsg_hset all;
     uint64_t hole_mass;    /* 合并洞 unigram 总质量 */
+    /* 段基前缀和(批EE 二十三轮 SWX-AUDIT-01):seg_cum[k]=段 k 的基
+     * (段 k ∈ [hi_{k-1}, lo_k),k=0..n,空段质量 0),ctx_decode
+     * backoff 段间二分用——随每次 ctx_build 重建(缓存命中不重算) */
+    uint64_t *seg_cum;
     uint32_t last_word;    /* 吸收余量的末符号(最高非洞词) */
     uint64_t tot;
     uint32_t cap_s1;
@@ -1139,8 +1149,11 @@ static void work_free(dsg_work *w)
     free(w->s1_cum);
     free(w->dis.lo);
     free(w->dis.hi);
+    free(w->dis.cum);
     free(w->all.lo);
     free(w->all.hi);
+    free(w->all.cum);
+    free(w->seg_cum);
     free(w->ids);
 }
 
@@ -1235,7 +1248,9 @@ static int ctx_build(dsg_work *w, int32_t prev)
             }
         }
     }
-    hset_merge(&w->dis);
+    if ((ret = hset_merge(&w->dis)) != SWX_OK) {
+        return ret;
+    }
 
     /* 2) stage1: prev<0 → 组 0(BOS 句首哨兵行, 逐上下文烘焙分布);
      * 否则 prev 的 top-K 后继表(存序), 剔禁用条目(BOS 的禁用集为空)。
@@ -1277,12 +1292,38 @@ static int ctx_build(dsg_work *w, int32_t prev)
             return ret;
         }
     }
-    hset_merge(&w->all);
-
-    /* 4) 洞质量 / 末符号 / 总频 */
-    for (i = 0; i < w->all.n; i++) {
-        w->hole_mass += p->bocum[w->all.hi[i]] - p->bocum[w->all.lo[i]];
+    if ((ret = hset_merge(&w->all)) != SWX_OK) {
+        return ret;
     }
+
+    /* 4) 洞质量前缀和 + 段基前缀和(批EE 二十三轮 SWX-AUDIT-01:
+     * hset_mass_before/ctx_decode 段间行走的二分依据;段 k ∈
+     * [hi_{k-1}, lo_k),k=0..all.n,空段质量 0,seg_cum[k]=段 k 基) */
+    {
+        size_t nc = (size_t) w->all.n + 2;
+        uint64_t *hc = (uint64_t *) realloc(w->all.cum, nc * sizeof *hc);
+        uint64_t *sc = (uint64_t *) realloc(w->seg_cum, nc * sizeof *sc);
+        if (hc == NULL || sc == NULL) {
+            return SWX_E_LEN;
+        }
+        w->all.cum = hc;
+        w->seg_cum = sc;
+        hc[0] = 0;
+        for (i = 0; i < w->all.n; i++) {
+            hc[i + 1] = hc[i] + (p->bocum[w->all.hi[i]] - p->bocum[w->all.lo[i]]);
+        }
+        sc[0] = 0;
+        for (i = 0; i <= w->all.n; i++) {
+            uint32_t slo = (i == 0) ? 0u : w->all.hi[i - 1];
+            uint32_t shi = (i < w->all.n) ? w->all.lo[i] : p->V;
+            sc[i + 1] = sc[i] + ((shi > slo)
+                                     ? (p->bocum[shi] - p->bocum[slo])
+                                     : 0u);
+        }
+    }
+
+    /* 5) 洞质量 / 末符号 / 总频 */
+    w->hole_mass = w->all.cum[w->all.n];
     w->last_word = p->V - 1;
     while (w->last_word > 0 && hset_contains(&w->all, w->last_word)) {
         w->last_word--;
@@ -1316,36 +1357,43 @@ static int ctx_decode(dsg_work *w, uint64_t f, uint32_t *word,
             c += w->s1_b[i];
         }
     } else if (f < w->tot) {
-        /* backoff: 段间行走(段 = 合并洞的间隙) */
+        /* backoff: 段间二分定位(批EE 二十三轮 SWX-AUDIT-01:原逐段
+         * 线性累加 seg_base——不可信词典数千互不相邻区间时每 token
+         * 放大;seg_cum 前缀和+二分,空段质量 0 时"最大 k 使
+         * seg_cum[k]<=f2"自动跳过空段,与线性行走语义等价) */
         uint64_t f2 = f - w->sb;
-        uint64_t seg_base = 0;
-        uint32_t lo = 0;
-        for (uint32_t i = 0; i <= w->all.n; i++) {
-            uint32_t hi = (i < w->all.n) ? w->all.lo[i] : p->V;
-            if (hi > lo) {
-                uint64_t seg_mass = p->bocum[hi] - p->bocum[lo];
-                if (f2 < seg_base + seg_mass) {
-                    /* 段内二分: 最大 wd 使 bocum[wd] - bocum[lo] <= f2 - seg_base */
-                    uint64_t t = f2 - seg_base;
-                    uint32_t a = lo, b = hi - 1;
-                    while (a < b) {
-                        uint32_t mid = a + (b - a + 1) / 2;
-                        if (p->bocum[mid] - p->bocum[lo] <= t) {
-                            a = mid;
-                        } else {
-                            b = mid - 1;
-                        }
-                    }
-                    *word = a;
-                    *cum = w->sb + p->bocum[a] - hset_mass_before(p, &w->all, a);
-                    *is_last = (a == w->last_word);
-                    *freq = *is_last ? (uint32_t) (w->tot - *cum)
-                                     : bo_w(p, a);
-                    return SWX_OK;
-                }
-                seg_base += seg_mass;
+        uint32_t ka = 0, kb = w->all.n + 1;
+        while (ka < kb) {
+            uint32_t mid = ka + (kb - ka + 1) / 2;
+            if (w->seg_cum[mid] <= f2) {
+                ka = mid;
+            } else {
+                kb = mid - 1;
             }
-            lo = (i < w->all.n) ? w->all.hi[i] : p->V;
+        }
+        {
+            /* 段 ka ∈ [hi_{ka-1}, lo_ka):基 = seg_cum[ka] */
+            uint32_t lo = (ka == 0) ? 0u : w->all.hi[ka - 1];
+            uint32_t hi = (ka < w->all.n) ? w->all.lo[ka] : p->V;
+            if (hi > lo) {
+                /* 段内二分: 最大 wd 使 bocum[wd] - bocum[lo] <= f2 - seg_base */
+                uint64_t t = f2 - w->seg_cum[ka];
+                uint32_t a = lo, b = hi - 1;
+                while (a < b) {
+                    uint32_t mid = a + (b - a + 1) / 2;
+                    if (p->bocum[mid] - p->bocum[lo] <= t) {
+                        a = mid;
+                    } else {
+                        b = mid - 1;
+                    }
+                }
+                *word = a;
+                *cum = w->sb + p->bocum[a] - hset_mass_before(&w->all, a);
+                *is_last = (a == w->last_word);
+                *freq = *is_last ? (uint32_t) (w->tot - *cum)
+                                 : bo_w(p, a);
+                return SWX_OK;
+            }
         }
     }
 
@@ -1354,7 +1402,7 @@ static int ctx_decode(dsg_work *w, uint64_t f, uint32_t *word,
     {
         uint32_t lw = w->last_word;
         *word = lw;
-        *cum = w->sb + p->bocum[lw] - hset_mass_before(p, &w->all, lw);
+        *cum = w->sb + p->bocum[lw] - hset_mass_before(&w->all, lw);
         *freq = (uint32_t) (w->tot - *cum);
         *is_last = 1;
     }
@@ -1382,7 +1430,7 @@ static int ctx_encode(dsg_work *w, uint32_t word, uint64_t *cum,
     if (hset_contains(&w->all, word)) {
         return SWX_E_FORMAT;   /* 禁用词: 贪心一致性不允许在此出现 */
     }
-    *cum = w->sb + p->bocum[word] - hset_mass_before(p, &w->all, word);
+    *cum = w->sb + p->bocum[word] - hset_mass_before(&w->all, word);
     *is_last = (word == w->last_word);
     *freq = *is_last ? (uint32_t) (w->tot - *cum) : bo_w(p, word);
     if (*freq == 0) {

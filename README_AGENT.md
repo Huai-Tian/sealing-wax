@@ -2238,6 +2238,52 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批EE:二十三轮审计修复·区间扫描二分+流泄漏重排+全局兜底
+  上限(2026-12-04,二十三轮=批DD 三项确认+新 7 项(SWX-AUDIT-01 区间
+  线性扫描 P3 审计自建 7500 区间包+100k 字符实测 0.457s/02 排序 malloc
+  失败退回二次 P3/03 createTempFile 在开流后泄漏流 P3/P4/04 魔数预读
+  零返回 P4/05 memLedger 全局无上限 P4/06 测试覆盖缺陷实测实锤/07
+  UBSan 测试未对齐写实测)**:**EE-1 SWX-AUDIT-01 双二分(P3 最重)**:
+  排序治了但线性扫描还在——hset_mass_before 每 token 从头扫区间,
+  ctx_decode backoff 段间行走逐段累加,7500 互不相邻区间时每 token
+  放大;修=ctx_build 末尾预计算两前缀数组:①洞质量前缀和挂 dsg_hset.
+  cum,hset_mass_before 二分最后一个 hi<=id 的洞(线性→对数);②段基
+  前缀和挂 dsg_work.seg_cum,ctx_decode 段间行走改二分定位 f2 所在
+  段(空段质量 0 时"最大 k 使 seg_cum[k]<=f2"自动跳过,与线性语义
+  等价);hole_mass 直接取 cum 末项(守恒断言入白盒)。**EE-2 SWX-
+  AUDIT-02 排序失败不退回**:hset_merge 签名改返回错误码,malloc
+  临时缓冲失败→SWX_E_LEN 响亮上抛,**插入排序回退分支删除**(审计
+  原话:不可信词典不退回 O(n²) 算法)。**EE-3 SWX-AUDIT-03 重排**:
+  createTempFile 提前到 open 之前——建文件失败(cacheDir 不可写/磁盘
+  满)时流根本未开,**结构性无泄漏**(旧序:open 在复制 try 外,建
+  文件抛异常时已开之流无人关,反复触发积累文件描述符);f 声明提至
+  外层 try 外,前段失败(open/CAS)由外层 catch 兜底删除;测试
+  tempFileFailureNeverOpensStream 断言开流回调零调用。**EE-4 P4 两
+  项**:①魔数预读补 n==0 单字节退回(与复制循环防御一致;实施发现
+  入册:InputStream 默认重载把单参 read() 的 0 当 NUL 字节照存,
+  契约外零返回必须由带参重载产生——测试流设计曾错于此);②
+  memLedger 全局总量上限(memLedgerGlobal 原子计数:门级 memCap 之
+  外第二道,add+1/forgetRepliesAt 按门内条数-1,达上限拒新配对同
+  FAILED 语义不删旧指纹)。**EE-5 测试双缺陷修正**:①批DD 的
+  make_evil_pack **白盒实测仅 1 个合并区间**(字典序连续后缀的余段
+  区间全重叠——审计实锤"测试没覆盖线性扫描放大的真结构",勘误
+  入册);新 make_evil_pack2(evil_pack2.h,黑盒白盒共享):15000 个
+  3 字节枚举词(域 [33,121] 89 值,避开 'z' 及 {|}~——余段真前缀
+  必不在词典=无追加点洞,dis.n 精确可控)+'z'+7500 个 'z'+w_k 延伸
+  词→**dis.n=7500 精确命中**(白盒 test_evil_ctx.c:include 核心实现
+  获 static 符号,断言 dis.n/all.n>=7500+hole_cum 守恒;rd* 系列为
+  本体 static 自含,仅链 sodium);evil2 100k 字符计时实测 **0.013s
+  (审计线性版 0.457s,35 倍差=二分修复生效证据)**,断言<0.5s;
+  ②UBSan 实测的 make_evil_pack 未对齐写(uni_off%4==2 的 uint32_t*
+  强转+bo 拷贝未对齐读)改逐字段 ep2_wr32/memcpy;evil2 构造器全
+  程 memcpy 纪律。**旧项保持**:批V~DD 全链+计数器 17B/JNI/公共门
+  复查无回归;vectors 逐字节一致(EE-1 双二分零输出影响)。**审计
+  环境口径**:二十三轮 Release 8/8+ASan 8/8+UBSan 7/8(未对齐写已
+  修)+fuzz 13000 变异无崩溃;66 JVM 审计环境阻塞(镜像 DNS),本地
+  66/66+assembleDebug 绿。验证:gradle 全链绿(assembleDebug+
+  testDebugUnitTest 66/66:ImportCoord 27+Ledger 39)+host ctest
+  **10/10**(新增 test_evil_ctx;fuzz 26.49s 含,evil1 0.000s/evil2
+  0.013s)。
 * **1.1.1 批DD:二十二轮审计修复·语言包 CPU DoS+魔数前置+内存兜底
   上限(2026-12-04,二十二轮=两份合并报告:SWX-25 确认+无新 P1/P2,
   新发现语言包 CPU 拒绝服务(P2,审计构造 30k 词合法包+20 字符输入

@@ -29,6 +29,15 @@ target_compile_definitions(test_disguise PRIVATE
     SWX_TEST_PACK="${CMAKE_CURRENT_SOURCE_DIR}/../../assets/packs/zh-simplified.bin")
 add_test(NAME test_disguise COMMAND test_disguise)
 
+# 恶意语言包结构白盒断言(批EE 二十三轮):include 核心实现获得
+# static 符号(ctx_build/dsg_work),断言 evil2 构造出 ≥7500 互不
+# 相邻区间——批DD 的 evil1 白盒实测仅 1 个合并区间(字典序连续
+# 后缀的余段区间全重叠),线性扫描回归缺结构前提;rd* 系列为
+# swx_disguise.c 本体 static,include 后自含,仅链 sodium
+add_executable(test_evil_ctx test_evil_ctx.c)
+target_link_libraries(test_evil_ctx PRIVATE sodium)
+add_test(NAME test_evil_ctx COMMAND test_evil_ctx)
+
 # Vendored-library self-test: replicates the upstream BoringSSL test matrix
 # (spake25519_test.cc) — same password matches, wrong password / wrong names
 # diverge, every corrupted share bit kills the pairing.

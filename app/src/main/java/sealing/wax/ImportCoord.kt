@@ -330,6 +330,7 @@ object ImportCoord {
                  *  段误杀上游调用者(实测:同 runBlocking 内第二次
                  *  copyIn 的接管 cancel 了活着的主协程);正常完成
                  *  不清(延迟 claim 竞态的接管对象由此保留,批Y) */
+                var f: File? = null
                 try {
                 /* 上次任务的交接窗口孤儿(返回后赋值前被取消):
                  *  串行保证此刻无并发持有者,直接回收 */
@@ -341,6 +342,14 @@ object ImportCoord {
                 /* 测试钩子(批BB SWX-25):制造"发布后、register 前
                  *  被 supersede"的精确交错 */
                 onBeforeOpen?.invoke()
+                /* 临时文件先于开流(批EE 二十三轮 SWX-AUDIT-03):
+                 *  createTempFile 失败(cacheDir 不可写/磁盘满)
+                 *  时流尚未打开——结构性无泄漏(审计:旧序 open 在
+                 *  前而复制 try 在后,建文件抛异常时已开之流无人
+                 *  关,反复触发积累文件描述符);f 声明于外层 try
+                 *  外,前段失败由外层 catch 兜底删除 */
+                f = File.createTempFile("swxin", ".tmp", tmpDir)
+                lastSnap = f
                 val i = open { h -> registry.register(h) }
                 /* CAS 发布检查(批BB SWX-25):open 返回后仅当
                  *  Active 仍指向本任务的 preActive 才补流引用
@@ -355,8 +364,6 @@ object ImportCoord {
                     runCatching { i.close() }
                     error("SWX_E_TAKEOVER")
                 }
-                val f = File.createTempFile("swxin", ".tmp", tmpDir)
-                lastSnap = f
                 /* 清理责任六路全覆盖(批CC SWX-26):单层 try/catch
                  *  覆盖输出写入/输出流关闭/输入流主关闭——此前
                  *  open().use 的输入流 close 在内层清理之后、返回
@@ -364,19 +371,28 @@ object ImportCoord {
                  *  下次导入(近 1GiB 快照滞留缓存);finally 兜底关
                  *  流(正常路径已关,幂等) */
                 try {
-                    f.outputStream().use { o ->
+                    f!!.outputStream().use { o ->
                         var total = 0L
                         val buf = ByteArray(1 shl 16)
                         /* 魔数前置(批DD SWX-AUDIT-01):先读满并验证
                          *  头部(短于头部=容器缺失,普通异常)——已读
-                         *  字节照常写入暂存,后续数据同循环复制 */
+                         *  字节照常写入暂存,后续数据同循环复制;
+                         *  零返回防御同复制循环(批EE 二十三轮 P4:
+                         *  契约外 provider 反复返 0 令预读空转) */
                         if (expectMagic != null) {
                             val head = ByteArray(expectMagic.size)
                             var got = 0
                             while (got < head.size) {
                                 currentCoroutineContext().ensureActive()
-                                val n = i.read(head, got, head.size - got)
+                                var n = i.read(head, got, head.size - got)
                                 if (n < 0) break
+                                if (n == 0) {
+                                    /* 零长度返回:退回单字节读取消歧义 */
+                                    val one = i.read()
+                                    if (one < 0) break
+                                    head[got] = one.toByte()
+                                    n = 1
+                                }
                                 got += n
                             }
                             if (got != head.size ||
@@ -414,10 +430,10 @@ object ImportCoord {
                      *  抛出的异常落入同一 catch=文件清理责任
                      *  覆盖"输入流关闭失败" */
                     i.close()
-                    f
+                    f!!
                 } catch (e: Exception) {
-                    f.delete()
-                    if (lastSnap === f) lastSnap = null
+                    f?.delete()
+                    if (f != null && lastSnap === f) lastSnap = null
                     /* 失败任务清自己的接管登记:仅当 active 仍属
                      *  本任务(job===me)才 CAS 清——已被 supersede
                      *  摘除或新任务已发布时不误清;取消同样是
@@ -433,8 +449,11 @@ object ImportCoord {
                     /* 已关流的 stale 引用重复关幂等无害 */
                 }
                 } catch (e: Exception) {
-                    /* 前段失败(取消检查/open/CAS 非法态):f 未
-                     *  创建无文件可删,只清自己的接管登记 */
+                    /* 前段失败(取消检查/建文件/open/CAS 非法态):f
+                     *  兜底删除(批EE SWX-AUDIT-03 重排后 open 失败
+                     *  时 f 已建)+清接管登记 */
+                    f?.delete()
+                    if (f != null && lastSnap === f) lastSnap = null
                     while (true) {
                         val cur = active.get() ?: break
                         if (cur.job !== me) break

@@ -1,0 +1,143 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * 火漆 · Sealing Wax — https://github.com/Huai-Tian/sealing-wax
+ * Copyright (C) 2026 Huai-Tian and contributors
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, version 3 of the License only. See the GNU
+ * Affero General Public License for more details. You should have received a
+ * copy of the license along with this program; if not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+#ifndef SWX_EVIL_PACK2_H
+#define SWX_EVIL_PACK2_H
+
+/* 恶意语言包构造器 II(批EE 二十三轮,审计白盒实测批DD 的 evil1 只
+ * 产出 1 个合并区间——字典序连续后缀的余段区间全重叠;本构造复刻
+ * 审计的 7,500 互不相邻区间结构):词典 = 前 15000 个 3 字节字典序
+ * 枚举词(字节域 [33,121] 共 89 值,避开 'z' 及 '{|}~',保证任何
+ * 余段的真前缀都不在词典中→无额外点洞,dis.n 精确可控)+ 'z' +
+ * 7500 个 'z'+w_k 延伸词。ctx_build(prev='z') 扫 7500 个延伸词,
+ * 余段 s=w_k 的区间 [lb(w_k), ub(w_k)) = 点洞 [pos(w_k), pos(w_k)+1)
+ * ——w_k 之间被 g 词隔开→**7,500 个互不相邻点洞**,线性扫描放大
+ * 的真结构。黑供 test_disguise 计时(黑盒)与 test_evil_ctx 结构
+ * 断言(白盒)共享。写包用 memcpy 逐字段(UBSan 未对齐写教训)。 */
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sodium.h>
+
+static void ep2_wr32(uint8_t *p, uint32_t v)
+{
+    memcpy(p, &v, 4);
+}
+
+static uint8_t *make_evil_pack2(size_t *out_len)
+{
+    /* 布局:词 0..14999 = 3 字节枚举(域 89);词 15000 = 'z';
+     * 词 15001..22500 = 'z'+w_k(w_k=词 2k+1) */
+    const uint32_t V = 22501;
+    const uint32_t NW3 = 15000;    /* 3 字节词数(g/w 交替) */
+    const uint32_t NZ = NW3;       /* 'z' 的 id */
+    const uint32_t NEXT = 7500;    /* 延伸词数 */
+    const uint32_t SU = 0x400000;
+    const uint32_t PER = SU / V;            /* 186 */
+    const uint32_t W0 = SU - PER * (V - 1);  /* 9304,余量归词 0 */
+    const size_t blob_len = (size_t) NW3 * 3 + 1 + (size_t) NEXT * 4;
+    const size_t total = 24 + (size_t) V + 4u * ((size_t) V + 1) +
+                         blob_len + 8u * (size_t) V + 17u + 4 + 10 + 16;
+    uint8_t *b = (uint8_t *) calloc(total, 1);
+    uint32_t wl_off, woff_off, uni_off, cgrp_off, mf_off;
+    uint32_t i, off_acc;
+    uint8_t *blob;
+    uint32_t wl;
+
+    if (b == NULL) {
+        return NULL;
+    }
+    memcpy(b, "SWXP", 4);
+    b[4] = 3;      /* ver */
+    b[5] = 0;      /* flags */
+    b[6] = 0x04; b[7] = 0;                  /* id 0x0004 */
+    b[8] = (uint8_t) (V & 0xFF); b[9] = (uint8_t) (V >> 8);
+    ep2_wr32(b + 10, SU);
+    b[14] = 8;    /* K */
+    b[15] = 32;   /* wlen */
+    ep2_wr32(b + 16, 1);    /* n_ctx=1(仅 BOS 组) */
+    {   /* 密度毫位对:500/500(值域下限,均匀密度合法) */
+        uint16_t hh = 500, hw = 500;
+        memcpy(b + 20, &hh, 2);
+        memcpy(b + 22, &hw, 2);
+    }
+
+    /* 词表:枚举词字节域 [33,121] 共 89 值(避开 'z' 与 '{|}~':
+     * 余段真前缀必不在词典=无追加点洞,dis.n 精确) */
+    wl_off = 24;
+    woff_off = wl_off + (uint32_t) V;
+    blob = b + woff_off + 4u * ((size_t) V + 1);
+    off_acc = 0;
+    for (i = 0; i < V; i++) {
+        uint8_t *w = blob + off_acc;
+        if (i < NW3) {
+            uint32_t t = i;
+            w[0] = (uint8_t) (33 + t / (89u * 89u));
+            t %= 89u * 89u;
+            w[1] = (uint8_t) (33 + t / 89u);
+            w[2] = (uint8_t) (33 + t % 89u);
+            wl = 3;
+        } else if (i == NZ) {
+            w[0] = 'z';
+            wl = 1;
+        } else {
+            /* 延伸词 'z'+w_k:w_k = 词典词 2k+1(k=i-15001) */
+            uint32_t k = i - NZ - 1;
+            uint32_t t = 2 * k + 1;
+            w[0] = 'z';
+            w[1] = (uint8_t) (33 + t / (89u * 89u));
+            t %= 89u * 89u;
+            w[2] = (uint8_t) (33 + t / 89u);
+            w[3] = (uint8_t) (33 + t % 89u);
+            wl = 4;
+        }
+        b[wl_off + i] = (uint8_t) wl;
+        ep2_wr32(b + woff_off + 4u * i, off_acc);
+        off_acc += wl;
+    }
+    ep2_wr32(b + woff_off + 4u * V, (uint32_t) blob_len);
+    if (off_acc != (uint32_t) blob_len) {
+        free(b);
+        return NULL;
+    }
+
+    /* uni/bo:均匀权重(零权重拒,总和精确=SU);逐字段写(UBSan 纪律) */
+    uni_off = woff_off + 4u * ((size_t) V + 1) + (uint32_t) blob_len;
+    for (i = 0; i < V; i++) {
+        uint32_t v = (i == 0) ? W0 : PER;
+        ep2_wr32(b + uni_off + 4u * i, v);
+        ep2_wr32(b + uni_off + 4u * (V + i), v);   /* bo = uni 同款 */
+    }
+
+    /* 组 0 BOS: cid=V | n=2 | SB=0x10000 | 2×(succ u16, share u16)
+     * 条目: 词 0 与 'z'(id=15000) 各半 */
+    cgrp_off = uni_off + 8u * (size_t) V;
+    {
+        uint32_t cid = V, sb = 0x10000;
+        uint16_t e[4] = { 0, 0x8000, (uint16_t) NZ, 0x8000 };
+        memcpy(b + cgrp_off, &cid, 4);
+        b[cgrp_off + 4] = 2;
+        memcpy(b + cgrp_off + 5, &sb, 4);
+        memcpy(b + cgrp_off + 9, e, 8);
+    }
+    mf_off = cgrp_off + 17;
+    {
+        uint32_t ml = 10;
+        memcpy(b + mf_off, &ml, 4);
+        memcpy(b + mf_off + 4, "pack=evil2 ", 10);
+    }
+    crypto_generichash(b + total - 16, 16, b, total - 16, NULL, 0);
+    *out_len = total;
+    return b;
+}
+
+#endif /* SWX_EVIL_PACK2_H */

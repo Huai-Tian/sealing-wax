@@ -1010,4 +1010,71 @@ class ImportCoordTest {
         f.delete()
         Unit
     }
+
+    /** 临时文件创建失败零开流(批EE 二十三轮 SWX-AUDIT-03):重排后
+     *  createTempFile 先于 open——缓存目录不可写时流根本未打开,
+     *  结构性无泄漏(开流回调零调用);旧序 open 在前而建文件在后,
+     *  建文件抛异常时已开之流无人关,反复触发积累文件描述符 */
+    @Test
+    fun tempFileFailureNeverOpensStream() = runBlocking {
+        val bad = File(System.getProperty("java.io.tmpdir"),
+            "swx-noexist-${System.nanoTime()}")
+        var opened = false
+        var thrown = false
+        try {
+            val f = ImportCoord.copyIn(
+                open = { opened = true; TrackedStream("x".toByteArray()) },
+                tmpDir = bad,
+            )
+            ImportCoord.claim(f)
+        } catch (e: java.io.IOException) {
+            /* createTempFile 对不存在目录抛 IOException */
+            thrown = true
+        }
+        assertTrue("建文件失败必须响亮抛出", thrown)
+        assertFalse(
+            "建文件失败时开流回调零调用(先建文件后开流)",
+            opened,
+        )
+        Unit
+    }
+
+    /** 魔数预读的零返回防御(批EE 二十三轮 P4):契约外 provider 的
+     *  read(b,off,len) 反复返 0 时退回单字节读,预读不空转;注意
+     *  InputStream 默认重载会把单参 read() 的 0 当 NUL 字节照存,
+     *  故契约外零返回必须由带参重载直接产生(此即被测路径) */
+    @Test
+    fun magicPrereadZeroReturnFallback() = runBlocking {
+        val d = dir()
+        val data = "SWX1ok".toByteArray()
+        var pos = 0
+        var zeroOnce = false
+        val naughty = object : InputStream() {
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (!zeroOnce) {
+                    zeroOnce = true
+                    return 0    /* 契约外零返回 */
+                }
+                return if (pos < data.size) {
+                    b[off] = data[pos++]
+                    1
+                } else {
+                    -1
+                }
+            }
+            override fun read(): Int =
+                if (pos < data.size) data[pos++].toInt() and 0xFF else -1
+        }
+        val f = ImportCoord.copyIn(
+            open = { naughty }, tmpDir = d,
+            expectMagic = "SWX1".toByteArray(),
+        )
+        ImportCoord.claim(f)
+        assertTrue(
+            "零返回不阻断复制,内容完整",
+            f.readBytes().contentEquals(data),
+        )
+        f.delete()
+        Unit
+    }
 }

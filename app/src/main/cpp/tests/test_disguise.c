@@ -17,6 +17,7 @@
  * 向量; 目标字数充盈(≥T 下限语义,上界=拖延尾巴); 前导零/包标识/E_FORMAT 错误面。
  * 语言包路径由 CMake 以 SWX_TEST_PACK 传入(app assets 内置件)。 */
 #include "swx_disguise.h"
+#include "evil_pack2.h"
 
 #include <sodium.h>
 #include <stdint.h>
@@ -193,7 +194,6 @@ static uint8_t *make_evil_pack(size_t *out_len)
     uint32_t off_acc;
     uint8_t *blob;
     uint32_t *woff;
-    uint32_t *uni;
 
     blob_len = 2;    /* 词 0='!'、词 1='a' */
     n_suf = 0;
@@ -286,13 +286,15 @@ static uint8_t *make_evil_pack(size_t *out_len)
         return NULL;
     }
 
-    /* uni/bo:均匀权重(零权重拒,总和精确=SU) */
+    /* uni/bo:均匀权重(零权重拒,总和精确=SU);逐字段 memcpy(批EE
+     * 二十三轮 UBSan 实证:uni_off%4==2,强转 32 位读写=未对齐
+     * UB,审计在 test_disguise 上实测报出) */
     uni_off = woff_off + 4u * (V + 1) + blob_len;
-    uni = (uint32_t *) (b + uni_off);
     for (i = 0; i < V; i++) {
-        uni[i] = (i == 0) ? W0 : PER;
+        uint32_t v = (i == 0) ? W0 : PER;
+        ep2_wr32(b + uni_off + 4u * i, v);
+        ep2_wr32(b + uni_off + 4u * (V + i), v);   /* bo = uni 同款 */
     }
-    memcpy(b + uni_off + 4u * V, uni, 4u * V);   /* bo = uni 同款 */
 
     /* 组 0 BOS: cid=V | n=2 | SB=0x10000 | 2×(succ u16, share u16)
      * 条目: 词 0('!') 与词 1('a') 各半 */
@@ -728,6 +730,44 @@ int main(void)
         CHECK2(secs < 0.5);
         swx_pack_free(ep);
         free(evil);
+    }
+
+    /* 恶意语言包 II(批EE 二十三轮 SWX-AUDIT-01,审计复现的 0.457s
+     * 场景):evil2 构造 7,500 互不相邻区间(evil1 白盒实测仅 1 个
+     * 合并区间,勘误入册——字典序连续后缀的余段区间全重叠)+100k
+     * 字符输入——hset_mass_before/ctx_decode 段间行走二分修复后
+     * 必须亚秒(线性扫描版该结构实测秒级);结构断言在 test_evil_ctx
+     * 白盒,二者配合=结构对+耗时对,缺一即退化可见 */
+    {
+        size_t e2_len, fl = 0;
+        uint8_t *e2 = make_evil_pack2(&e2_len);
+        swx_pack *ep2 = NULL;
+        uint8_t *big;
+        double secs;
+        if (e2 == NULL) {
+            fprintf(stderr, "test_disguise: evil2 pack alloc failed\n");
+            return 1;
+        }
+        CHECK(swx_pack_load(e2, e2_len, &ep2) == SWX_OK && ep2 != NULL);
+        big = (uint8_t *) malloc(100001);
+        if (big == NULL) {
+            swx_pack_free(ep2);
+            free(e2);
+            return 1;
+        }
+        memset(big, 'z', 100000);
+        big[100000] = '!';
+        {
+            clock_t t0 = clock();
+            (void) swx_disguise_open(ep2, (const char *) big, 100000,
+                                      frame, sizeof frame, &fl);
+            secs = (double) (clock() - t0) / CLOCKS_PER_SEC;
+        }
+        free(big);
+        printf("test_disguise: evil2-pack decode %.3fs\n", secs);
+        CHECK2(secs < 0.5);
+        swx_pack_free(ep2);
+        free(e2);
     }
 
     if (failures != 0) {

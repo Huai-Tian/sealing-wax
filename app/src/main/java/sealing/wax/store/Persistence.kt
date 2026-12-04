@@ -532,6 +532,11 @@ object Persistence {
     private val memLedger =
         java.util.concurrent.ConcurrentHashMap<String, MutableSet<java.nio.ByteBuffer>>()
 
+    /** 内存兜底全局总量计数(批EE 二十三轮 P4):各门分别有 memCap
+     *  上限,但多门同处"可读不可写"时集合可叠加——全局原子计数封
+     *  总量;add 成功 +1,forgetRepliesAt(删门)按门内条数 -1 */
+    private val memLedgerGlobal = java.util.concurrent.atomic.AtomicLong(0)
+
     /** 目录 fsync 待重试标记(三方十轮 SWX-AUDIT-19 首用,十二轮
      *  AUDIT-21 扩展至计数器,两者共用):目录项 fsync 失败后保留
      *  标记(键=目录路径),后续写入看到标记即重试,成功清除。台账侧
@@ -636,8 +641,10 @@ object Persistence {
         fp: ByteArray,
         syncDir: (File) -> Boolean = ::fsyncDir,
         /* 内存兜底容量(批DD 二十二轮 P3,默认=磁盘同款上限;JVM 测试
-         * 注入小值,同 copyIn maxBytes 先例) */
+         * 注入小值,同 copyIn maxBytes 先例);globalCap=全局总量上限
+         * (批EE 二十三轮 P4,多门叠加封顶,默认=单门同款) */
         memCap: Int = REPLY_LEDGER_MAX,
+        globalCap: Long = REPLY_LEDGER_MAX.toLong(),
     ): LedgerWrite {
         val w = recordReplyLedger(dir, fp, syncDir)
         if (w == LedgerWrite.CONTENT_ONLY || w == LedgerWrite.FAILED) {
@@ -649,13 +656,21 @@ object Persistence {
              * 调用方 completeInvite 拒配对,码不消费),已记指纹全部
              * 保留(淘汰=旧码重放复活),磁盘恢复后自然回落(写入成功
              * 不进内存);CONTENT_ONLY 撞上限同样降级 FAILED——内容
-             * 虽已上盘,内存双保险已无位,fail-closed 方向取严 */
+             * 虽已上盘,内存双保险已无位,fail-closed 方向取严。
+             * 全局总量(批EE 二十三轮 P4):多门同处失败态时集合叠
+             * 加,原子计数封全局——门级上限之外的第二道 */
             val set = memLedger.computeIfAbsent(dir.path) {
                 java.util.Collections.synchronizedSet(mutableSetOf())
             }
             val accepted = synchronized(set) {
-                if (set.size < memCap) {
-                    set.add(java.nio.ByteBuffer.wrap(fp))
+                if (set.size < memCap &&
+                    memLedgerGlobal.get() < globalCap
+                ) {
+                    val added = set.add(java.nio.ByteBuffer.wrap(fp))
+                    if (added) {
+                        memLedgerGlobal.incrementAndGet()
+                    }
+                    added
                 } else {
                     false
                 }
@@ -666,9 +681,13 @@ object Persistence {
     }
 
     /** 清除该门的内存兜底与目录同步标记(删门随删):门没了防线即
-     *  无意义;门 id 是 UUID 前缀不复用,残留本也无害,清理是姿态。 */
+     *  无意义;门 id 是 UUID 前缀不复用,残留本也无害,清理是姿态;
+     *  全局总量计数随减(批EE)。 */
     internal fun forgetRepliesAt(dir: File) {
-        memLedger.remove(dir.path)
+        memLedger.remove(dir.path)?.let { set ->
+            val n = synchronized(set) { set.size }
+            if (n > 0) memLedgerGlobal.addAndGet(-n.toLong())
+        }
         pendingDirSync.remove(dir.path)
     }
 

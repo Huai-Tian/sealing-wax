@@ -325,6 +325,35 @@ class PersistenceReplyLedgerTest {
     }
 
     @Test
+    fun globalMemLedgerCapRejectsAcrossGates() {
+        /* 批EE 二十三轮 P4(审计:单门有上限但多门同处"可读不可写"
+         * 时集合可叠加,全局无硬上限):全局原子计数封总量——门 1
+         * 记入后全局满(globalCap=1),门 2 拒新配对(码不消费);
+         * 已记指纹仍拦;计数是 object 单例跨用例共享,反射归零隔离 */
+        val g = Persistence::class.java.getDeclaredField("memLedgerGlobal")
+        g.isAccessible = true
+        (g.get(Persistence) as java.util.concurrent.atomic.AtomicLong).set(0)
+        val d1 = dir()
+        val d2 = dir()
+        File(d1, "replies").mkdirs()
+        File(d2, "replies").mkdirs()
+        /* 门 1:占位目录=写失败,内存进(globalCap=1 未满) */
+        assertEquals(Persistence.LedgerWrite.FAILED,
+            Persistence.recordReplyAt(d1, fp(1), memCap = 10, globalCap = 1))
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenAt(d1, fp(1)))
+        /* 门 2:全局已满——拒(与门级饱和同 FAILED 语义) */
+        assertEquals(Persistence.LedgerWrite.FAILED,
+            Persistence.recordReplyAt(d2, fp(2), memCap = 10, globalCap = 1))
+        /* 门 2 的新码不误标(未进内存,盘查=占位 UNREADABLE) */
+        assertEquals(Persistence.LedgerRead.UNREADABLE,
+            Persistence.replySeenAt(d2, fp(2)))
+        /* 门 1 已记指纹仍拦(保留不淘汰) */
+        assertEquals(Persistence.LedgerRead.SEEN, Persistence.replySeenAt(d1, fp(1)))
+        /* 清零收尾,不污染后续用例的全局计数 */
+        (g.get(Persistence) as java.util.concurrent.atomic.AtomicLong).set(0)
+    }
+
+    @Test
     fun deleteSessionClearsMemoryLedger() {
         /* SWX-AUDIT-15:删门随清内存兜底(deleteSession 的内存半边);
          * 清后盘查落到占位目录 = UNREADABLE(批L fail-closed) */
