@@ -11,6 +11,7 @@
  */
 package sealing.wax
 
+import android.content.ContentResolver
 import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
@@ -42,6 +43,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -141,93 +143,154 @@ class MainActivity : ComponentActivity() {
          *  标志归零,残留清扫恢复既有语义 */
         @Volatile
         private var stagedCleanedOnce = false
-    }
 
-    /** ACTION_VIEW 暂存快照路径(批S):外部"其他应用打开"复制进
-     *  cache/swxin*.tmp 后置位,App 观察并导航 DecryptPick;进程死
-     *  亡由启动清扫兜底(clearDecryptStaging),恢复的 DecryptPick
-     *  指向缺失文件时注入流程响亮报错自愈 */
-    var pendingViewFile by mutableStateOf<String?>(null)
-        private set
+        /** 进程级导入协调锚点(十三轮批U SWX-02,审计建议 Import
+         *  Coordinator 的最小形态):批T 的所有权登记是 Activity
+         *  实例字段,旋转重建即清零——新实例 activeSnapPath=null,
+         *  恢复的 DecryptPick 所引旧快照失去所有者,新 intent 清理
+         *  不到,泄漏在 cache(stagedCleanedOnce 已置位,清扫不补)。
+         *  导入全状态升进程级(stagedCleanedOnce 同款先例),不新建
+         *  协调类——只搬生命周期不降险,字段+单槽语义即协调器 */
 
-    /** 活跃快照所有权登记(十二轮批T SWX-NEW-01):pendingViewFile 被
-     *  App 消费后即置 null,路径权威移交 Dest——但新 intent 到达时
-     *  仍需能清理已移交的旧快照(中心化所有权,不能只依赖待选态)。
-     *  覆盖移交中的 DecryptPick 与移交后的任何 Dest */
-    private var activeSnapPath: String? = null
+        /** 进程级导入作用域(批U):导入不绑 Activity lifecycleScope
+         *  ——旋转/重建销毁 Activity 即取消在途复制;先例=Session
+         *  Manager.sessionScope。Main 上下文只写 Compose 状态,
+         *  重活全在 withContext(IO) */
+        private val importScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + Dispatchers.Main
+        )
 
-    /** 单任务导入状态机(十二轮批T SWX-NEW-01):同一时刻至多一个
-     *  接收任务——新 intent 取消旧 Job+删旧快照;代际号防旧任务
-     *  完成晚于新任务时覆盖新导航(所有写状态点带代检查) */
-    private var viewJob: kotlinx.coroutines.Job? = null
-    private var viewGen = 0
+        /** ACTION_VIEW 暂存快照待选信号(批S):静态 Compose 状态,
+         *  App 观察并导航 DecryptPick;旋转前完成的导入,重建后的
+         *  新实例照常观察到;进程死亡由启动清扫兜底,恢复的
+         *  DecryptPick 指向缺失文件时注入流程响亮报错自愈 */
+        var pendingViewFile by mutableStateOf<String?>(null)
+            private set
 
-    /** App 侧消费导航信号(批S):触发态清零,路径权威移交 Dest */
-    fun consumePendingView() {
-        pendingViewFile = null
-    }
+        /** 活跃快照所有权登记(十二轮批T SWX-NEW-01):pendingViewFile
+         *  被 App 消费后即置 null,路径权威移交 Dest——但新 intent
+         *  到达时仍需能清理已移交的旧快照(中心化所有权,不能只依赖
+         *  待选态)。覆盖移交中的 DecryptPick 与移交后的任何 Dest */
+        @Volatile
+        private var activeSnapPath: String? = null
 
-    /** 快照所有权登记收口(十二轮批T SWX-NEW-01):DecryptPick 弃单
-     *  (快照已物理删除)后由 App 侧调用,登记路径匹配时清零——悬空
-     *  登记不携带语义,长存到下个 intent 只是多余的 delete no-op */
-    fun clearActiveSnap(path: String) {
-        if (activeSnapPath == path) activeSnapPath = null
+        /** 单任务导入状态机(十二轮批T SWX-NEW-01):同一时刻至多一个
+         *  接收任务——新 intent 取消旧 Job+删旧快照;代际号防旧任务
+         *  完成晚于新任务时覆盖新导航(所有写状态点带代检查) */
+        private var viewJob: kotlinx.coroutines.Job? = null
+        private var viewGen = 0
+
+        /** 活动输入流引用(十三轮批U SWX-01):协程取消不打断阻塞中
+         *  的 read()——新请求取消旧任务后主动 close,令阻塞读取以
+         *  异常立即解除,旧任务随 catch 删半成品退出(半成品删除
+         *  责任在 snapshotSwx 内部 catch,批U) */
+        @Volatile
+        private var activeImportStream: java.io.InputStream? = null
+
+        /** App 侧消费导航信号(批S):触发态清零,路径权威移交 Dest */
+        fun consumePendingView() {
+            pendingViewFile = null
+        }
+
+        /** 快照所有权登记收口(十二轮批T SWX-NEW-01):DecryptPick
+         *  弃单(快照已物理删除)后由 App 侧调用,登记路径匹配时清零
+         *  ——悬空登记不携带语义,长存到下个 intent 只是多余的
+         *  delete no-op */
+        fun clearActiveSnap(path: String) {
+            if (activeSnapPath == path) activeSnapPath = null
+        }
     }
 
     /** ACTION_VIEW 接收(批S,所有者裁决全类型匹配):content URI 复制
      *  进私有快照(snapshotSwx 随机名防路径逃逸既有语义)+ 魔数预检
      *  (SWX1,零句柄)——非火漆文件响亮提示并删暂存;成功置位待选
      *  会话状态。密钥不经 intent,产物只写用户手选 SAF 目标。
-     *  批T(十二轮):单槽后到覆盖=取消旧任务+所有权清理+代际防覆盖;
-     *  finally 结构保证预检/读异常路径的快照亦被删(NEW-04) */
+     *  批T(十二轮):单槽后到覆盖+代际防覆盖+finally 结构清理。
+     *  批U(十三轮):①scheme 双层拦截(SWX-03):Manifest 已限
+     *  content,显式组件 Intent 绕过 Manifest,运行时同查——file://
+     *  本 UID 可读路径不得被复制进 cache;②取消可靠化(SWX-01):
+     *  close 旧流解除阻塞 read+join 等旧任务清理完成才开始复制,
+     *  半成品由 snapshotSwx 循环内取消检查+内部 catch 删除;
+     *  ③进程级作用域(SWX-02):协程只持 application 引用,旋转
+     *  不取消在途导入,完成后新实例照常观察导航 */
     private fun handleViewIntent(intent: Intent?) {
         val uri = intent?.data ?: return
         if (intent.action != Intent.ACTION_VIEW) return
-        /* 新请求接管:取消在途任务,登记的所有权快照删除(含已移交
-         *  DecryptPick 的),pendingViewFile 待选信号一并作废 */
-        viewJob?.cancel()
+        /* 运行时 scheme 边界(SWX-03):Manifest 过滤器只约束隐式
+         *  Intent,导出组件可被显式调用,两道墙都要有 */
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return
+        val app = applicationContext
+        /* 新请求接管:取消在途任务+close 活动流(SWX-01,阻塞 read
+         *  以异常解除),登记的所有权快照删除(含已移交 DecryptPick
+         *  的),pendingViewFile 待选信号一并作废(批T 单槽语义) */
+        val gen = ++viewGen
+        val prevJob = viewJob
+        prevJob?.cancel()
+        activeImportStream?.let { s -> runCatching { s.close() } }
+        activeImportStream = null
         activeSnapPath?.let { File(it).delete() }
         activeSnapPath = null
         pendingViewFile?.let { File(it).delete() }
         pendingViewFile = null
-        val gen = ++viewGen
-        viewJob = lifecycleScope.launch {
+        viewJob = importScope.launch {
+            /* 串行交接(SWX-01):join 等旧任务彻底退出(含半成品
+             *  删除)才开始复制——快照总量结构上限=单槽,交接瞬间
+             *  只剩删除中的文件 */
+            prevJob?.join()
+            if (gen != viewGen) return@launch
             var snap: File? = null
             var transferred = false
             try {
                 snap = withContext(Dispatchers.IO) {
-                    contentResolver.openInputStream(uri)?.use { i ->
-                        SessionManager.snapshotSwx(applicationContext, i)
+                    app.contentResolver.openInputStream(uri)?.also {
+                        activeImportStream = it
+                    }?.use { i ->
+                        SessionManager.snapshotSwx(app, i)
                     } ?: error("SWX_E_META")
                 }
-                /* 魔数预检:首 4B 非 SWX1 = 不是火漆容器,响亮拒绝零残留 */
+                /* 魔数预检:循环读满 4B(InputStream.read 单次调用
+                 *  不保证填满,批U SWX-06);首 4B 非 SWX1 = 不是
+                 *  火漆容器,响亮拒绝零残留 */
                 val magic = ByteArray(4)
-                val n = withContext(Dispatchers.IO) {
-                    snap.inputStream().use { it.read(magic) }
+                var got = 0
+                withContext(Dispatchers.IO) {
+                    snap.inputStream().use { ins ->
+                        while (got < 4) {
+                            val n = ins.read(magic, got, 4 - got)
+                            if (n < 0) break
+                            got += n
+                        }
+                    }
                 }
-                if (n != 4 || !magic.contentEquals("SWX1".toByteArray())) {
+                if (got != 4 || !magic.contentEquals("SWX1".toByteArray())) {
                     Toast.makeText(
-                        applicationContext, getString(R.string.err_not_swx),
+                        app, app.getString(R.string.err_not_swx),
                         Toast.LENGTH_LONG,
                     ).show()
                     return@launch
                 }
-                /* 代检查:晚完成的旧任务不得覆盖新任务的导航(NEW-01) */
+                /* 代检查:晚完成的旧任务不得覆盖新任务的导航(批T) */
                 if (gen != viewGen) return@launch
                 activeSnapPath = snap.absolutePath
                 pendingViewFile = snap.absolutePath
                 transferred = true
+            } catch (e: CancellationException) {
+                /* 取消不是错误(批U SWX-07):静默重抛,finally 兜底 */
+                throw e
             } catch (e: Exception) {
                 if (gen == viewGen) {
                     Toast.makeText(
-                        applicationContext,
-                        SessionManager.stableError(getString(R.string.err_read_failed), e),
+                        app,
+                        SessionManager.stableError(
+                            app.getString(R.string.err_read_failed), e,
+                        ),
                         Toast.LENGTH_LONG,
                     ).show()
                 }
             } finally {
-                /* NEW-04:预检/读异常/被新任务取代(含取消)路径,
-                 *  未移交的快照一律删除,不依赖下次启动清扫 */
+                activeImportStream = null
+                /* NEW-04(批T):预检/读异常/被取代路径,未移交的快照
+                 *  一律删除,不依赖下次启动清扫 */
                 if (!transferred) snap?.delete()
             }
         }
@@ -345,13 +408,19 @@ private fun App() {
     var decryptFromChat by rememberSaveable { mutableStateOf(false) }
 
     /* ACTION_VIEW 暂存就绪(批S):导航进选会话页;路径权威在 Dest 里,
-     * activity 态仅作触发信号,导航后即清 */
-    val activity = context as? MainActivity
-    LaunchedEffect(activity?.pendingViewFile) {
-        activity?.pendingViewFile?.let { f ->
-            activity.consumePendingView()
-            /* 记录来源(十二轮批T NEW-03):导航切走前捕获 */
-            decryptFromChat = dest == Dest.Chat
+     * companion 触发信号导航后即清。批U(十三轮):状态进程级,不再持
+     * activity 引用,旋转前完成的导入重建后照常观察;来源用 when 保留
+     * (SWX-04):连续请求在 DecryptPick 之上互相替换时不覆盖最初来源,
+     * 取消仍回原对话 */
+    LaunchedEffect(MainActivity.pendingViewFile) {
+        MainActivity.pendingViewFile?.let { f ->
+            MainActivity.consumePendingView()
+            decryptFromChat = when (dest) {
+                Dest.Chat -> true
+                /* 连续外部请求:保留最初来源,只换文件 */
+                is Dest.DecryptPick -> decryptFromChat
+                else -> false
+            }
             dest = Dest.DecryptPick(f)
         }
     }
@@ -659,7 +728,7 @@ private fun App() {
              *  不丢;从首页进来回首页 */
             val dismissPick = {
                 File(pick.file).delete()
-                activity?.clearActiveSnap(pick.file)
+                MainActivity.clearActiveSnap(pick.file)
                 if (decryptFromChat && SessionManager.handle != 0L) {
                     dest = Dest.Chat
                 } else {

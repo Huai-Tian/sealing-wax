@@ -33,13 +33,18 @@
             <!-- 系统文件管理器/IM 的"其他应用打开"入口(批S,所有者裁决
                  2026-12-04):加密文件可能被发送方改成任意名称与类型,
                  只能全类型匹配(mimeType */*),用户手动选火漆;入口只
-                 收 content URI 并复制进私有暂存,密钥不经 intent -->
+                 收 content URI 并复制进私有暂存,密钥不经 intent。
+                 scheme 限定(十三轮批U SWX-03):无 scheme 声明的
+                 mimeType 过滤器同时匹配 content: 与 file:——后者令
+                 本 UID 可读的任意本地文件(如 file:///dev/zero)被
+                 复制进 cache,应用沦为跨应用文件读取代理;运行时
+                 handleViewIntent 同查(显式组件 Intent 绕过 Manifest) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
 
                 <category android:name="android.intent.category.DEFAULT" />
 
-                <data android:mimeType="*/*" />
+                <data android:scheme="content" android:mimeType="*/*" />
             </intent-filter>
         </activity>
 

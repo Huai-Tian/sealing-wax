@@ -428,6 +428,15 @@ fun ChatScreen(
                 swxSize = meta.size
                 busy = null
                 pickTarget.launch(meta.name)
+            } catch (e: CancellationException) {
+                /* 取消不是错误(十三轮批U SWX-07):清理半成品,
+                 *  协程规范静默重抛,不弹"读取失败" */
+                busy = null
+                snap?.delete()
+                pendingSwx = null
+                swxHash = null
+                swxSize = null
+                throw e
             } catch (e: Exception) {
                 busy = null
                 snap?.delete()
@@ -489,6 +498,15 @@ fun ChatScreen(
             swxSize = meta.size
             busy = null
             pickTarget.launch(meta.name)
+        } catch (e: CancellationException) {
+            /* 取消不是错误(十三轮批U SWX-07):清理半成品,静默重抛,
+             *  不弹"读取失败" */
+            busy = null
+            f.delete()
+            pendingSwx = null
+            swxHash = null
+            swxSize = null
+            throw e
         } catch (e: Exception) {
             busy = null
             f.delete()

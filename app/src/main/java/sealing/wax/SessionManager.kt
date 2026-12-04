@@ -13,6 +13,8 @@ package sealing.wax
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import sealing.wax.bridge.WaxNative
 import sealing.wax.store.DIR_RECEIVED
 import sealing.wax.store.DIR_SENT
@@ -379,6 +381,14 @@ object SessionManager {
     /* ---- conversation entry / exit ---- */
 
     fun openSaved(context: Context, id: String) {
+        /* 切换前显式同步(十三轮批U SWX-05):已保存会话的 dirty 内存
+         *  态(sealText/openPasted 追加的历史与账本)不随
+         *  freeConversation 静默丢弃——exitConversation 自带
+         *  syncNow,DecryptPick 等入口绕过它即丢;统一收在 openSaved
+         *  内部,未来新入口自动受保护。同步失败则本函数整体失败、
+         *  freeConversation 不执行、原会话保留;无活会话/未保存时
+         *  syncNow 自身 no-op,零开销 */
+        syncNow(context)
         freeConversation()
         val s = Persistence.readSession(context, id) ?: error("会话不存在")
         /* 计数器 fail-closed(三方审计五轮 SWX-AUDIT-07):缺失/损坏的
@@ -970,8 +980,14 @@ object SessionManager {
      *  的多次打开可能返回不同内容(云桥接/同步竞态),hash/元数据/解密
      *  三次读取必须同源——首次打开即整流复制进应用私有快照,后续
      *  inspect/peek/decrypt 全部读快照,hash 与实际解密对象恒一致。
-     *  调用方负责在收件流程结束时删除。 */
-    fun snapshotSwx(context: Context, input: InputStream): File {
+     *  调用方负责在收件流程结束时删除。
+     *  协程取消安全(十三轮批U SWX-01):suspend 化+循环每轮
+     *  ensureActive——取消不打断阻塞 read,但读取返回后立即生效;
+     *  被取消走 catch 删半成品再重抛,不留"复制完成却无人接收"的
+     *  孤儿(withContext 恢复点抛 CancellationException 时调用方
+     *  拿不到返回值,删除责任必须落在函数内部);配合调用方 close
+     *  活动流,阻塞解除立即清理 */
+    suspend fun snapshotSwx(context: Context, input: InputStream): File {
         val f = File.createTempFile("swxin", ".tmp", context.cacheDir)
         try {
             f.outputStream().use { o ->
@@ -979,6 +995,7 @@ object SessionManager {
                     var total = 0L
                     val buf = ByteArray(1 shl 16)
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val n = i.read(buf)
                         if (n < 0) break
                         /* 零返回防御(三方审计四十二轮):契约外 provider

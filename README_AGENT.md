@@ -2238,6 +2238,64 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批U:十三轮审计修复·跨应用导入取消可靠化与所有权进程级
+  (2026-12-04,十三轮=批T 三项全部确认有效+计数器/JNI/公共门三旧项
+  保持关闭,新发现 5 P2+2 P3,仍无密码学漏洞;审计核心结论:协程/
+  Activity 生命周期/Compose 状态/临时文件所有权是四套未统一的
+  状态管理,组合出漏洞)**:**U-1 SWX-03 file:// 输入边界**:Manifest
+  mimeType 过滤器无 scheme 声明时同时匹配 content: 与 file:——
+  intent-filter 补 android:scheme="content",handleViewIntent 运行时
+  同查(显式组件 Intent 绕过 Manifest,两道墙都要有);file:// 本
+  UID 可读路径(如 /dev/zero)不得复制进 cache,封死"应用沦为跨
+  应用文件读取代理"。**U-2 SWX-01 取消不可靠**:三层——snapshotSwx
+  suspend 化+循环每轮 ensureActive(取消不打断阻塞 read 但返回后
+  立即生效,内部 catch 删半成品重抛,孤儿归零:withContext 恢复点
+  抛 CancellationException 时调用方拿不到返回值,删除责任必须落在
+  函数内部);新请求主动 close 活动输入流(阻塞 read 以异常立即
+  解除,ContentResolver 流 close 与并发 read 线程安全);新任务
+  join 等旧任务彻底退出(含半成品删除)才开始复制——总量结构上限
+  =单槽,交接瞬间只剩删除中文件,不另加总量计数;审计警告"仅
+  ensureActive 不够"已内化:close 流才是阻塞解除手段,ensureActive
+  只负责及时收尾。**U-3 SWX-02 所有权进程级**:批T 的
+  activeSnapPath/viewJob/viewGen/pendingViewFile 是 Activity 实例
+  字段,旋转重建即清零——恢复的 DecryptPick 所引旧快照失去所有者
+  (stagedCleanedOnce 已置位,清扫不补),反复操作逐步积累泄漏。
+  全部升 companion 进程级(stagedCleanedOnce 先例)+导入挂进程级
+  importScope(先例=sessionScope,协程只持 application 引用,旋转
+  不取消在途导入,完成后新实例照常观察静态 Compose 状态导航)。
+  审计建议的 ImportCoordinator:以 companion 锚点实现最小形态
+  (字段+单槽语义即协调器),不新建协调类——只搬生命周期不降险,
+  入册免后人误判为未实现。ChatScreen 的 pendingSwx/swxHash/swxSize
+  保持 remember:注入链由 chatInject(saveable)+文件存在性+
+  LaunchedEffect 重触发自愈,旋转丢的只是"进行到哪一步",整链
+  重走不丢操作;SAF 对话框期间旋转归真机清单。**U-4 SWX-04 来源
+  覆盖**:连续外部请求在 DecryptPick 之上互相替换时 dest==Chat
+  恒 false,decryptFromChat 被清——第二个文件取消后回 Home,原
+  未保存会话照旧丢 UI 入口;改 when(Chat→true;DecryptPick→保留
+  旧值;else→false),取消仍回原对话。**U-5 SWX-05 dirty 未同步
+  切换**:已保存会话的 dirty 内存态(sealText/openPasted 追加的
+  历史账本)在 DecryptPick onPick 走 openSaved(首步
+  freeConversation)时静默丢——exitConversation 自带 syncNow 而
+  新入口绕过它;统一收在 openSaved 内部 freeConversation 前
+  syncNow,未来新入口自动受保护(对齐上轮"统一切换保护"原则);
+  同步失败则 openSaved 整体失败、freeConversation 不执行、原会话
+  保留+如实提示,fail-stop;无活会话时 syncNow 自身 no-op。
+  **U-6 SWX-06 魔数短读**:InputStream.read 单次调用不保证填满
+  缓冲,循环读满 4B(短于 4B=非容器走 err_not_swx;readNBytes 是
+  Java 11 API,minSdk 24 不可用故手写)。**U-7 SWX-07 取消伪装
+  错误**:ChatScreen pickSwx 回调/注入链/handleViewIntent 三处
+  catch 补 CancellationException 分支(清理半成品+静默重抛),取消
+  不再弹"读取失败"。**审计环境口径**:十三轮 host 8/8(fuzz
+  120s/300s 双时限未完不计,本地 9/9 含 fuzz 27.32s)+ASan/UBSan
+  8/8(test_disguise 单独跑过)+JNI smoke 普通/CheckJNI 双模式
+  PASSED+vectors 逐字节一致+XML 3/3;37 JVM/APK 审计环境阻塞
+  (镜像 DNS+无 SDK),本地 37/37+assembleDebug 绿。**9 项发布阻断
+  清单(审计建议)归真机 instrumentation 回归**:file:// 拒绝/
+  阻塞提供器取消回收/连续 intent 单槽/导入旋转不丢/选会话旋转
+  不丢/SAF 期间新 intent/连续两文件取消回原 Chat/dirty 会话切换
+  前同步/任何失败零无主残留——CI 层不追。验证:gradle 全链绿
+  (assembleDebug+testDebugUnitTest 37/37)+host ctest 9/9
+  (fuzz 27.32s 含)。
 * **1.1.1 批T:十二轮审计修复·ACTION_VIEW 生命周期收口(2026-12-04,
   十二轮=旧修复全部确认保持(计数器 17B/JNI pending/公共门重放)+
   新入口 3 P2+1 P3,无一新增密码学漏洞)**:批S 引入的跨应用文件入口
