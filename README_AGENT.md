@@ -2238,6 +2238,22 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批MM:注入链自我取消修复(2026-12-05,真机用户直报"识别
+  了但选会话后没弹保存位置选择器+对话无文件气泡";微信传 .swx 的
+  ACTION_VIEW 首次真机实测暴露——批S 引入起潜伏至今)**:
+  **根因**:ChatScreen 注入链(LaunchedEffect(injectSwx))旧结构链
+  开头即 onInjectDone() 清 chatInject→LaunchedEffect key 从路径变
+  null→重组把**正在跑的注入协程取消于第一个挂起点**(hash 算取的
+  withContext(IO) 转后台时)→CancellationException 走取消分支:静默
+  (取消不当错误)+删快照——**无 SAF 选择器(没走到)/无文件气泡(解
+  密没发生)/无报错(取消静默)三症状同源**,busy 闪一下即没,用户
+  "直接进入对话界面"误以为解密了。**为何潜伏至今**:SAF 收件链
+  (用户从火漆主动选文件)用界面自己的 scope 协程,不受参数变化
+  取消——历史真机反馈都走它;ACTION_VIEW 注入链一直挂真机未验
+  证清单,首次实测即中雷。**修**:onInjectDone() 移 finally——成
+  功弹选择器/失败/取消三路都清 injectSwx,协程存活期间 key 恒定
+  不再自斩;f.exists 兜底分支同补(通知不漏)。**验证**:gradle 全
+  链绿(assembleDebug+JVM 70/70);patch 0136+git archive zip。
 * **1.1.1 批LL:三十轮审计修复·忙时拒绝+encode 分片防御+JNI 长
   度门(2026-12-05,三十轮=批KK 确认(防重放/持久化/导入事务/解析
   器全通过)+1 P3:导出 ACTION_VIEW 允许外部 app 未经确认触发 1GiB

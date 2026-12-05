@@ -548,19 +548,25 @@ fun ChatScreen(
     /* system back follows the same save-or-discard flow (§5) */
     androidx.activity.compose.BackHandler { doExit() }
 
-    /* ACTION_VIEW 注入解密(批S):暂存快照(已在 MainActivity 复制+魔数
-     *  预检)走收件 pass1 的后半段——hash/元数据/目标选择与 SAF 收件
-     *  完全同链;失败或文件缺失响亮报错并清理。消费即回调清除,一次
-     *  性;进程死亡恢复的悬空路径由 exists 兜底自愈(启动清扫已删) */
+    /* ACTION_VIEW 注入解密(批S):暂存快照(已在 MainActivity 复制+外
+     *  层记录结构预检)走收件 pass1 的后半段——hash/元数据/目标选择
+     *  与 SAF 收件完全同链;失败或文件缺失响亮报错并清理。一次性;
+     *  进程死亡恢复的悬空路径由 exists 兜底自愈(启动清扫已删)。
+     *  自我取消修复(真机反馈 2026-12-05,批S 潜伏至今):旧结构链
+     *  开头即 onInjectDone()清 injectSwx→LaunchedEffect key 变 null
+     *  →重组把在跑协程取消于第一个挂起点(hash 的 IO 转后台)→取
+     *  消分支静默+删快照——无选择器/无气泡/无报错三症状同源;修=
+     *  onInjectDone 移 finally(成功/失败/取消都清,协程存活期间
+     *  key 恒定不再自斩) */
     LaunchedEffect(injectSwx) {
         val path = injectSwx ?: return@LaunchedEffect
-        onInjectDone()
         val f = java.io.File(path)
         if (!f.exists()) {
             Toast.makeText(
                 context, context.getString(R.string.err_read_failed),
                 Toast.LENGTH_LONG,
             ).show()
+            onInjectDone()
             return@LaunchedEffect
         }
         /* 已登记交付会话的持有(批AA SWX-23):launch 失败的
@@ -614,6 +620,13 @@ fun ChatScreen(
                     )
             }
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        } finally {
+            /* 自我取消修复(真机反馈 2026-12-05):消费通知移此——成功
+             * launch 选择器/失败/取消三路都清 injectSwx,LaunchedEffect
+             * 协程存活期间 key 恒定,不再被自己的消费通知触发重组取消
+             * (旧结构:链开头清→key 变 null→在跑协程取消于 IO 挂起点
+             * →静默删快照,无选择器无气泡无报错) */
+            onInjectDone()
         }
     }
 
