@@ -138,8 +138,19 @@ object LangPacks {
             val handle = try {
                 WaxNative.packLoad(bytes)
             } catch (t: Throwable) {
-                recyclePartial()
-                throw t
+                if (t is Error) {
+                    /* 瞬态(OOM/VM 错):回收已建句柄后传播——批HH/批II
+                     * 的瞬态传播语义保留 */
+                    recyclePartial()
+                    throw t
+                }
+                /* 批JJ(二十八轮 P3)异常分类:其余=确定性格式拒
+                 * (IllegalStateException SWX_E_*,JNI throw_swx 抛出)
+                 * ——损坏包跳过该包其余照常收录;批HH/批II 的 Throwable
+                 * 全传播把格式拒也当瞬态,审计推演:一个损坏导入包
+                 * 令 load() 抛异常,整个注册表(含内置包)建立失败,
+                 * ensure() 重试永远失败 */
+                continue
             }
             if (handle == 0L) continue
             /* 拒收即释放(三方审计发现):取包名失败/同名让位/撞位让位
@@ -149,14 +160,19 @@ object LangPacks {
             val id = try {
                 /* 批II(二十七轮 NEW-01):JNI NewStringUTF 分配失败(OOM)
                  * 等瞬态异常传播——旧 runCatching 吞并把瞬态当"格式无
-                 * 效跳过",load() 返回缺包列表替换有效注册表;当前句柄
-                 * +已建 out 全回收后 rethrow;返回值失败(null/blank)
-                 * 仍是确定性格式跳过,两类天然分流 */
+                 * 效跳过",load() 返回缺包列表替换有效注册表;批JJ(二十
+                 * 八轮)分类修正:仅 Error 瞬态传播,其余=确定性格式拒
+                 * (回收句柄跳过);返回值失败(null/blank)仍是确定性格
+                 * 式跳过 */
                 WaxNative.packName(handle)
             } catch (t: Throwable) {
-                runCatching { WaxNative.packFree(handle) }
-                recyclePartial()
-                throw t
+                if (t is Error) {
+                    runCatching { WaxNative.packFree(handle) }
+                    recyclePartial()
+                    throw t
+                }
+                WaxNative.packFree(handle)
+                continue
             }
             if (id == null || id.isBlank()) {
                 WaxNative.packFree(handle)
@@ -179,13 +195,17 @@ object LangPacks {
              * 读不出的包(理论上加载期值域校验后不可能)拒收,保持
              * 注册表内全部可预算 */
             val dens = try {
-                /* 同 packName(批II 二十七轮 NEW-01):JNI NewLongArray
-                 * 分配失败瞬态传播,回收句柄后 rethrow */
+                /* 同 packName(批II 二十七轮+批JJ 二十八轮分类):仅
+                 * Error(OOM)瞬态传播,其余=确定性格式拒跳过 */
                 WaxNative.packDensity(handle)
             } catch (t: Throwable) {
-                runCatching { WaxNative.packFree(handle) }
-                recyclePartial()
-                throw t
+                if (t is Error) {
+                    runCatching { WaxNative.packFree(handle) }
+                    recyclePartial()
+                    throw t
+                }
+                WaxNative.packFree(handle)
+                continue
             }
             if (dens == null || dens.size < 2 || dens[0] <= 0) {
                 WaxNative.packFree(handle)
@@ -305,16 +325,37 @@ object LangPacks {
         if (existing.sumOf { it.length() } + bytes.size > TOTAL_PACK_BUDGET) {
             return ImportResult.TooBig
         }
-        val h = runCatching { WaxNative.packLoad(bytes) }.getOrDefault(0)
+        /* 批JJ(二十八轮 P3)分类:Error=瞬态传播(不误报 BadFormat,
+         * 真实 OOM 曾被 runCatching 吞掉);其余=确定性格式拒转
+         * BadFormat(导入验证语义,返回值告知调用方) */
+        val h = try {
+            WaxNative.packLoad(bytes)
+        } catch (t: Error) {
+            throw t
+        } catch (t: Throwable) {
+            return ImportResult.BadFormat
+        }
         if (h == 0L) return ImportResult.BadFormat
         try {
-            val id = runCatching { WaxNative.packName(h) }.getOrNull()
+            val id = try {
+                WaxNative.packName(h)
+            } catch (t: Error) {
+                throw t
+            } catch (t: Throwable) {
+                null
+            }
             if (id.isNullOrBlank()) return ImportResult.BadFormat
             val live = ensure(context)
             if (live.any { it.id == id }) return ImportResult.Duplicate
             val wire = WaxNative.packId(h)
             if (live.any { WaxNative.packId(it.handle) == wire }) return ImportResult.Clash
-            val dens = runCatching { WaxNative.packDensity(h) }.getOrNull()
+            val dens = try {
+                WaxNative.packDensity(h)
+            } catch (t: Error) {
+                throw t
+            } catch (t: Throwable) {
+                null
+            }
             if (dens == null || dens.size < 2 || dens[0] <= 0) {
                 return ImportResult.BadFormat
             }

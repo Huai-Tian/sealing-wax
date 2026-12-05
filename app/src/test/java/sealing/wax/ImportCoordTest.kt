@@ -1070,11 +1070,12 @@ class ImportCoordTest {
      *  read(b,off,len) 反复返 0 时退回单字节读,预读不空转;注意
      *  InputStream 默认重载会把单参 read() 的 0 当 NUL 字节照存,
      *  故契约外零返回必须由带参重载直接产生(此即被测路径);
-     *  批II:数据前 4B 构造成合法长度域(len=70),预检通过 */
+     *  批II:数据前 4B 构造成合法长度域(len=70),批JJ:数据须为
+     *  完整记录链(4+70,额外字节会被截断检查拒) */
     @Test
     fun magicPrereadZeroReturnFallback() = runBlocking {
         val d = dir()
-        val data = byteArrayOf(0, 0, 0, 70) + ByteArray(66) + "ok".toByteArray()
+        val data = byteArrayOf(0, 0, 0, 70) + ByteArray(70)
         var pos = 0
         var zeroOnce = false
         val naughty = object : InputStream() {
@@ -1103,6 +1104,68 @@ class ImportCoordTest {
             f.readBytes().contentEquals(data),
         )
         f.delete()
+        Unit
+    }
+
+    /** 全记录链校验:合法双记录链过+快照完整(批JJ 二十八轮,
+     *  审计三级验证第一级完整化——首前缀之外,后续每条记录的
+     *  长度前缀都须落入合法域) */
+    @Test
+    fun containerChainPassesTwoRecords() = runBlocking {
+        val d = dir()
+        val r1 = ByteArray(66) { ((it * 3 + 1) and 0xFF).toByte() }
+        val r2 = ByteArray(70) { ((it * 5 + 2) and 0xFF).toByte() }
+        val body = byteArrayOf(0, 0, 0, 66) + r1 + byteArrayOf(0, 0, 0, 70) + r2
+        val f = ImportCoord.copyIn(
+            open = { TrackedStream(body) }, tmpDir = d,
+            expectSwx = true,
+        )
+        ImportCoord.claim(f)
+        assertTrue("双记录链完整复制", f.readBytes().contentEquals(body))
+        f.delete()
+        Unit
+    }
+
+    /** 第二条记录前缀非法即拒(批JJ):伪造者只骗过首前缀不够——
+     *  每帧边界都须再构造合法长度域 */
+    @Test
+    fun containerChainRejectsSecondBadPrefix() = runBlocking {
+        val d = dir()
+        /* 首条合法(66)+ 第二前缀 len=0(非法域) */
+        val body = byteArrayOf(0, 0, 0, 66) + ByteArray(66) + byteArrayOf(0, 0, 0, 0)
+        var thrown = false
+        try {
+            val f = ImportCoord.copyIn(
+                open = { TrackedStream(body) }, tmpDir = d,
+                expectSwx = true,
+            )
+            ImportCoord.claim(f)
+        } catch (e: IllegalStateException) {
+            thrown = e.message == "SWX_E_MAGIC"
+        }
+        assertTrue("第二条前缀非法必须以 SWX_E_MAGIC 拒绝", thrown)
+        assertEquals("坏文件零残留", 0, d.listFiles()!!.size)
+        Unit
+    }
+
+    /** 帧体中途 EOF=截断容器拒(批JJ):首前缀合法(len=66)但只给
+     *  30B 帧体即 EOF——EOF 必须停在记录边界 */
+    @Test
+    fun containerChainRejectsTruncatedFrame() = runBlocking {
+        val d = dir()
+        val body = byteArrayOf(0, 0, 0, 66) + ByteArray(30)
+        var thrown = false
+        try {
+            val f = ImportCoord.copyIn(
+                open = { TrackedStream(body) }, tmpDir = d,
+                expectSwx = true,
+            )
+            ImportCoord.claim(f)
+        } catch (e: IllegalStateException) {
+            thrown = e.message == "SWX_E_MAGIC"
+        }
+        assertTrue("截断容器必须以 SWX_E_MAGIC 拒绝", thrown)
+        assertEquals("坏文件零残留", 0, d.listFiles()!!.size)
         Unit
     }
 }

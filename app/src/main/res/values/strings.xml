@@ -126,6 +126,10 @@
     <string name="pick_current_session">Current session: %1$s</string>
     <string name="pick_empty">No sessions available. Pair or open a session first.</string>
     <string name="err_not_swx">This is not a Sealing Wax encrypted file</string>
+    <!-- Batch JJ (audit 28 §5): four-state file identification — "valid
+         structure but no matching session" no longer misreports as read
+         failure -->
+    <string name="err_no_session">This looks like a Sealing Wax file, but no current session can decrypt it</string>
     <!-- 十二轮批T NEW-03:DecryptPick 未保存活会话切换三键确认 -->
     <string name="switch_confirm_title">Unsaved session</string>
     <string name="switch_confirm_text">The current session isn\'t saved. Switching now discards its history.\nSave it first, or switch without saving.</string>

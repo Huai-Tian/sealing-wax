@@ -516,12 +516,15 @@ fun ChatScreen(
                  *  属取消误报(批X 二版 SWX-14 附带);页面活着才提示;
                  *  魔数不符=不是火漆文件(批DD),err_not_swx 文案 */
                 if (scope.isActive) {
-                    val msg = if (e.message == "SWX_E_MAGIC") {
-                        context.getString(R.string.err_not_swx)
-                    } else {
-                        SessionManager.stableError(
-                            context.getString(R.string.err_read_failed), e,
-                        )
+                    val msg = when (e.message) {
+                        "SWX_E_MAGIC" ->
+                            context.getString(R.string.err_not_swx)
+                        "SWX_E_FORMAT" ->
+                            context.getString(R.string.err_no_session)
+                        else ->
+                            SessionManager.stableError(
+                                context.getString(R.string.err_read_failed), e,
+                            )
                     }
                     Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                 }
@@ -595,11 +598,22 @@ fun ChatScreen(
             f.delete()
             /* launch 失败清槽(批AA SWX-23) */
             pending?.let { ImportCoord.cancelDeliver(it) }
-            Toast.makeText(
-                context,
-                SessionManager.stableError(context.getString(R.string.err_read_failed), e),
-                Toast.LENGTH_LONG,
-            ).show()
+            /* 识别四态(批JJ 二十八轮审计五节,同 SAF 链):注入链复
+             * 制已在 MainActivity 过预检,到这里的 SWX_E_FORMAT=
+             * 结构过了但首帧解密失败(用户没有与发送方配对的会
+             * 话,解掩后 magic 是垃圾)=err_no_session,不再误报
+             * "读取失败" */
+            val msg = when (e.message) {
+                "SWX_E_MAGIC" ->
+                    context.getString(R.string.err_not_swx)
+                "SWX_E_FORMAT" ->
+                    context.getString(R.string.err_no_session)
+                else ->
+                    SessionManager.stableError(
+                        context.getString(R.string.err_read_failed), e,
+                    )
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
         }
     }
 

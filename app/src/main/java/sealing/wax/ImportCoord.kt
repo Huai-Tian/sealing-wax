@@ -378,6 +378,9 @@ object ImportCoord {
                 try {
                     f!!.outputStream().use { o ->
                         var total = 0L
+                        /* 记录链帧体剩余计数(批JJ 全记录链状态机,预读段
+                         * 验证首条后赋值;零=前缀收集态) */
+                        var frameRemain = 0L
                         val buf = ByteArray(1 shl 16)
                         /* 魔数前置(批DD SWX-AUDIT-01):先读满并验证
                          *  头部(短于头部=容器缺失,普通异常)——已读
@@ -417,6 +420,49 @@ object ImportCoord {
                             }
                             o.write(head)
                             total += head.size
+                            /* 首条记录已验证:链状态机从首帧体起步 */
+                            frameRemain = lenBE.toLong()
+                        }
+                        /* 全记录链状态机(批JJ 二十八轮,审计三级验证的
+                         * 第一级完整化):复制循环内嵌两态推进——"帧体
+                         * 剩余计数"态整块消费,"长度前缀收集"态逐字节收
+                         * 集 4B;每条记录前缀落入 wire-spec §8 合法域
+                         * 66 ≤ len ≤ 8MiB+82,非法即拒;EOF 停在帧体/
+                         * 前缀中途=截断容器,循环外验。伪造文件须构造
+                         * 整条合法长度链(每帧边界再伪造一次前缀)才能
+                         * 骗过复制阶段,批II 首前缀预检的"只查第一条"
+                         * 缺口闭合;真实性责任仍在后两级(BLAKE2 摘要+
+                         * 解掩 AEAD 认证),预检不承担真实性(审计原话) */
+                        val chainPrefix = ByteArray(4)
+                        var chainPos = 0
+                        fun feedChain(chunk: ByteArray, off: Int, len: Int) {
+                            var p = off
+                            var r = len
+                            while (r > 0) {
+                                if (frameRemain > 0) {
+                                    /* 快路径:整块消费帧体计数 */
+                                    val take = minOf(frameRemain, r.toLong()).toInt()
+                                    frameRemain -= take
+                                    p += take
+                                    r -= take
+                                } else {
+                                    chainPrefix[chainPos] = chunk[p]
+                                    chainPos++
+                                    p++
+                                    r--
+                                    if (chainPos == 4) {
+                                        val l = ((chainPrefix[0].toInt() and 0xFF) shl 24) or
+                                            ((chainPrefix[1].toInt() and 0xFF) shl 16) or
+                                            ((chainPrefix[2].toInt() and 0xFF) shl 8) or
+                                            (chainPrefix[3].toInt() and 0xFF)
+                                        if (l !in 66..((8L shl 20) + 82)) {
+                                            error("SWX_E_MAGIC")
+                                        }
+                                        chainPos = 0
+                                        frameRemain = l.toLong()
+                                    }
+                                }
+                            }
                         }
                         while (true) {
                             currentCoroutineContext().ensureActive()
@@ -429,6 +475,9 @@ object ImportCoord {
                                 val one = i.read()
                                 if (one < 0) break
                                 o.write(one)
+                                if (expectSwx) {
+                                    feedChain(byteArrayOf(one.toByte()), 0, 1)
+                                }
                                 if (++total > maxBytes) {
                                     error("SWX_E_LEN")    /* 超限(三十三轮) */
                                 }
@@ -439,6 +488,15 @@ object ImportCoord {
                                 error("SWX_E_LEN")    /* 超限(三十三轮) */
                             }
                             o.write(buf, 0, n)
+                            if (expectSwx) {
+                                feedChain(buf, 0, n)
+                            }
+                        }
+                        /* 截断容器检查(批JJ):EOF 必须停在记录边界
+                         * (帧体计数清零+前缀无半收)——帧体中途/前缀
+                         * 半途 EOF=截断,SWX_E_MAGIC 拒 */
+                        if (expectSwx && (frameRemain > 0 || chainPos > 0)) {
+                            error("SWX_E_MAGIC")
                         }
                     }
                     /* 输入流主关闭在 try 内(批CC SWX-26):close

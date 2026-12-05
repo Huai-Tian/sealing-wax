@@ -2238,6 +2238,53 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批JJ:二十八轮审计修复·记录链全校验+异常分类统一+识别
+  四态文案(2026-12-05,二十八轮=批II 复核通过(SWX-AUDIT-01 部分/
+  取消注册器/CancellationSignal/有界接管认可)+新 2 P3:SWX-AUDIT-01
+  首前缀预检可伪造(伪造 4B 合法域即进 1GiB 复制)+LangPacks 异常
+  分类不一致(批HH/批II 的 Throwable 全传播把确定性格式拒也当瞬
+  态,一个损坏包炸掉整个注册表);审计同时给出文件识别三级验证框
+  架与 UI 四态文案建议,用户明确要求完整落地)**:
+  **JJ-1 LangPacks 异常分类统一(P3 主修)**:JNI 错误语义天然两类
+  ——throw_swx 抛 IllegalStateException("SWX_E_")=确定性格式拒;
+  JNI 分配失败挂 OutOfMemoryError=瞬态——Java 异常体系 Error vs
+  Exception 分流零歧义:load() 三处(packLoad/packName/packDensity)
+  `t is Error`→瞬态传播(recyclePartial+packFree 后 rethrow,批HH/
+  批II 瞬态语义保留),其余→**确定性格式拒跳过该包其余照常收录**
+  (审计推演场景闭合:损坏导入包不再令 load() 抛异常→整个注册表
+  含内置包建立失败→ensure() 重试永远失败);importLocked 三处同
+  款(Error 传播,其余转 BadFormat 返回值——导入验证语义)。勘误
+  入册:批EE"getOrDefault(0)=格式门拒"注释本就错位,packLoad 的
+  0 返回实为 GetByteArrayElements 失败(OOM),格式拒一直走异常。
+  **JJ-2 预检升级全记录链校验(SWX-AUDIT-01 闭合,审计三级验证
+  第一级完整化)**:批II 首前缀预检只查第一条——伪造 4B 合法域
+  即进 1GiB 复制(所有者终裁维持上限);批JJ 复制循环内嵌两态状态
+  机("帧体剩余计数"整块消费+"长度前缀收集"逐字节 4B),每条
+  记录前缀验合法域 66≤len≤8MiB+82,非法即 SWX_E_MAGIC 中止;
+  EOF 停在帧体/前缀中途=截断容器拒——伪造文件须构造**整条合法长
+  度链**(每帧边界再伪造一次前缀)才能骗过复制阶段;快路径整块
+  消费零额外 IO,跨界才逐字节(64KB 块最多 6 次状态迭代);真
+  实性责任仍在后两级(BLAKE2 摘要+解掩 AEAD 认证+容器合约),
+  预检不承担真实性(审计原话落地)。测试:ImportCoordTest 新增
+  3 用例(合法双记录链过+第二前缀非法拒+帧体中途 EOF 截断拒),
+  零返回防御用例数据修为完整链(4+70,额外字节会被截断检查
+  拒——批II 遗留数据勘误),**70/70**。**JJ-4 识别四态文案(审计
+  五节落地,UI 本轮而非挂账)**:①"不是有效的火漆文件"(err_
+  not_swx,结构预检失败)已有;②新增 err_no_session="这像是火漆
+  加密文件,但当前没有能解开它的会话"——结构过了但首帧解密失败
+  (peekSwxMeta 阶段 SWX_E_FORMAT,用户没有与发送方配对的会话,
+  解掩后 magic 是垃圾),SAF 链与 ACTION_VIEW 注入链两处 catch 增
+  when 分流,**"收到真火漆但没建会话"不再误报"读取失败"**;
+  ③认证失败/内容损坏(E_CRYPTO/E_REPLAY)走既有 stableError 映射;
+  ④完整性通过=成功路径无需文案。**JJ-3 挂账(无代码)**:1GiB 上
+  限维持(所有者终裁 53d892b patch 0127,伪造合法链仍可耗 1GiB
+  缓存/IO=裁决接受的残余);read() 阻塞不被 close() 解除的 Java
+  语义保守论(审计未真机实证,Android fd 语义下 close 通常解除阻
+  塞 read)挂真机回归清单(恶意 Provider Pipe 阻塞+取消恢复+锁
+  释放+下次导入成功);read 阶段时间/速率限制与 ACTION_VIEW/
+  SAF 差异化资源策略留 1.1.2 评估。**验证与交付**:host ctest
+  10/10(C 侧零改动回归)+gradle 全链绿(assembleDebug+JVM 70/
+  70);patch 0133+git archive zip。
 * **1.1.1 批II:真机文件识别回归+二十七轮审计修复·容器结构预检
   +注册表异常收尾(2026-12-05,真机 bug 用户直报"加密后的文件被识
   别不是火漆文件(无论手动解密还是其他应用打开)"+二十七轮审计
