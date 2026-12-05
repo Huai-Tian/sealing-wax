@@ -2238,6 +2238,37 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批PP:三十一轮发布前审计修复·调度公平性+历史规范化测试
+  (2026-12-05,三十一轮=有条件通过(密码学核心零新发现,NN/OO 设计
+  认可"真正遵循了分层原则"),3 项:SWX-NEW-01 P2 历史填充连续占用
+  会话调度器/SWX-NEW-02 P2 Kotlin 历史规范化无回归测试/SWX-NEW-03
+  P3 发送端回退语义)**:
+  **PP-1 SWX-NEW-01 填充让位(P2 主修)**:审计判断属实——填充循环
+  全同步调用(decryptHistoryEntry+JNI 零挂起点),limitedParallelism
+  (1) 上连续占用调度器直到解完:期间发送消息/exitConversation 同队
+  列全堵队尾,epoch 双查拦不住"退出自己被堵着"。修=每条历史处理
+  完 yield()——排队的发送/退出/切换插队执行,yield 回来后批前
+  epoch 检查照常作废退出;不引入并行解密(语言包/活会话句柄单线程
+  纪律保留,审计同款告诫)。**PP-2 SWX-NEW-02 测试分层落地(如实
+  边界)**:Kotlin 编排层(epoch/倒序/pendingPieces)纯 JVM 测不了
+  (WaxNative external 无 mock 基建,现有 70 测试皆纯 JVM 域)——
+  native 等价链路入 JniSmoke(桌面 JVM+真 native 桥,PowerShell 复
+  刻 run.sh 命令序列本机跑通,g++/JDK 均在):**新增历史规范化用
+  例组**——A 接收侧副本零语言包解 b64 历史形态(=删包后历史可解,
+  批OO 核心语义)/B 发送方向 flipStateRole 翻转副本解自己历史/C 倒
+  序填充**共享副本先解最新必 REPLAY(批NN 勘误根因的 native 实证)
+  vs 独立副本无串扰(修复语义)**/D 多片 wire b64 在独立副本按存储
+  序重组完整——四组断言全过(JNI SMOKE: ALL PASSED);Kotlin 编排
+  场景(填充期间退出不再写入等)挂真机/instrumented 清单,不假装
+  覆盖。实施教训入册:JniSmoke 本机可跑(g++ WinLibs+JDK 25 在,
+  run.sh 的 sh 依赖可用 PowerShell 等价命令序列绕过);b64 helper
+  禁经 String 中转(二进制字节 UTF-8 双转换坏字节)。**PP-3 SWX-
+  NEW-03 发送端回退(P3,零代码)**:台账记录已接受取舍——正常路
+  径语言包解耦,异常回退路径(伪装片解码意外失败)不保证解耦:
+  发送成功优先于存储形态归一(审计原话"不能因为本地历史规范化失败
+  就反过来宣告发送失败")。**验证与交付**:host ctest 10/10+JNI
+  SMOKE ALL PASSED(含新用例组)+gradle 全链绿(JVM 70/70);patch
+  0140+git archive zip。
 * **1.1.1 批NN勘误:倒序填充的 REPLAY 回归修复(2026-12-05,真机实
   测"除了最新对话,历史都显示已经收过了")**:批NN 倒序填充引入回归
   ——共享 scratch 副本的 hwm 从 0 起步逐帧推进为正序设计,倒序下

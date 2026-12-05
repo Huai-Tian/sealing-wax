@@ -485,6 +485,14 @@ object SessionManager {
                     if (m != null) {
                         messages.add(0, m)
                     }
+                    /* 每条让位(批PP 三十一轮 SWX-NEW-01):填充循环全同步
+                     * 调用,limitedParallelism(1) 上连续占用调度器直到解完
+                     * ——期间发送消息/exitConversation 同队列全被堵在队尾,
+                     * epoch 双查也拦不住"退出自己被堵着"的尴尬;yield 令
+                     * 排队任务(发送/退出/切换)插队执行,yield 回来后批前
+                     * epoch 检查照常作废退出。不引入并行解密:语言包/活会话
+                     * 句柄的单线程纪律保留(审计同款告诫) */
+                    kotlinx.coroutines.yield()
                 }
             } catch (_: Throwable) {
                 /* 批内窗口兜底:解密进行中会话被释放(scratch 重建的

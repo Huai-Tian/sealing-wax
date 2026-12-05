@@ -568,6 +568,89 @@ public class JniSmoke {
                 check(java.util.Arrays.equals(WaxNative.openText(sb2, b64s), "b64 side".getBytes("UTF-8")),
                       "disguise: base64 path intact");
 
+                /* ---- 批PP(三十一轮 SWX-NEW-02): 历史规范化 native 等价链路 ----
+                 * OO 的 Kotlin 编排层无法纯 JVM 测试(WaxNative external 无 mock
+                 * 基建),此处验证 native 等价链:伪装片 → disguiseFrame 还原
+                 * wire → base64 规范形态(=批OO 历史存储形态)→ 副本会话
+                 * openText 解密——全程零语言包参与,即"删包后历史可解";
+                 * 发送方向用 flipStateRole 翻转副本;倒序填充下共享副本
+                 * REPLAY(批NN 勘误根因实证)vs 独立副本无串扰(修复语义);
+                 * 多片乱序收完后历史形态在独立副本完整重组 */
+                java.util.function.Function<byte[], String> b64e =
+                        java.util.Base64.getEncoder()::encodeToString;
+                {
+                    byte[] blobSb = WaxNative.exportState(sb2);
+                    byte[] blobSa = WaxNative.exportState(sa2);
+
+                    /* A+B. 单片历史:接收侧副本(镜像角色)与发送侧翻转副本
+                     * 都能零语言包解开 wire 的 base64 形态 */
+                    String[] h1 = WaxNative.sealTextDisguised(sa2,
+                            "hist one".getBytes("UTF-8"), pk, 0, 0);
+                    check(h1 != null && h1.length == 1, "hist: one piece");
+                    String hb = b64e.apply(WaxNative.disguiseFrame(pk, h1[0]));
+                    long hPeer = WaxNative.importState(blobSb, 1, 0);
+                    check(java.util.Arrays.equals(WaxNative.openText(hPeer, hb),
+                            "hist one".getBytes("UTF-8")),
+                          "hist: peer copy decrypts b64 without pack");
+                    byte[] flipped2 = WaxNative.flipStateRole(blobSa);
+                    long hOwn = WaxNative.importState(flipped2, 1, 0);
+                    check(java.util.Arrays.equals(WaxNative.openText(hOwn, hb),
+                            "hist one".getBytes("UTF-8")),
+                          "hist: flipped own copy decrypts own frame");
+
+                    /* C. 倒序填充:共享副本先解最新(counter 顶高 hwm),
+                     * 更早的片必 REPLAY——批NN 勘误根因的 native 实证;
+                     * 独立副本(每条一次 importState)倒序任意序无串扰 */
+                    String[] hp1 = WaxNative.sealTextDisguised(sa2,
+                            "c1".getBytes("UTF-8"), pk, 0, 0);
+                    String[] hp2 = WaxNative.sealTextDisguised(sa2,
+                            "c2".getBytes("UTF-8"), pk, 0, 0);
+                    String[] hp3 = WaxNative.sealTextDisguised(sa2,
+                            "c3".getBytes("UTF-8"), pk, 0, 0);
+                    String bC1 = b64e.apply(WaxNative.disguiseFrame(pk, hp1[0]));
+                    String bC3 = b64e.apply(WaxNative.disguiseFrame(pk, hp3[0]));
+                    long shared = WaxNative.importState(blobSb, 1, 0);
+                    check(java.util.Arrays.equals(WaxNative.openText(shared, bC3),
+                            "c3".getBytes("UTF-8")),
+                          "hist: shared copy opens newest first");
+                    try {
+                        WaxNative.openText(shared, bC1);
+                        check(false, "hist: shared copy older must REPLAY");
+                    } catch (IllegalStateException e) {
+                        check("SWX_E_REPLAY".equals(e.getMessage()),
+                              "hist: shared replay code " + e.getMessage());
+                    }
+                    long solo = WaxNative.importState(blobSb, 1, 0);
+                    check(java.util.Arrays.equals(WaxNative.openText(solo, bC1),
+                            "c1".getBytes("UTF-8")),
+                          "hist: solo copy decrypts older entry (NN fix)");
+
+                    /* D. 多片历史形态:dp 各片还原 wire b64,独立副本上
+                     * 按存储序正序喂入(历史重演的真实语义——乱序接收
+                     * 由活会话的 oo 段已覆盖),最后一片解出完整明文 */
+                    long multi = WaxNative.importState(blobSb, 1, 0);
+                    byte[] accH = new byte[msg2.length];
+                    int gotH = 0;
+                    for (String piece : dp) {
+                        String pieceB = b64e.apply(WaxNative.disguiseFrame(pk, piece));
+                        byte[] chunk = WaxNative.openText(multi, pieceB);
+                        if (chunk != null) {
+                            System.arraycopy(chunk, 0, accH, gotH, chunk.length);
+                            gotH += chunk.length;
+                        }
+                    }
+                    check(gotH == msg2.length &&
+                          java.util.Arrays.equals(accH, msg2),
+                          "hist: multi-piece b64 rebuild " +
+                          gotH + "/" + msg2.length);
+
+                    WaxNative.freeSession(hPeer);
+                    WaxNative.freeSession(hOwn);
+                    WaxNative.freeSession(shared);
+                    WaxNative.freeSession(solo);
+                    WaxNative.freeSession(multi);
+                }
+
                 WaxNative.freeSession(sa2);
                 WaxNative.freeSession(sb2);
             }
