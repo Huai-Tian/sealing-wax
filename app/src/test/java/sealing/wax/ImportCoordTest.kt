@@ -961,11 +961,11 @@ class ImportCoordTest {
      *  断言 read 调用只发生头部轮次,1MiB 流零搬运)+文件清理零
      *  残留 */
     @Test
-    fun magicMismatchAbortsBeforeCopy() = runBlocking {
+    fun containerProbeMismatchAbortsBeforeCopy() = runBlocking {
         val d = dir()
         val reads = java.util.concurrent.atomic.AtomicInteger(0)
         val stream = object : InputStream() {
-            private val data = ByteArray(1 shl 20)    /* 1MiB 供复制 */
+            private val data = ByteArray(1 shl 20)    /* 1MiB 全零供复制 */
             private var pos = 0
             override fun read(): Int {
                 reads.incrementAndGet()
@@ -976,14 +976,14 @@ class ImportCoordTest {
         try {
             val f = ImportCoord.copyIn(
                 open = { stream }, tmpDir = d,
-                expectMagic = "SWX1".toByteArray(),
+                expectSwx = true,
             )
             ImportCoord.claim(f)
         } catch (e: IllegalStateException) {
             /* error("SWX_E_MAGIC") */
             thrown = e.message == "SWX_E_MAGIC"
         }
-        assertTrue("魔数不符必须以 SWX_E_MAGIC 拒绝", thrown)
+        assertTrue("长度域非法必须以 SWX_E_MAGIC 拒绝", thrown)
         assertTrue(
             "只读头部轮次(4 次),1MiB 不被搬运",
             reads.get() <= 4,
@@ -992,22 +992,49 @@ class ImportCoordTest {
         Unit
     }
 
-    /** 魔数相符正常复制(批DD SWX-AUDIT-01):头部照写入暂存,
-     *  快照内容=魔数+数据完整 */
+    /** 容器结构预检合法通过+头部照写入(批II,批DD 魔数前置勘误):
+     *  真实 .swx 布局 [frame_len 4B BE][帧]——首 4B 是长度前缀,
+     *  帧内 magic 在传输掩码区不可预检(真机 bug 根因);合法长度域
+     *  66 ≤ len ≤ 8MiB+82 过预检,快照内容=前缀+帧完整 */
     @Test
-    fun magicMatchWritesHeaderIntoSnapshot() = runBlocking {
+    fun containerProbePassesRealLayout() = runBlocking {
         val d = dir()
-        val body = "SWX1".toByteArray() + "payload".toByteArray()
+        val frame = ByteArray(66) { ((it * 7 + 3) and 0xFF).toByte() }
+        val prefix = byteArrayOf(
+            0, 0, 0, 66,   /* len=66 BE,恰下界 */
+        )
+        val body = prefix + frame
         val f = ImportCoord.copyIn(
             open = { TrackedStream(body) }, tmpDir = d,
-            expectMagic = "SWX1".toByteArray(),
+            expectSwx = true,
         )
         ImportCoord.claim(f)
         assertTrue(
-            "头部照写入,快照内容完整",
+            "长度前缀照写入,快照内容完整",
             f.readBytes().contentEquals(body),
         )
         f.delete()
+        Unit
+    }
+
+    /** 长度域下界排斥(批II):len=65 < 66 下界即拒——wire-spec §8
+     *  记录长度合法域是预检的唯一无密钥判据 */
+    @Test
+    fun containerProbeRejectsBelowLowerBound() = runBlocking {
+        val d = dir()
+        val body = byteArrayOf(0, 0, 0, 65) + ByteArray(65)
+        var thrown = false
+        try {
+            val f = ImportCoord.copyIn(
+                open = { TrackedStream(body) }, tmpDir = d,
+                expectSwx = true,
+            )
+            ImportCoord.claim(f)
+        } catch (e: IllegalStateException) {
+            thrown = e.message == "SWX_E_MAGIC"
+        }
+        assertTrue("len=65 必须以 SWX_E_MAGIC 拒绝", thrown)
+        assertEquals("坏文件零残留", 0, d.listFiles()!!.size)
         Unit
     }
 
@@ -1039,14 +1066,15 @@ class ImportCoordTest {
         Unit
     }
 
-    /** 魔数预读的零返回防御(批EE 二十三轮 P4):契约外 provider 的
+    /** 预读的零返回防御(批EE 二十三轮 P4):契约外 provider 的
      *  read(b,off,len) 反复返 0 时退回单字节读,预读不空转;注意
      *  InputStream 默认重载会把单参 read() 的 0 当 NUL 字节照存,
-     *  故契约外零返回必须由带参重载直接产生(此即被测路径) */
+     *  故契约外零返回必须由带参重载直接产生(此即被测路径);
+     *  批II:数据前 4B 构造成合法长度域(len=70),预检通过 */
     @Test
     fun magicPrereadZeroReturnFallback() = runBlocking {
         val d = dir()
-        val data = "SWX1ok".toByteArray()
+        val data = byteArrayOf(0, 0, 0, 70) + ByteArray(66) + "ok".toByteArray()
         var pos = 0
         var zeroOnce = false
         val naughty = object : InputStream() {
@@ -1067,7 +1095,7 @@ class ImportCoordTest {
         }
         val f = ImportCoord.copyIn(
             open = { naughty }, tmpDir = d,
-            expectMagic = "SWX1".toByteArray(),
+            expectSwx = true,
         )
         ImportCoord.claim(f)
         assertTrue(

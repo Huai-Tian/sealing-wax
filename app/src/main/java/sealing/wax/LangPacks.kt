@@ -146,7 +146,18 @@ object LangPacks {
              *  的包不释放会常驻 native 内存(当前仅内置包+导入通道未开
              *  放,非现实可利用面;导入开放后尤需)。句柄所有权纪律:
              *  收录才转移,拒收一律回收 */
-            val id = runCatching { WaxNative.packName(handle) }.getOrNull()
+            val id = try {
+                /* 批II(二十七轮 NEW-01):JNI NewStringUTF 分配失败(OOM)
+                 * 等瞬态异常传播——旧 runCatching 吞并把瞬态当"格式无
+                 * 效跳过",load() 返回缺包列表替换有效注册表;当前句柄
+                 * +已建 out 全回收后 rethrow;返回值失败(null/blank)
+                 * 仍是确定性格式跳过,两类天然分流 */
+                WaxNative.packName(handle)
+            } catch (t: Throwable) {
+                runCatching { WaxNative.packFree(handle) }
+                recyclePartial()
+                throw t
+            }
             if (id == null || id.isBlank()) {
                 WaxNative.packFree(handle)
                 continue
@@ -167,7 +178,15 @@ object LangPacks {
             /* v3 密度毫位对(批A'):收录即缓存 H(bit/字,ptCap 预算用);
              * 读不出的包(理论上加载期值域校验后不可能)拒收,保持
              * 注册表内全部可预算 */
-            val dens = runCatching { WaxNative.packDensity(handle) }.getOrNull()
+            val dens = try {
+                /* 同 packName(批II 二十七轮 NEW-01):JNI NewLongArray
+                 * 分配失败瞬态传播,回收句柄后 rethrow */
+                WaxNative.packDensity(handle)
+            } catch (t: Throwable) {
+                runCatching { WaxNative.packFree(handle) }
+                recyclePartial()
+                throw t
+            }
             if (dens == null || dens.size < 2 || dens[0] <= 0) {
                 WaxNative.packFree(handle)
                 continue
@@ -183,15 +202,25 @@ object LangPacks {
     /* filesDir/packs 枚举(批I-3,审计三轮 P3:只认 .bin 普通文件+
      * 名字排序稳定化——旧枚举任意文件/顺序不定,损坏残留与无关文件
      * 挤占配额令有效包被跳过;排序另令 Full/预算判定确定可复现)。
-     * 批HH-3(二十六轮 NEW-02)三分:目录不存在=从未导入,正常空;
-     * 目录存在但 listFiles()==null = 瞬态 IO/权限故障,**传播**——
-     * 旧 ?: emptyList() 把枚举失败当空目录,load() 仍"成功"返回缺
-     * 导入包列表,reload() 用它替换有效注册表(审计场景:重载期暂时
-     * 性存储故障令原有导入包静默消失)。 */
+     * 批HH-3(二十六轮 NEW-02)+批II(二十七轮 NEW-01)四分:目录不存
+     * 在=从未导入,正常空;路径被普通文件占位=异常态,**抛 IOException**
+     * (旧三分并进"不存在"当空列表,审计场景:reload 令原有导入包静默
+     * 消失);目录存在但 listFiles()==null = 瞬态 IO/权限故障,**传播**
+     * ——旧 ?: emptyList() 把枚举失败当空目录,load() 仍"成功"返回缺
+     * 导入包列表,reload() 用它替换有效注册表。异常路径统一走
+     * ensure 保 null 重试/reload 保旧列表。 */
     private fun FileDirPacks(context: Context): List<String> {
         val dir = java.io.File(context.filesDir, "packs")
-        if (!dir.isDirectory) {
+        if (!dir.exists()) {
             return emptyList()   /* 未导入过=目录不存在,正常态 */
+        }
+        if (!dir.isDirectory) {
+            /* 批II(二十七轮 NEW-01):路径被普通文件占位=异常态——旧
+             * 三分把它并进"不存在"当空列表,load() 返回缺导入包的
+             * "成功"列表,reload() 照样替换有效注册表(审计场景:
+             * 原有导入包静默消失);响亮传播,与枚举失败同走
+             * ensure 保 null 重试/reload 保旧列表 */
+            throw java.io.IOException("packs 路径不是目录")
         }
         val names = dir.listFiles { f -> f.isFile && f.name.endsWith(".bin") }
             ?: throw java.io.IOException("packs 目录存在但不可枚举")
@@ -261,9 +290,13 @@ object LangPacks {
          *  三分)——旧 ?: emptyList() 把 IO 故障当"无历史文件",
          *  数量/预算门在故障下误放行 */
         val dir = java.io.File(context.filesDir, "packs")
+        /* 批II(二十七轮 NEW-01)四分(同 FileDirPacks):普通文件占位
+         * 路径=异常态抛——旧当空列表,数量/预算门在占位下误放行 */
         val existing =
-            if (!dir.isDirectory) emptyList()   /* 未导入过=正常空 */
-            else dir.listFiles { f -> f.isFile && f.name.endsWith(".bin") }
+            if (!dir.exists()) emptyList()   /* 未导入过=正常空 */
+            else if (!dir.isDirectory) {
+                throw java.io.IOException("packs 路径不是目录")
+            } else dir.listFiles { f -> f.isFile && f.name.endsWith(".bin") }
                 ?.sortedBy { it.name }
                 ?: throw java.io.IOException("packs 目录存在但不可枚举")
         if (existing.size >= MAX_IMPORTED_PACKS) {

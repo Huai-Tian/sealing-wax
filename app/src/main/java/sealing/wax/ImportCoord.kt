@@ -265,12 +265,17 @@ object ImportCoord {
         maxBytes: Long = IMPORT_MAX_BYTES,
         tag: String? = null,
         takeoverTimeoutMs: Long = TAKEOVER_TIMEOUT_MS,
-        /* 魔数前置(批DD SWX-AUDIT-01):非 null 时复制循环开始前
-         *  先读满该长度比对——不符即抛普通异常(半成品照删),已读
-         *  头部照样写入暂存;非火漆文件不再复制整文件后才被拒,
-         *  导出组件的"任意大文件都复制"资源面收窄为"须构造合法
-         *  头部";两条链(ACTION_VIEW/SAF)同一保护 */
-        expectMagic: ByteArray? = null,
+        /* .swx 容器结构预检(批II 真机回归修复,批DD 魔数前置勘误):
+         * .swx = [frame_len 4B BE][帧] 记录序列(wire-spec §8)——文件
+         * 头 4 字节是长度前缀;帧内 magic "SWX1" 在传输掩码区(HKDF
+         * (session_key,"mask"||nonce) XOR,识别端无会话密钥不可解)。
+         * 旧 expectMagic="SWX1" 比对磁盘头 4 字节自引入即必然失败
+         * (批DD 引入起无真机回归覆盖,真机"手动解密/其他应用打开"
+         * 全链 SWX_E_MAGIC)。无密钥可验的结构特征=首记录长度合法
+         * 域 66 ≤ len ≤ 8MiB+82(§8 记录长度合法域):真容器恒过;
+         * 随机文件 ~0.2% 穿透,穿透者由后续 hash/容器合约照常拒;
+         * 批DD 资源面语义保留(须构造合法长度域才骗得过预检) */
+        expectSwx: Boolean = false,
     ): File {
         /* 调用方协程 Job(必须在 withContext 外捕获,批Y 深坑:
          *  withContext 内 currentCoroutineContext()[Job] 是它创建
@@ -379,8 +384,14 @@ object ImportCoord {
                          *  字节照常写入暂存,后续数据同循环复制;
                          *  零返回防御同复制循环(批EE 二十三轮 P4:
                          *  契约外 provider 反复返 0 令预读空转) */
-                        if (expectMagic != null) {
-                            val head = ByteArray(expectMagic.size)
+                        if (expectSwx) {
+                            /* 容器结构预检(批II):读满 4B 长度前缀验合法域
+                             * (66 ≤ len ≤ 8MiB+82,wire-spec §8)——短于
+                             * 4B=容器缺失,普通异常;已读字节照常写入暂存,
+                             * 后续数据同循环复制;零返回防御同复制循环
+                             * (批EE 二十三轮 P4:契约外 provider 反复返 0
+                             * 令预读空转) */
+                            val head = ByteArray(4)
                             var got = 0
                             while (got < head.size) {
                                 currentCoroutineContext().ensureActive()
@@ -395,8 +406,12 @@ object ImportCoord {
                                 }
                                 got += n
                             }
+                            val lenBE = ((head[0].toInt() and 0xFF) shl 24) or
+                                ((head[1].toInt() and 0xFF) shl 16) or
+                                ((head[2].toInt() and 0xFF) shl 8) or
+                                (head[3].toInt() and 0xFF)
                             if (got != head.size ||
-                                !head.contentEquals(expectMagic)
+                                lenBE !in 66..((8L shl 20) + 82)
                             ) {
                                 error("SWX_E_MAGIC")
                             }

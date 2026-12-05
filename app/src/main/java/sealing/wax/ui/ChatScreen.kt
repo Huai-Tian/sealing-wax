@@ -469,9 +469,10 @@ fun ChatScreen(
                     tmpDir = context.cacheDir,
                     /* 链身份(批Y SWX-19):SAF 链,页面销毁只终结本链 */
                     tag = ImportCoord.CHAIN_SAF,
-                    /* 魔数前置(批DD SWX-AUDIT-01):复制开始前即验
-                     *  SWX1——SAF 链同享"非火漆文件不整文件复制" */
-                    expectMagic = "SWX1".toByteArray(),
+                    /* 容器结构预检(批II,批DD 魔数前置勘误):SAF 链同享
+                     *  "非火漆文件不整文件复制"——.swx 头 4B 是长度前
+                     *  线,帧内 magic 传输掩码不可解(见 ImportCoord) */
+                    expectSwx = true,
                 )
                 ImportCoord.claim(s)
                 snap = s

@@ -2238,6 +2238,43 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批II:真机文件识别回归+二十七轮审计修复·容器结构预检
+  +注册表异常收尾(2026-12-05,真机 bug 用户直报"加密后的文件被识
+  别不是火漆文件(无论手动解密还是其他应用打开)"+二十七轮审计
+  NEW-01 P3 注册表异常恢复;SWX1 魔数处置=所有者裁决"保持 SWX1"
+  ——真机 bug 与魔数值无关)**:
+  **II-1 .swx 容器结构预检(真机 bug 主修)**:根因三层错位——批DD
+  (二十二轮 SWX-AUDIT-01"魔数前置")给 ACTION_VIEW 与 SAF 两条导入
+  链加 expectMagic="SWX1" 比对磁盘头 4 字节;实际 .swx=[frame_len
+  4B BE][帧] 记录序列(wire-spec §8)头 4 字节是长度前缀;帧内
+  magic 在传输掩码区(HKDF(session_key,"mask"||nonce) XOR,识别
+  端无会话密钥不可解)——**预检自引入即必然失败**,批DD 起 host/
+  JVM 测试自造"SWX1"开头流测机制本身与真实容器格式脱节漏网至
+  今,真机全链暴露。修=预检改无密钥可验的结构特征:首记录长度合
+  法域 66≤len≤8MiB+82(§8 记录长度合法域)——expectMagic 参数改
+  expectSwx: Boolean,MainActivity/ChatScreen 两调用点同步;真容器
+  恒过,随机文件 ~0.2% 穿透(由后续 hash/容器合约照拒),批DD
+  "非火漆不整文件复制"资源面语义保留;测试同步:ImportCoordTest
+  三用例改写(全零流拒+真实 [len][帧] 布局过+零返回防御合法域数
+  据)+新增 len=65 下界拒用例,**67/67**。**II-2 二十七轮 NEW-01
+  (P3)注册表异常收尾**:①FileDirPacks 四分——!exists()=正常空/
+  普通文件占位(!isDirectory)=抛 IOException(旧三分并进"不存在"
+  当空列表,审计场景:reload 令原有导入包静默消失)/枚举失败=抛
+  (批HH 已有);importLocked 的 existing 同款四分;②load() 收录
+  循环 packName/packDensity 的 runCatching 吞 Throwable(含 JNI
+  NewStringUTF/NewLongArray 分配失败 OOM)改 try/catch 传播——
+  当前句柄 packFree+recyclePartial() 后 rethrow,**返回值失败
+  (null/blank/密度缺)=确定性格式跳过,异常=瞬态传播,两类天然
+  分流**(审计原话"只有完整加载成功的语言包列表,才能替换原有注
+  册表")。**II-3 审计改进项挂账(无代码,台账记录)**:①工作量
+  计数是经验校准模型非严格 CPU 指令预算(审计自构 evilroute 实测
+  0.398s 触顶认可,memcmp/归并成本未逐条计数);②dsg_tokenize
+  未纳入独立预算(审计实测 en 100k=0.083s/ru 100k=0.154s/ru
+  ~1MiB=0.828s,亚秒无现实风险,1.1.2 评估);③2s deadline 无法
+  中断同步 JNI 调用(单次耗时责任已由批HH Native 12M 预算兜底);
+  ④fuzz 完整轮与真机矩阵留审计方。**验证与交付**:host ctest
+  10/10(C 侧零改动回归)+gradle 全链绿(assembleDebug+JVM 67/
+  67);patch 0132+git archive zip。
 * **1.1.1 批HH:二十六轮审计修复·工作量计量+点洞消重+目录枚举三分
   (2026-12-04,二十六轮=批GG 全部确认(双槽/预算/三分复测通过)+新
   3 项:NEW-01 上下文预算计量缺口 P2 审计 mhole 实测 12.006s/NEW-02

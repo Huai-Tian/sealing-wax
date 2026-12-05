@@ -245,12 +245,12 @@ class MainActivity : ComponentActivity() {
                     /* 链身份(批Y SWX-19):ACTION_VIEW 链,SAF 页面
                      *  销毁的 supersedeTag 不误伤本链导入 */
                     tag = ImportCoord.CHAIN_ACTION_VIEW,
-                    /* 魔数前置(批DD SWX-AUDIT-01):复制开始前即验
-                     *  SWX1——非火漆文件不再复制整文件后才被拒,导出
-                     *  组件的"任意大文件都复制"资源面收窄;此前预检
-                     *  段(复制完成后再读快照头)删除,失败统一走
-                     *  catch 的 err_not_swx 分支 */
-                    expectMagic = "SWX1".toByteArray(),
+                    /* 容器结构预检(批II,批DD 魔数前置勘误):复制开始前
+                     *  即验首记录长度合法域——.swx 头 4B 是长度前缀,
+                     *  帧内 magic 在传输掩码区不可解(详见 ImportCoord
+                     *  copyIn 注释);非火漆文件不再复制整文件后才被拒,
+                     *  导出组件的"任意大文件都复制"资源面收窄 */
+                    expectSwx = true,
                 )
                 /* 所有权移交本任务局部(SWX-09):copyIn 返回即赋值,
                  *  同步代码无挂起点,取消只可能发生在 copyIn 内部
