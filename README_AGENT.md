@@ -2238,6 +2238,14 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批PP 补充:OpenSubtitles 语料署名条目(2026-12-05,用户
+  指示"补上 en/ru/ja/ko 语言包的署名条目")**:开放源代码页原 7 条
+  只覆盖 zh(LCCC)——en/ru(内置随 APK 分发)与 ja/ko(官方导入包)
+  的语料派生统计署名缺失;补第 8 条"en/ru/ja/ko 语言包(OpenSub
+  titles 派生统计)/研究用途语料,署名引用:Tiedemann 2012(OPUS)"
+  ——wire-spec attribution 语义的界面落地,与 LCCC 条目同口径,
+  zh/en 双语资源。验证:gradle 全链绿(assembleDebug+JVM 70/70);
+  patch 0141+git archive zip。
 * **1.1.1 批PP:三十一轮发布前审计修复·调度公平性+历史规范化测试
   (2026-12-05,三十一轮=有条件通过(密码学核心零新发现,NN/OO 设计
   认可"真正遵循了分层原则"),3 项:SWX-NEW-01 P2 历史填充连续占用

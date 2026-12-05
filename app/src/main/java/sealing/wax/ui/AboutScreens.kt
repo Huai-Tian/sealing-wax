@@ -195,6 +195,10 @@ fun OpenSourceScreen(onBack: () -> Unit) {
             Component(R.string.oss_c5, R.string.oss_lic_apache)
             Component(R.string.oss_c6, R.string.oss_lic_apache)
             Component(R.string.oss_c7, R.string.oss_lic_lccc)
+            /* 批PP 补充:OpenSubtitles 语料署名——内置 en/ru 随 APK
+             * 分发+官方导入包 ja/ko,语料派生统计的署名义务与 LCCC
+             * 同口径(wire-spec attribution 语义的界面落地) */
+            Component(R.string.oss_c8, R.string.oss_lic_opus)
         }
     }
 }

@@ -195,9 +195,13 @@
     <string name="oss_c5">Tink(信封加密)</string>
     <string name="oss_c6">ZXing core(二维码)</string>
     <string name="oss_c7">zh-simplified 语言包(LCCC 派生统计,NLPCC2020)</string>
+    <!-- 批PP 补充:OpenSubtitles 语料署名(内置 en/ru 随 APK 分发+官方导入包
+         ja/ko,语料派生统计的署名义务与 LCCC 条目同口径) -->
+    <string name="oss_c8">en/ru/ja/ko 语言包(OpenSubtitles 派生统计)</string>
     <string name="oss_lic_agpl">AGPL-3.0-only(无商业例外)</string>
     <string name="oss_lic_isc">ISC</string>
     <string name="oss_lic_spake2">ISC / Apache-2.0 / MIT / 公共领域(按文件)</string>
     <string name="oss_lic_apache">Apache-2.0</string>
     <string name="oss_lic_lccc">研究用途语料,署名引用:wang2020chinese</string>
+    <string name="oss_lic_opus">研究用途语料,署名引用:Tiedemann 2012(OPUS)</string>
 </resources>
