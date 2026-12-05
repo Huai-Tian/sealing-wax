@@ -13,6 +13,7 @@ package sealing.wax
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import sealing.wax.bridge.WaxNative
 import sealing.wax.store.DIR_RECEIVED
 import sealing.wax.store.DIR_SENT
@@ -453,13 +454,50 @@ object SessionManager {
         Persistence.writeCounters(context, id, next, c[1])
         prepaidEnd = next
         messages.clear()
-        /* merged transcript: decrypted text history + file entries rendered
-         * from the ledger (§7), chronological; stable sort keeps the stored
-         * order for equal timestamps */
-        (s.history.mapNotNull { decryptHistoryEntry(it) } + s.ledger.map { fileUi(it) })
-            .sortedBy { it.ts }
-            .forEach { messages.add(it) }
-        resetHistoryScratch()    /* scratch pair only lives for the entry decrypt */
+        /* 历史后台化(批NN 真机反馈 2026-12-05,低端机日语长会话进入卡
+         *  2s):旧实现在打开路径同步解密整段历史(每条 openToken 含伪
+         *  装解码,日语包 H=1.9 bit/字外衣长+低端机算术解码慢)——打开
+         *  即进的代价是历史异步浮现;所有者裁决倒序分批(不做滚动懒加
+         *  载:快速翻历史时滚动触发解密=卡顿,用户体验差)。
+         *  顺序先按 ts 排(纯内存零解密)→倒序逐条解密逐条插列表头:
+         *  打开后第一个气泡即最近消息(进会话通常为看最新),更远历史
+         *  从下往上逐条浮现;ledger 文件气泡与文本历史合并排序后同批
+         *  处理。代检查 epoch:填充协程每批校验仍是同一会话且期间未
+         *  重开——中途切会话/重开不把旧会话解出的历史串进新会话
+         *  (批MM 自我取消教训的镜像防线);重开时 openSavedTail 再次
+         *  进入先 ++epoch,旧协程的批次全部作废 */
+        historyEpoch++
+        val epoch = historyEpoch
+        val entries = (s.history.map { it to null } +
+                s.ledger.map { null to it })
+            .sortedBy { (h, l) -> h?.ts ?: l!!.ts }
+        sessionScope.launch {
+            try {
+                for (i in entries.indices.reversed()) {
+                    /* 批前检查(先检查再解密):中途切会话/退出后旧协程
+                     * 不再触碰解密路径(scratch 已被释放,解密会炸) */
+                    if (epoch != historyEpoch) return@launch
+                    val (h, l) = entries[i]
+                    val m = l?.let { fileUi(it) } ?: h?.let { decryptHistoryEntry(it) }
+                    /* add 前再查(批内窗口防串台):解密跑的时候会话被
+                     * 释放,messages 已清空——旧会话气泡不得加进去 */
+                    if (epoch != historyEpoch) return@launch
+                    if (m != null) {
+                        messages.add(0, m)
+                    }
+                }
+                /* 仅正常完成且 epoch 仍匹配时收 scratch(作废路径不动
+                 * ——新会话的填充协程可能正用新 scratch,reset 会误杀) */
+                if (epoch == historyEpoch) {
+                    resetHistoryScratch()
+                }
+            } catch (_: Throwable) {
+                /* 批内窗口兜底:解密进行中会话被释放(scratch 重建的
+                 * checkNotNull 炸)——填充尽力而为,中止即可下次打开
+                 * 重试;吞掉防未捕获协程异常炸 app(SupervisorJob 只隔
+                 * 离兄弟任务,不吞 launch 体内的未捕获异常) */
+            }
+        }
     }
 
     /** Saved conversation: extend the prepaid segment when it runs low.
@@ -610,6 +648,9 @@ object SessionManager {
 
     private fun freeConversation() {
         resetHistoryScratch()
+        /* 作废在途历史填充(批NN):退出会话后旧填充协程不得再解密/
+         * 上屏(批前检查拦住;批内窗口由填充协程的 try-catch 兜底) */
+        historyEpoch++
         if (handle != 0L) {
             WaxNative.freeSession(handle)
         }
@@ -714,9 +755,23 @@ object SessionManager {
         }
         val fp = WaxNative.lastFp(handle)
         val ts = System.currentTimeMillis()
-        messages.add(UiMessage(DIR_SENT, text, ts, pieces))
+        /* 历史存规范形态(批OO):外衣片归一为 wire 的 base64——发送时
+         * 语言包必在场(衣是它织的,自己脱),disguiseFrame 逐片转码;
+         * UiMessage.pieces 同存 b64(N 片徽标数量不变,saveLiveAs 的
+         * 转存 L609 天然继承)。失败兜底存原外衣片:发送本身已成功,
+         * 不因存储形态归一失败而废一条已发出的消息 */
+        val storedPieces = if (pack != null) {
+            pieces.map { p ->
+                runCatching {
+                    b64e(WaxNative.disguiseFrame(pack.handle, p))
+                }.getOrDefault(p)
+            }
+        } else {
+            pieces
+        }
+        messages.add(UiMessage(DIR_SENT, text, ts, storedPieces))
         saved?.let {
-            it.history.add(HistoryEntry(DIR_SENT, ts, fp, pieces))
+            it.history.add(HistoryEntry(DIR_SENT, ts, fp, storedPieces))
             it.lastUsedMs = ts
             dirty = true
         }
@@ -732,7 +787,8 @@ object SessionManager {
      *  路由 wall 时限(批GG 二十五轮 NEW-01):与 LangPacks.undressPair
      *  同闸——重叠认领包逐包试解各获一份 native 预算,deadline 在
      *  循环外共享,超时停止试剩余候选(走 E_FORMAT 路径)。 */
-    private fun openToken(target: Long, token: String): ByteArray? {
+    private fun openToken(target: Long, token: String,
+                          wireOut: ((ByteArray) -> Unit)? = null): ByteArray? {
         if (LangPacks.isBase64(token)) {
             return WaxNative.openText(target, token)    /* null = PARTIAL */
         }
@@ -748,6 +804,10 @@ object SessionManager {
                 }
                 continue    /* E_FORMAT: 试下一候选包 */
             }
+            /* 惯例输出(批OO):伪装片解出的 wire 帧——调用方(收件存
+             * 历史)以 base64 规范形态存储,历史不再依赖语言包在场;
+             * b64 片不经此参数(token 本身已是规范形态) */
+            wireOut?.invoke(wire)
             return WaxNative.openFrame(target, wire)    /* null = PARTIAL */
         }
         throw IllegalStateException("SWX_E_FORMAT")    /* 普通输入,静默 */
@@ -774,8 +834,14 @@ object SessionManager {
         val queue = ArrayDeque(lines)
         while (queue.isNotEmpty()) {
             val t = queue.removeFirst()
+            /* 存储形态片(批OO 2026-12-05 用户发现"删语言包后历史解不开"
+             * 的根治):外衣片归一为 wire 的 base64——历史/徽标/转存
+             * (saveLiveAs L609)永久自包含,删包/换包不影响已收消息;
+             * §16 层次纪律"伪装是传输层外衣"本不该进持久化层。b64 片
+             * 本身即规范形态存原 token */
+            var stored: String? = null
             val pt = try {
-                openToken(handle, t)
+                openToken(handle, t) { w -> stored = b64e(w) }
             } catch (e: IllegalStateException) {
                 if (e.message != "SWX_E_FORMAT" || !t.any { it.isWhitespace() }) {
                     return OpenResult.Failure(friendlyError(e.message, saved != null), e.message)
@@ -792,7 +858,7 @@ object SessionManager {
                 pendingPieces.clear()    /* 新逻辑消息:弃旧未完成片(AUDIT-40,跨调用) */
             }
             if (fpNow != null) pendingFp = fpNow
-            pendingPieces.add(t)
+            pendingPieces.add(stored ?: t)    /* b64 归一片(批OO);兜底=原 token(解码失败等极端) */
             if (pendingPieces.size > MAX_PENDING_PIECES) {
                 pendingPieces.clear()
                 pendingFp = null
@@ -843,6 +909,10 @@ object SessionManager {
     private class HistoryScratch(val peer: Long, val own: Long)
 
     private var historyScratch: HistoryScratch? = null
+
+    /* 历史填充代(批NN):每次 openSavedTail 进入 ++,后台填充协程
+     *  每批校验——重开/切会话后旧协程作废,防旧会话历史串进新会话 */
+    private var historyEpoch = 0
 
     private fun createHistoryScratch(): HistoryScratch {
         val s = checkNotNull(saved)
