@@ -757,7 +757,10 @@ fun ChatScreen(
              * SelectionContainer 的选择随组合销毁而清。点列表空白
              * (或气泡卡片非文字区)→ epoch++ → 各气泡的选择容器经
              * key 强制重组,选择自然清空;文本上的 tap 被选择机制
-             * 消费,不会冒泡到此处,拖选不受影响。 */
+             * 消费,不会冒泡到此处,拖选不受影响。
+             * 点空白收面板(用户功能指示 2026-12-05,微信习惯):加号
+             * 面板展开时点聊天区空白即收起——同回调叠加,子项(气泡/
+             * 磁贴)消费的 tap 不冒泡到此,互不干扰 */
             var selectionEpoch by remember { mutableStateOf(0) }
             LazyColumn(
                 state = listState,
@@ -765,7 +768,10 @@ fun ChatScreen(
                     .weight(1f)
                     .fillMaxWidth()
                     .pointerInput(Unit) {
-                        detectTapGestures { selectionEpoch++ }
+                        detectTapGestures {
+                            selectionEpoch++
+                            if (panelOpen) panelOpen = false
+                        }
                     },
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
