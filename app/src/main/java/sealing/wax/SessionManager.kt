@@ -486,11 +486,6 @@ object SessionManager {
                         messages.add(0, m)
                     }
                 }
-                /* 仅正常完成且 epoch 仍匹配时收 scratch(作废路径不动
-                 * ——新会话的填充协程可能正用新 scratch,reset 会误杀) */
-                if (epoch == historyEpoch) {
-                    resetHistoryScratch()
-                }
             } catch (_: Throwable) {
                 /* 批内窗口兜底:解密进行中会话被释放(scratch 重建的
                  * checkNotNull 炸)——填充尽力而为,中止即可下次打开
@@ -647,7 +642,6 @@ object SessionManager {
     }
 
     private fun freeConversation() {
-        resetHistoryScratch()
         /* 作废在途历史填充(批NN):退出会话后旧填充协程不得再解密/
          * 上屏(批前检查拦住;批内窗口由填充协程的 try-catch 兜底) */
         historyEpoch++
@@ -906,66 +900,52 @@ object SessionManager {
 
     /* ---- history (§7: decrypt on the spot, view then discard) ---- */
 
-    private class HistoryScratch(val peer: Long, val own: Long)
-
-    private var historyScratch: HistoryScratch? = null
 
     /* 历史填充代(批NN):每次 openSavedTail 进入 ++,后台填充协程
      *  每批校验——重开/切会话后旧协程作废,防旧会话历史串进新会话 */
     private var historyEpoch = 0
-
-    private fun createHistoryScratch(): HistoryScratch {
-        val s = checkNotNull(saved)
-        /* direction-bound keys: our own frames need the role-flipped mirror.
-         *  翻转副本用毕即清+失败清理(三十一轮审计):flipStateRole 的
-         *  返回含会话密钥,此前不清等 GC;第二次导入失败时已建的
-         *  peer 句柄也无人释放 */
-        val flipped = WaxNative.flipStateRole(s.stateBlob)
-        val peer = try {
-            WaxNative.importState(s.stateBlob, 1, 0)
-        } catch (t: Throwable) {
-            flipped.fill(0)
-            throw t
-        }
-        val own = try {
-            WaxNative.importState(flipped, 1, 0)
-        } catch (t: Throwable) {
-            flipped.fill(0)
-            WaxNative.freeSession(peer)
-            throw t
-        }
-        flipped.fill(0)
-        return HistoryScratch(peer, own)
-    }
-
-    private fun resetHistoryScratch() {
-        historyScratch?.let {
-            WaxNative.freeSession(it.peer)
-            WaxNative.freeSession(it.own)
-        }
-        historyScratch = null
-    }
-
     private fun decryptHistoryEntry(e: HistoryEntry): UiMessage? {
-        val scratch = historyScratch ?: createHistoryScratch().also { historyScratch = it }
-        val target = if (e.dir == DIR_SENT) scratch.own else scratch.peer
-        for (p in e.pieces) {
-            val pt = try {
-                openToken(target, p)    /* 历史片自动识别(§16.7): base64 或伪装 */
-            } catch (err: IllegalStateException) {
-                return UiMessage(
-                    e.dir,
-                    str(R.string.history_undecryptable, friendlyError(err.message, true)),
-                    e.ts, emptyList(),
-                )
+        val s = checkNotNull(saved)
+        /* 每条独立一次性副本(批NN 倒序回归修复,真机实测"历史都显示
+         * 已经收过了"):共享 scratch 的副本 hwm 从 0 起步逐帧推进,
+         * 为正序解密设计——倒序填充下最新帧(counter 最高)先解把
+         * hwm 一步顶上去,时间更早的帧全部 counter≤hwm 被判重放
+         * (swx_e_replay"这条密文之前已经收过了");改按条目建副本
+         * (发送方向用翻转角色副本),条目内正序喂片、条目间零状态,
+         * 任意填充顺序均安全。开销:每条一次 importState/freeSession
+         * (60B blob 导入,毫秒级);翻转副本用毕即清(三十一轮纪律,
+         * flipStateRole 返回含会话密钥) */
+        val handle = if (e.dir == DIR_SENT) {
+            val flipped = WaxNative.flipStateRole(s.stateBlob)
+            try {
+                WaxNative.importState(flipped, 1, 0)
+            } finally {
+                flipped.fill(0)
             }
-            if (pt != null) {
-                val msg = String(pt, Charsets.UTF_8)
-                pt.fill(0)    /* 历史明文字节用毕即清(清账批) */
-                return UiMessage(e.dir, msg, e.ts, e.pieces)
-            }
+        } else {
+            WaxNative.importState(s.stateBlob, 1, 0)
         }
-        return null    /* incomplete stored message */
+        try {
+            for (p in e.pieces) {
+                val pt = try {
+                    openToken(handle, p)    /* 历史片自动识别(§16.7): base64 或伪装 */
+                } catch (err: IllegalStateException) {
+                    return UiMessage(
+                        e.dir,
+                        str(R.string.history_undecryptable, friendlyError(err.message, true)),
+                        e.ts, emptyList(),
+                    )
+                }
+                if (pt != null) {
+                    val msg = String(pt, Charsets.UTF_8)
+                    pt.fill(0)    /* 历史明文字节用毕即清(清账批) */
+                    return UiMessage(e.dir, msg, e.ts, e.pieces)
+                }
+            }
+            return null    /* incomplete stored message */
+        } finally {
+            WaxNative.freeSession(handle)
+        }
     }
 
     /* ---- file channel (§7) ---- */

@@ -2238,6 +2238,19 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批NN勘误:倒序填充的 REPLAY 回归修复(2026-12-05,真机实
+  测"除了最新对话,历史都显示已经收过了")**:批NN 倒序填充引入回归
+  ——共享 scratch 副本的 hwm 从 0 起步逐帧推进为正序设计,倒序下
+  最新帧(counter 最高)先解把 hwm 一步顶上去,时间更早的帧全部
+  counter≤hwm 被判重放(swx_e_replay"这条密文之前已经收过了"),
+  症状=最新一条正常+其余历史全 REPLAY。修=decryptHistoryEntry 改
+  **每条独立一次性副本**(发送方向用翻转角色副本,条目内正序喂片、
+  条目间零状态,任意填充顺序均安全;每条一次 importState/free
+  Session 60B blob 毫秒级;翻转副本用毕即清三十一轮纪律);共享
+  scratch 基建(HistoryScratch/createHistoryScratch/resetHistory
+  Scratch)整体退役,epoch 代检查保留。教训入册:**副本的计数器语
+  态默认服务单一顺序假设,填充顺序反转时须复核副本状态机**。验证:
+  gradle 全链绿(JVM 70/70);patch 0139+git archive zip。
 * **1.1.1 批NN+OO:历史后台化+倒序填充+历史存规范形态(2026-12-05,
   真机双反馈:低端机日语长会话进入卡 2s+删语言包后历史解不开;后者
   用户定性成立"存储的不应该是褪去外衣后的密文吗"——§16 层次纪律
