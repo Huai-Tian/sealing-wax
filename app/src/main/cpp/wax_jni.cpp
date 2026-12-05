@@ -215,6 +215,13 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_sealing_wax_bridge_WaxNative_reply(JNIEnv *env, jclass, jlong h,
                                         jstring invite_b64, jbyteArray secret)
 {
+    /* 输入长度前置门(批LL 三十轮 P4):配对码合法上界远低于此(base64
+     * 邀请 44/回复 88 字符,伪装外衣百余),超长串在此响亮拒绝——
+     * UI 侧 1024 守卫之外的 JNI 边界独立防线,挡住大副本分配面 */
+    if (env->GetStringLength(invite_b64) > 4096) {
+        throw_swx(env, SWX_E_LEN);
+        return NULL;
+    }
     const char *inv = env->GetStringUTFChars(invite_b64, NULL);
     if (inv == NULL) {
         return NULL;
@@ -262,6 +269,12 @@ extern "C" JNIEXPORT void JNICALL
 Java_sealing_wax_bridge_WaxNative_finish(JNIEnv *env, jclass, jlong h,
                                          jstring reply_b64)
 {
+    /* 输入长度前置门(批LL 三十轮 P4,同 reply):配对码合法上界远低
+     * 于此,超长串响亮拒绝,挡住大副本分配面 */
+    if (env->GetStringLength(reply_b64) > 4096) {
+        throw_swx(env, SWX_E_LEN);
+        return;
+    }
     const char *rep = env->GetStringUTFChars(reply_b64, NULL);
     if (rep == NULL) {
         return;

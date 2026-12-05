@@ -71,6 +71,13 @@ int swx_frame_encode(uint8_t *out, size_t out_cap, size_t *out_len,
         f->type != SWX_TYPE_TEXT_PADDED) {
         return SWX_E_TYPE;
     }
+    /* 分片字段关系防御(批LL 三十轮 P4,三十轮 API 建议):与 decode
+     * 侧的格式不变量对齐(total>=1 且 idx<total)——现有调用点(文
+     * 本重组器/文件封缄器)已约束,此为对内部调用者的独立防线,
+     * 产出帧永远不携带非法分片字段上 wire */
+    if (f->total_chunks == 0 || f->chunk_index >= f->total_chunks) {
+        return SWX_E_FORMAT;
+    }
     if (f->nonce == NULL || f->fingerprint == NULL ||
         (f->ct == NULL && f->ct_len > 0)) {
         return SWX_E_ARG;

@@ -217,6 +217,12 @@ class MainActivity : ComponentActivity() {
         /* 运行时 scheme 边界(SWX-03):Manifest 过滤器只约束隐式
          *  Intent,导出组件可被显式调用,两道墙都要有 */
         if (uri.scheme != ContentResolver.SCHEME_CONTENT) return
+        /* 忙时拒绝(批LL 三十轮所有者裁决"认真只做一件事"):导入
+         * 进行中=忽略新 ACTION_VIEW 请求——旧"后到覆盖"语义(viewGen++
+         * +cancel+supersede)令恶意 intent 可打断正在进行的合法导入
+         * (三十轮 P3 点名);导入秒级完成,用户重发即恢复;不打断
+         * =快照替换/清理段只在空闲时执行 */
+        if (viewJob?.isActive == true) return
         val app = applicationContext
         val gen = ++viewGen
         viewJob?.cancel()

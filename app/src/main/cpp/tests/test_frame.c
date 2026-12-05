@@ -213,6 +213,11 @@ static int test_frame_size_overflow(void)
     f.fingerprint = fp;
     f.ct = small;
     f.ct_len = SIZE_MAX - SWX_DATA_FIXED_LEN;    /* 回绕构造 */
+    /* 分片字段合法(批LL):本用例只测长度回绕面,不携带其他格式错
+     * ——encode 的分片不变量校验(三十轮 P4)不应先于容量检查触
+     * 发,构造合法 total/idx 令溢出路径独立命中 E_LEN */
+    f.chunk_index = 0;
+    f.total_chunks = 1;
 
     /* 饱和:size 返回 SIZE_MAX,而非回绕值 */
     CHECK(swx_frame_size(SIZE_MAX - SWX_DATA_FIXED_LEN) == SIZE_MAX);
