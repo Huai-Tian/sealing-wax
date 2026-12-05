@@ -197,7 +197,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** ACTION_VIEW 接收(批S,所有者裁决全类型匹配):content URI 复制
-     *  进私有快照(随机名防路径逃逸既有语义)+ 魔数预检(SWX1,零句柄)
+     *  进私有快照(随机名防路径逃逸既有语义)+ 外层记录结构预检(零句柄)
      *  ——非火漆文件响亮提示并删暂存;成功置位待选会话状态。密钥不
      *  经 intent,产物只写用户手选 SAF 目标。
      *  批T(十二轮):单槽后到覆盖+代际防覆盖+finally 结构清理。
@@ -271,7 +271,7 @@ class MainActivity : ComponentActivity() {
                 throw e
             } catch (e: Exception) {
                 if (gen == viewGen) {
-                    /* 魔数不符=不是火漆文件(批DD),其余按稳定码
+                    /* 结构预检败=不是火漆文件(批DD 起),其余按稳定码
                      *  错误呈现 */
                     val msg = if (e.message == "SWX_E_MAGIC") {
                         app.getString(R.string.err_not_swx)
@@ -297,6 +297,27 @@ class MainActivity : ComponentActivity() {
          *  仍返回旧的启动/桌面 Intent,重复消费错误的 URI */
         setIntent(intent)
         handleViewIntent(intent)
+    }
+
+    /* 退出清理(批KK 二十九轮 P3-1,审计"ACTION_VIEW 导入任务可能在
+     * Activity 结束后继续运行"):importScope 进程级(批U,防旋转取消
+     * 在途复制)的代价是用户真实退出时无清理——①后台继续复制最多
+     * 1GiB ②静态 pendingViewFile 污染下次启动导航。onDestroy 只对
+     * isFinishing(真实退出:返回键/完成)生效——旋转/配置重建
+     * isFinishing=false 不触发,批U"旋转不取消复制"语义无损。
+     * 清理动作=终结整条链:代际失效(晚完成任务写状态点带代检查,
+     * viewGen++ 后其检查必假)+取消 Job+supersedeTag 终结链与在途流
+     * (锁内取消信号解除 provider 阻塞)+删活跃快照+清登记与待选 */
+    override fun onDestroy() {
+        if (isFinishing) {
+            viewGen++
+            viewJob?.cancel()
+            ImportCoord.supersedeTag(ImportCoord.CHAIN_ACTION_VIEW)
+            activeSnapPath?.let { java.io.File(it).delete() }
+            activeSnapPath = null
+            pendingViewFile = null
+        }
+        super.onDestroy()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

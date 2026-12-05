@@ -658,19 +658,36 @@ object Persistence {
              * 不进内存);CONTENT_ONLY 撞上限同样降级 FAILED——内容
              * 虽已上盘,内存双保险已无位,fail-closed 方向取严。
              * 全局总量(批EE 二十三轮 P4):多门同处失败态时集合叠
-             * 加,原子计数封全局——门级上限之外的第二道 */
+             * 加,原子计数封全局——门级上限之外的第二道;批KK(二十
+             * 九轮 P3-2)原子化:旧 check-then-act(先读 global 再
+             * incrementAndGet)跨门无共同锁,末位并发可突破 globalCap
+             * (当前调用路径 sessionDispatcher 串行未触发,函数并发
+             * 保证补全)——改 CAS 预留(get<cap 先占位)+set.add 失败
+             * (重复指纹)回滚 decrementAndGet,跨门并发下上限不可破 */
             val set = memLedger.computeIfAbsent(dir.path) {
                 java.util.Collections.synchronizedSet(mutableSetOf())
             }
             val accepted = synchronized(set) {
-                if (set.size < memCap &&
-                    memLedgerGlobal.get() < globalCap
-                ) {
-                    val added = set.add(java.nio.ByteBuffer.wrap(fp))
-                    if (added) {
-                        memLedgerGlobal.incrementAndGet()
+                if (set.size < memCap) {
+                    var reserved = false
+                    while (!reserved) {
+                        val cur = memLedgerGlobal.get()
+                        if (cur >= globalCap) {
+                            break    /* 全局满:拒绝 */
+                        }
+                        if (memLedgerGlobal.compareAndSet(cur, cur + 1)) {
+                            reserved = true
+                        }
                     }
-                    added
+                    if (reserved) {
+                        val added = set.add(java.nio.ByteBuffer.wrap(fp))
+                        if (!added) {
+                            memLedgerGlobal.decrementAndGet()   /* 重复:回滚预留 */
+                        }
+                        added
+                    } else {
+                        false
+                    }
                 } else {
                     false
                 }

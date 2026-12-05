@@ -514,7 +514,7 @@ fun ChatScreen(
                 /* 页面已销毁(旋转/离开组合)的取消联动场景:supersede
                  *  令 read 以异常解除,此时 scope 已死,弹"读取失败"
                  *  属取消误报(批X 二版 SWX-14 附带);页面活着才提示;
-                 *  魔数不符=不是火漆文件(批DD),err_not_swx 文案 */
+                 *  结构预检败=不是火漆文件,err_not_swx 文案 */
                 if (scope.isActive) {
                     val msg = when (e.message) {
                         "SWX_E_MAGIC" ->

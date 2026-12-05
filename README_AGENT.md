@@ -2238,6 +2238,46 @@ ccl_chinese.csv / ccl_punct.csv、yiji_2013_3500.txt、BCC 词频表、extract_l
   仓库设置侧启用(持续留档);路线图 1.1.1 内置多语言、1.2.0
   口音+语言包导入(导入立项触发 fuzz 前置+流头充盈码点数升级
   评估,锚点既有)。
+* **1.1.1 批KK:二十九轮审计修复·退出清理+账本 CAS+文档对齐
+  (2026-12-05,二十九轮=批JJ 三项确认(记录链三级验证框架认可,审计
+  "第一级验证只负责结构识别不冒充真实性认证"方向判定正确)+新
+  2 P3+1 文档不一致;SWX-AUDIT-01/02 残余终裁入册)**:
+  **KK-1 ACTION_VIEW 退出清理(P3-1 主修)**:审计场景成立——import
+  Scope 进程级(批U 有意防旋转取消,保留)的代价是用户真实退出时
+  无清理:①后台继续复制最多 1GiB ②静态 pendingViewFile 污染下次
+  启动导航。修=MainActivity 增 onDestroy+isFinishing 分支(旋转
+  isFinishing=false 不触发,批U"旋转不取消复制"语义无损):viewGen++
+  代际失效(晚完成任务写状态点带代检查,增后必假)+viewJob 取消+
+  supersedeTag(CHAIN_ACTION_VIEW) 终结链与在途流(锁内取消信号解
+  除 provider 阻塞)+删活跃快照+清 activeSnapPath/pendingViewFile
+  登记。**KK-2 内存账本全局容量 CAS(P3-2)**:recordReplyAt 的
+  check-then-act(set.size<memCap && global.get()<globalCap 后
+  incrementAndGet)跨门无共同锁,末位并发可突破 globalCap(审计确
+  认当前 sessionDispatcher 串行未触发,函数并发保证补全)——改
+  **CAS 先预留后回滚**(循环 get<cap→CAS(cur,cur+1) 占位,set.
+  add 失败即重复指纹 decrementAndGet 回滚),跨门并发下上限不可
+  破,forgetRepliesAt 原子扣减与预留数值守恒;JVM 账本测试 70/70
+  不回归。**KK-3 wire-spec 文档对齐(文档不一致)**:§公共门降级
+  边界旧文仍描述 fail-open(账本缺失按无记录放行/写失败静默照常
+  配对)——改写为代码现状 **fail-closed 六态**(账本不存在或不可
+  读=拒绝配对;头不匹配/超限=拒绝;已消费=拒重放;记录无法写入=
+  拒绝完成配对;内容已上盘目录同步失败=内存兜底继续;兜底达上限
+  =拒绝新配对)——审计原话"其他实现者依据协议文档编写兼容实现
+  时"的一致性风险闭合。**KK-4 注释措辞统一(维护建议)**:"魔数
+  预检/魔数不符"旧措辞改"外层记录结构预检/结构预检败"(Import
+  Coord/MainActivity/ChatScreen 四处,PowerShell 子串替换——中文注
+  释 Edit 反复不匹配的既有坑规避),防后续维护者误以为预检验证
+  过 SWX1 或真实性。**SWX-AUDIT-01/02 终裁入册(所有者裁决,
+  2026-12-05)**:①1GiB 导入上限维持既有终裁(53d892b patch 0127)
+  ——伪造合法记录链仍可耗缓存/IO=裁决接受的残余;②**read 阻塞
+  占锁(SWX-AUDIT-02)维持现状**:审计承认未真机实证(条件性风
+  风险),所有者终裁"寄生对象都是主流 IM 与文件管理器,并不存在
+  专门为火漆构造的恶意 Provider"——30 秒接管超时+supersede 关流
+  (POSIX fd 语义通常解除)现状防线足够,架构级 ParcelFileDescriptor
+  直管不做;Android Provider 集成测试(恶意 Pipe/取消恢复/锁释
+  放)挂真机回归清单,读取总时限不再单独立项(用户裁决不采纳)。
+  **验证与交付**:host ctest 10/10(C 侧零改动)+gradle 全链绿
+  (assembleDebug+JVM 70/70);patch 0134+git archive zip。
 * **1.1.1 批JJ:二十八轮审计修复·记录链全校验+异常分类统一+识别
   四态文案(2026-12-05,二十八轮=批II 复核通过(SWX-AUDIT-01 部分/
   取消注册器/CancellationSignal/有界接管认可)+新 2 P3:SWX-AUDIT-01
